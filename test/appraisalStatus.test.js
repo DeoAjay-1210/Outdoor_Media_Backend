@@ -249,7 +249,8 @@ test("the appraisal endpoint loads the bill fields (approval status / steps, hol
   }
   assert.ok(!tokens.some((t) => t.startsWith("appraisal.")), "no appraisal.* child next to `appraisal` (a MongoDB path collision)");
   const src = fs.readFileSync(path.join(__dirname, "../controllers/Admin/ReportAnalyticsController/ReportAnalyticsController.js"), "utf8");
-  assert.ok(src.includes("RA.cyclePaymentIndex(d, f, LEDGER_LIB)"));
+  // ✅ CHANGED — the endpoint now also takes an optional lib (falls back to LEDGER_LIB)
+  assert.ok(src.includes("RA.cyclePaymentIndex(d, f, LEDGER_LIB)") || src.includes("RA.cyclePaymentIndex(d, f, lib || LEDGER_LIB)"));
 });
 
 // ── CMD approval is the gate for Paid ────────────────────────────────────────

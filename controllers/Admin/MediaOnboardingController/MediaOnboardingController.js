@@ -2140,6 +2140,24 @@ Object.keys(mediaData).forEach((key) => {
     }
   }
 });
+// ✅ NEW — form-data "mediaDetails[i]authorityType" / "mediaDetails[i][authorityType]" (same as siteBillMode above)
+Object.keys(mediaData).forEach((key) => {
+  const match = key.match(/^mediaDetails[(d+)][?authorityType]?$/);
+  if (!match) return;
+  const index = parseInt(match[1]);
+  if (!mediaData.mediaDetails) mediaData.mediaDetails = [];
+  if (typeof mediaData.mediaDetails === "string") {
+    try {
+      mediaData.mediaDetails = JSON.parse(mediaData.mediaDetails);
+    } catch {
+      mediaData.mediaDetails = [];
+    }
+  }
+  if (Array.isArray(mediaData.mediaDetails)) {
+    if (!mediaData.mediaDetails[index]) mediaData.mediaDetails[index] = {};
+    mediaData.mediaDetails[index].authorityType = mediaData[key];
+  }
+});
     const jsonFields = [
       "mediaDetails",
       "landOwners",
@@ -2450,6 +2468,8 @@ if (Array.isArray(mediaData.rentalPayment?.gstOutstandingHistory)) {
         height: detail.height !== undefined ? Number(detail.height) : detail.height,
        status: detail.status !== undefined && detail.status !== null ? Number(detail.status) : detail.status,
 siteBillMode: detail.siteBillMode !== undefined && detail.siteBillMode !== null && detail.siteBillMode !== "" ? Number(detail.siteBillMode) : null,
+        // ✅ NEW — authorityType: trimmed text; not sent → left out (kept from the saved face below)
+        ...(detail.authorityType !== undefined && detail.authorityType !== null ? { authorityType: String(detail.authorityType).trim() } : {}),
 
       }));
     }
@@ -2461,6 +2481,17 @@ siteBillMode: detail.siteBillMode !== undefined && detail.siteBillMode !== null 
       existingMediaForValidation = await MediaOnboarding.findById(id);
       if (!existingMediaForValidation) {
         return errorResponse(res, "Media not found with this ID", null, 404);
+      }
+      // ✅ NEW — update without authorityType for a face → keep the saved value (matched by face _id, else mediaCode)
+      if (Array.isArray(mediaData.mediaDetails)) {
+        const savedFaces = existingMediaForValidation.mediaDetails || [];
+        mediaData.mediaDetails.forEach((detail) => {
+          if (!detail || detail.authorityType !== undefined) return;
+          const saved =
+            (detail._id && savedFaces.find((f) => String(f._id) === String(detail._id))) ||
+            (detail.mediaCode && savedFaces.find((f) => f.mediaCode === detail.mediaCode));
+          if (saved && saved.authorityType) detail.authorityType = saved.authorityType;
+        });
       }
       if (existingMediaForValidation.appraisal) {
         const existingAppraisalPlain = JSON.parse(
@@ -4201,6 +4232,7 @@ if (landOwnerMasterId) {
         item.mediaType = item.mediaDetails[0]?.mediaType;
         item.city = item.mediaDetails[0]?.city;
         item.district = item.mediaDetails[0]?.district; // ✅ NEW
+        item.authorityType = item.mediaDetails[0]?.authorityType || ""; // ✅ NEW
         item.state = item.mediaDetails[0]?.state;
         item.location = item.mediaDetails[0]?.location;
         item.siteBillMode = item.mediaDetails[0]?.siteBillMode;
@@ -4456,6 +4488,7 @@ mediaData.mediaId = parentMediaId;
       mediaData.mediaType = mediaData.mediaDetails[0]?.mediaType;
       mediaData.city = mediaData.mediaDetails[0]?.city;
       mediaData.district = mediaData.mediaDetails[0]?.district; // ✅ NEW
+      mediaData.authorityType = mediaData.mediaDetails[0]?.authorityType || ""; // ✅ NEW
       mediaData.state = mediaData.mediaDetails[0]?.state;
       mediaData.location = mediaData.mediaDetails[0]?.location;
       mediaData.siteBillMode = mediaData.mediaDetails[0]?.siteBillMode;
