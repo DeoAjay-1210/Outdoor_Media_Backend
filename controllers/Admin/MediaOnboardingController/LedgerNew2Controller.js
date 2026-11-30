@@ -4,6 +4,7 @@ const Media = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardi
 const OverDueHistory = require("../../../models/Admin/MediaOnboardingSchema/OverDueHistorySchema");
 // ✅ NEW — rent revision arrears (paid via ledger-save, shown in ledger-list)
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema");
+const { findFromBaseDocs } = require("../../../utils/leanProjection"); // ✅ NEW (PERF) — reuse downloaded docs in ledger-list
 const LedgerPaymentInfo = require("../../../utils/ledgerPaymentInfo"); // ✅ NEW — ledger row payment details + cmdApproval / paymentInfoStatus filters
 const { applyArrearsPayment, arrearsBlock, decorateLedgerItem, decorateLedgerHistoryBlock, overallArrearsTotals, effectiveWithGst, newBillLabel, withSiteOwnerCategory } = require("../../../utils/rentRevisionArrears"); // ✅ CHANGED — + withSiteOwnerCategory
 const escapeRegex = (str) => (str ? String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "");
@@ -1358,6 +1359,15 @@ async function payExtraBillInBatch(mediaId, item, entryType, entryDate, updatedB
 
 exports.createLedgerEntry = async (req, res) => {
   try {
+    // ✅ NEW — license payments: [ { entryType: "license", licenseRequestId, … } ]
+    // (or one object). Only when EVERY item is entryType "license"; a mix with
+    // rent / GST items → 400. All other bodies → the flows below, unchanged.
+    {
+      const LicenseReq = require("./LicenseMaster/LicenseRequestController");
+      if (LicenseReq.isLicenseLedgerBody(req.body) || LicenseReq.hasMixedLicenseItems(req.body)) {
+        return LicenseReq.saveLicenseLedgerPayments(req, res);
+      }
+    }
     // ✅ NEW — handle array of batches
     if (Array.isArray(req.body)) {
       return handleMultiBatchLedgerEntry(req, res);
@@ -3155,25 +3165,32 @@ if (city) {
       return false;
     }
 
+    // ✅ PERF — every active site is downloaded ONCE (was up to 3 times: page
+    // results + overall pending docs + global docs). The global docs (same
+    // query { "mediaDetails.status": 1 }) are fetched first with the fields
+    // of all three; results / overallPendingDocs keep their own filter, sort,
+    // skip, limit (ids only) and get exactly their old fields from those docs
+    // as mongoose documents (same as before). Calculations unchanged.
+    const LEDGER_LIST_RESULT_FIELDS =
+      "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt";
+    const LEDGER_LIST_OVERALL_FIELDS =
+      "gstApplicableFlag rentalPayment ledgerHistory landOwners rentalDue gstBalanceHistory tdsBalanceHistory ledger mediaDetails appraisal";
+    const LEDGER_LIST_GLOBAL_FIELDS =
+      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries";
+    const globalBaseDocs = await Media.find(
+      { "mediaDetails.status": 1 },
+      [...new Set(`${LEDGER_LIST_GLOBAL_FIELDS} ${LEDGER_LIST_RESULT_FIELDS} ${LEDGER_LIST_OVERALL_FIELDS}`.split(" "))].join(" "),
+    ).lean();
     const [results, totalCount, overallPendingDocs] = await Promise.all([
       needsFullFetch
-        ? Media.find(filter)
-            .select(
-              "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt",
-            )
-            .sort({ updatedAt: -1, _id: -1 })
-        : Media.find(filter)
-            .select(
-              "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt",
-            )
-            .sort({ updatedAt: -1, _id: -1 })
-            .skip(skip)
-            .limit(pageSize),
+        ? findFromBaseDocs(Media, filter, LEDGER_LIST_RESULT_FIELDS, globalBaseDocs, { sort: { updatedAt: -1, _id: -1 }, hydrate: true })
+        : findFromBaseDocs(Media, filter, LEDGER_LIST_RESULT_FIELDS, globalBaseDocs, { sort: { updatedAt: -1, _id: -1 }, skip, limit: pageSize, hydrate: true }),
       Media.countDocuments(filter),
-      Media.find(baseFilterForOverallCounts).select(
-        "gstApplicableFlag rentalPayment ledgerHistory landOwners rentalDue gstBalanceHistory tdsBalanceHistory ledger mediaDetails appraisal",
-      ),
+      findFromBaseDocs(Media, baseFilterForOverallCounts, LEDGER_LIST_OVERALL_FIELDS, globalBaseDocs, { hydrate: true }),
     ]);
+    // global docs: only their own old fields (same as the old find below)
+    const globalFieldSet = new Set(["_id", ...LEDGER_LIST_GLOBAL_FIELDS.split(" ")]);
+    globalBaseDocs.forEach((d) => Object.keys(d).forEach((k) => { if (!globalFieldSet.has(k)) delete d[k]; }));
     const ownerMasterIdsInResults = [
       ...new Set(
         results.flatMap((m) =>
@@ -4814,10 +4831,10 @@ const details = (mediaObj.mediaDetails || []).map((d) => ({
       filteredMediaIds.has(String(doc._id)),
     );
 
-    const globalMediaDocs = await Media.find(
-      { "mediaDetails.status": 1 },
-      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries",
-    ).lean();
+    // ✅ CHANGED (PERF) — already downloaded above (same query and fields:
+    // "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners
+    // ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries")
+    const globalMediaDocs = globalBaseDocs;
     
 
     // ✅ ensure rentalDue exists for global docs to ensure system-wide accuracy
@@ -5064,6 +5081,13 @@ const cityFilter = [
       // }));
     }
 
+    // ✅ NEW — license ledger rows (CMD approved license requests; GST inside, no hold)
+    const LicenseReqLedger = require("./LicenseMaster/LicenseRequestController");
+    const licenseRowsByMedia = await LicenseReqLedger.licenseLedgerByMedia([
+      ...overallPendingDocs.map((d) => d._id),
+      ...finalMediaListData.map((m) => m._id || m.mediaId),
+    ]);
+
     return successResponse(
       res,
       "Media list fetched successfully",
@@ -5082,7 +5106,13 @@ const cityFilter = [
         overallLedgerSummary, // ✅ NEW
         ...(paymentInfoCounts ? { paymentInfoCounts } : {}), // ✅ NEW — only with cmdApproval / paymentInfoStatus
         // billGroups, // ✅ NEW
-        mediaList: await withBillNos(Media, finalMediaListData), // ✅ CHANGED — + billNo on bill rows
+        mediaList: (await withBillNos(Media, finalMediaListData)).map((m) => ({
+          ...m,
+          licenseLedger: licenseRowsByMedia.get(String(m._id || m.mediaId)) || [], // ✅ NEW — CMD approved license requests
+        })), // ✅ CHANGED — + billNo on bill rows
+        licenseLedgerTotals: LicenseReqLedger.licenseLedgerTotals( // ✅ NEW — all sites of the list filter
+          overallPendingDocs.flatMap((d) => licenseRowsByMedia.get(String(d._id)) || []),
+        ),
       },
       200,
     );
@@ -5487,6 +5517,14 @@ exports.getLedgerHistory = async (req, res) => {
       });
     }
 
+    // ✅ NEW — license ledger rows (CMD approved license requests, paid + unpaid),
+    // CMD approval month inside the requested year / month range
+    const LicenseReqLedger = require("./LicenseMaster/LicenseRequestController");
+    const historyLicenseRows = await LicenseReqLedger.licenseLedgerByMedia(mediaDocs.map((m) => m._id), arrearsInRange);
+    mediaDocs.forEach((m, i) => {
+      if (mediaHistoryList[i]) mediaHistoryList[i].licenseLedger = historyLicenseRows.get(String(m._id)) || [];
+    });
+
     const summary = mediaHistoryList.reduce(
       (acc, block) => {
         acc.totalMediaRequested = validMediaIds.length;
@@ -5522,6 +5560,8 @@ exports.getLedgerHistory = async (req, res) => {
     // ✅ NEW — rent revision advance totals (already in overallTotalOutstandingAmount via outstanding)
     summary.overallAdvanceDue = mediaHistoryList.reduce((t, b) => t + Number(b.outstanding?.advanceDue || 0), 0);
     summary.overallAdvanceGSTDue = mediaHistoryList.reduce((t, b) => t + Number(b.outstanding?.advanceGSTDue || 0), 0);
+    // ✅ NEW — license ledger totals (separate; the totals above are unchanged)
+    summary.licenseLedgerTotals = LicenseReqLedger.licenseLedgerTotals(mediaHistoryList.flatMap((b) => b.licenseLedger || []));
 
     // ✅ NEW — same billGroups collapsing as listMediaByLedger, applied
     // across every media block's ledgerHistory months. Groups real

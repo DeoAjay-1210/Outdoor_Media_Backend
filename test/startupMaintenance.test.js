@@ -20,7 +20,7 @@ const CRON_ENV = ["SKIP_STARTUP_MAINTENANCE", "CMD_NOTIFICATION_PURGE_CRON", "AP
 
 /** Runs server.js against stubs and returns what it tried to do. */
 const bootServer = async (flag, purgeCron) => {
-  const calls = { sync: 0, agreements: 0, appraisals: 0, purge: 0, seed: 0, fixOverdue: 0, crons: [], connectDB: 0, listen: 0, apk: 0, dns: 0 };
+  const calls = { sync: 0, agreements: 0, licenses: 0, appraisals: 0, purge: 0, seed: 0, fixOverdue: 0, crons: [], connectDB: 0, listen: 0, apk: 0, dns: 0 };
   const noop = () => {};
   const router = () => ({ use: noop, get: noop, post: noop });
   const app = { use: noop, get: noop, listen: () => { calls.listen++; } };
@@ -40,6 +40,8 @@ const bootServer = async (flag, purgeCron) => {
     "landOwnerMasterController/landOwnerMasterController": { seedLandOwnerBankAccounts: async () => { calls.seed++; return { seeded: 0 }; } },
     "utils/apkAutoPublish": { startApkAutoPublish: () => { calls.apk++; } },
     "utils/agreementStatusSync": { syncAgreementStatuses: async () => { calls.agreements++; return { checked: 0, updated: 0 }; } },
+    "utils/licenseStatusSync": { syncLicenseStatuses: async () => { calls.licenses++; return { checked: 0, updated: 0 }; } }, // ✅ NEW — license status cron
+    LicenseMasterSchema: {}, // ✅ NEW
     "config/firebase": { initFirebase: noop },
     "utils/overdueScheduler": { startOverdueScheduler: noop },
     "utils/gmailUtrCron": { startGmailUtrCron: noop },
@@ -84,14 +86,16 @@ test("flag unset: all five routines run at startup and all three cron schedules 
     { sync: calls.sync, agreements: calls.agreements, appraisals: calls.appraisals, purge: calls.purge, seed: calls.seed, fixOverdue: calls.fixOverdue },
     { sync: 1, agreements: 1, appraisals: 1, purge: 1, seed: 1, fixOverdue: 1 },
   );
-  assert.deepEqual(calls.crons.map((c) => c.expr).sort(), ["10 0 * * *", "15 * * * *", "15 0 * * *", "5 0 * * *"]);
+  assert.deepEqual(calls.crons.map((c) => c.expr).sort(), ["10 0 * * *", "15 * * * *", "15 0 * * *", "20 0 * * *", "5 0 * * *"]); // ✅ CHANGED — + license status cron (00:20)
+  assert.equal(calls.licenses, 1); // ✅ NEW — license status sync at startup
   assert.equal(logs.some((l) => l.includes("SKIP_STARTUP_MAINTENANCE")), false);
 });
 
 test("flag=false behaves exactly like unset", async () => {
   const { calls } = await bootServer("false");
   assert.equal(calls.sync + calls.agreements + calls.appraisals + calls.purge + calls.seed + calls.fixOverdue, 6);
-  assert.equal(calls.crons.length, 4);
+  assert.equal(calls.crons.length, 5); // ✅ CHANGED — + license status cron
+  assert.equal(calls.licenses, 1); // ✅ NEW
 });
 
 test("flag=true: none of the five routines runs and no maintenance cron is scheduled", async () => {
@@ -100,6 +104,7 @@ test("flag=true: none of the five routines runs and no maintenance cron is sched
     { sync: calls.sync, agreements: calls.agreements, appraisals: calls.appraisals, purge: calls.purge, seed: calls.seed, fixOverdue: calls.fixOverdue },
     { sync: 0, agreements: 0, appraisals: 0, purge: 0, seed: 0, fixOverdue: 0 },
   );
+  assert.equal(calls.licenses, 0); // ✅ NEW — license status sync also skipped
   assert.equal(calls.crons.length, 0);
   assert.equal(logs.some((l) => l.includes("SKIP_STARTUP_MAINTENANCE is on")), true);
 });
@@ -114,7 +119,7 @@ test("flag=true: the rest of startup is unchanged (DB connect, listen, APK watch
 
 test("flag=true: a custom purge cron expression is not scheduled either", async () => {
   assert.equal((await bootServer("true", "* * * * *")).calls.crons.length, 0);
-  assert.deepEqual((await bootServer(undefined, "* * * * *")).calls.crons.map((c) => c.expr).sort(), ["* * * * *", "10 0 * * *", "15 0 * * *", "5 0 * * *"]);
+  assert.deepEqual((await bootServer(undefined, "* * * * *")).calls.crons.map((c) => c.expr).sort(), ["* * * * *", "10 0 * * *", "15 0 * * *", "20 0 * * *", "5 0 * * *"]);
 });
 
 // ── agreement.status daily refresh ──

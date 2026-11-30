@@ -5,6 +5,7 @@ const { computeRentalDueStats, getFaceRoleStatus, roleStatus } = require("../../
 const { parseBillDateFilter, siteBillDate, billDateInMonth } = require("../../../utils/billDate"); // ✅ NEW — billDate filter
 const mongoose = require("mongoose");
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema"); // ✅ NEW — site-filter billAmount / advanceAmount
+const { findFromBaseDocs } = require("../../../utils/leanProjection"); // ✅ NEW (PERF)
 
 // ✅ NEW — rent revision helpers for landowner/site-filter
 const REVISION_ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD" };
@@ -1437,6 +1438,34 @@ const isCmdDueFullySettled = (mediaLike, owners, due) => {
   return true;
 };
 
+// ─────────────────────────────────────────────────────────────
+// ✅ PERF — site-filter downloads each site ONCE (was twice: site list +
+// header summary). Data, filters and calculations are unchanged:
+//  • the summary docs (same query, same fields) are fetched first;
+//  • the site list keeps its own query (ids only) and takes ONLY its own
+//    projection fields from those docs as a separate deep copy; sites not in
+//    the summary set (e.g. inactive) are fetched with the old projection.
+//  • big landowner file / linkedSites fields (not read by any summary
+//    calculation) are not downloaded for the summary.
+// ─────────────────────────────────────────────────────────────
+const SITE_FILTER_SUMMARY_FIELDS = [
+  "status", "gstApplicableFlag", "mediaDetails", "updatedAt", "rentalPayment", "landOwners", "ledger",
+  "ledgerHistory", "gstBalanceHistory", "rentalDue", "rentalDueEntries", "appraisal", "arrearsDue",
+];
+const SITE_FILTER_SUMMARY_UNUSED = [
+  "landOwners.linkedSites", "landOwners.aadharCardImage", "landOwners.bankPassbook",
+  "landOwners.cancelCheckLeaf", "landOwners.panCardImage",
+];
+// helpers shared with ledger-list → utils/leanProjection
+const fetchSiteFilterBaseDocs = (summaryQuery, extraFields) =>
+  MediaOnboarding.aggregate([
+    { $match: summaryQuery },
+    { $project: Object.fromEntries([...SITE_FILTER_SUMMARY_FIELDS, ...extraFields].map((f) => [f, 1])) },
+    { $unset: SITE_FILTER_SUMMARY_UNUSED },
+  ]);
+const loadSiteFilterRelatedDocs = (mediaQuery, mediaProjection, baseDocs) =>
+  findFromBaseDocs(MediaOnboarding, mediaQuery, mediaProjection, baseDocs);
+
 const landOwnerSiteFilter = async (req, res) => {
   try {
       const {
@@ -1686,10 +1715,25 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
       }
     }
 
-    let relatedMediaDocs = await MediaOnboarding.find(
-      mediaQuery,
-      mediaProjection,
-    ).lean();
+    // ✅ MOVED UP (unchanged) — header summary query; its docs are now
+    // fetched here once and reused for the site list (see loadSiteFilterRelatedDocs)
+    let summaryQuery = { "mediaDetails.status": 1 };
+    if (city) {
+      if (Array.isArray(city)) {
+        summaryQuery["mediaDetails.city"] = {
+          $in: city.map((c) => new RegExp(`^${escapeRegex(String(c).trim())}$`, "i")),
+        };
+      } else {
+        summaryQuery["mediaDetails.city"] = new RegExp(`^${escapeRegex(String(city).trim())}$`, "i");
+      }
+    }
+    // ✅ PERF — one download for both (+ agreementDocVerification for the site list)
+    const siteFilterBaseDocs = await fetchSiteFilterBaseDocs(summaryQuery, ["agreementDocVerification"]);
+
+    // ✅ CHANGED (PERF) — same docs / fields / order as
+    // MediaOnboarding.find(mediaQuery, mediaProjection).lean(), without
+    // downloading the sites again
+    let relatedMediaDocs = await loadSiteFilterRelatedDocs(mediaQuery, mediaProjection, siteFilterBaseDocs);
 
     // ✅ NEW — billDate (5 / 10 / 15 / 20 / 25 / 30) also filters the SITE LIST:
     // only sites with that bill date are listed, together with pendingSite /
@@ -3868,21 +3912,12 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
     // now ALWAYS reflect the global system-wide totals for all active sites,
     // regardless of search filters or whether owners were found. This ensures
     // the "180000" and other header data mentioned in your prompt stays consistent.
-  let summaryQuery = { "mediaDetails.status": 1 };
-    if (city) {
-      if (Array.isArray(city)) {
-        summaryQuery["mediaDetails.city"] = {
-          $in: city.map((c) => new RegExp(`^${escapeRegex(String(c).trim())}$`, "i")),
-        };
-      } else {
-        summaryQuery["mediaDetails.city"] = new RegExp(`^${escapeRegex(String(city).trim())}$`, "i");
-      }
-    }
-
-    const summaryDocs = await MediaOnboarding.find(
-      summaryQuery,
-      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries appraisal arrearsDue", // ✅ CHANGED — arrearsDue: rent revision arrears / advance in newOverallLedgerSummary
-    ).lean();
+    // ✅ CHANGED (PERF) — summaryQuery moved up; the docs were fetched once there
+    // (same query and fields: "status gstApplicableFlag mediaDetails updatedAt
+    // rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue
+    // rentalDueEntries appraisal arrearsDue"). The site-list-only field is dropped here.
+    const summaryDocs = siteFilterBaseDocs;
+    summaryDocs.forEach((d) => { delete d.agreementDocVerification; });
 
     for (const media of summaryDocs) {
       await ensureRentalDueForCycles(
