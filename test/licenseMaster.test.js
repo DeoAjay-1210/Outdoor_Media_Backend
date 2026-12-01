@@ -387,3 +387,36 @@ test("L18 list: License Pending rows from CMD approved NEW requests; openRenewal
     assert.strictEqual(res.code, 400);
   });
 });
+
+// ✅ NEW — licensePDFQr: QR (PNG data URL) of the PDF link on the page rows + history
+test("L19 list: licensePDFQr for rows / history with a PDF; null without; includeQr 0 → not sent", async () => {
+  const QRCode = require("qrcode");
+  const { QR_OPTIONS, pdfQrDataUrl } = require("../utils/licensePdfQr");
+  const URL1 = "https://adinn-space.sgp1.cdn.digitaloceanspaces.com/Rental-OOH/licensePDF/new.pdf";
+  const URL0 = "https://adinn-space.sgp1.cdn.digitaloceanspaces.com/Rental-OOH/licensePDF/old.pdf";
+  const rows = [
+    { _id: "a", licenseStatus: 1, licensePDF: { filePath: URL1 }, licenseHistory: [{ version: 1, licensePDF: { filePath: URL0 } }, { version: 2, licensePDF: null }] },
+    { _id: "b", licenseStatus: 1, licensePDF: null, licenseHistory: [] },
+  ];
+  await withStubs([[LicenseMaster, "find", () => lean(rows.map((r) => JSON.parse(JSON.stringify(r))))], noRequests], async () => {
+    let res = mockRes();
+    await C.listLicenseMaster({ body: {} }, res);
+    const [a, b] = res.body.data.list;
+    // same image as encoding the PDF link itself → scanning gives the PDF link
+    assert.strictEqual(a.licensePDFQr, await QRCode.toDataURL(URL1, QR_OPTIONS));
+    assert.match(a.licensePDFQr, /^data:image\/png;base64,/);
+    assert.strictEqual(a.licenseHistory[0].licensePDFQr, await QRCode.toDataURL(URL0, QR_OPTIONS));
+    assert.strictEqual(a.licenseHistory[1].licensePDFQr, null);
+    assert.strictEqual(b.licensePDFQr, null);
+
+    res = mockRes();
+    await C.listLicenseMaster({ body: { includeQr: 0 } }, res);
+    assert.strictEqual(res.body.data.list[0].licensePDFQr, undefined);
+    // only this page's rows get a QR
+    res = mockRes();
+    await C.listLicenseMaster({ body: { pageNumber: 2, count: 1 } }, res);
+    assert.deepStrictEqual(res.body.data.list.map((r) => [r._id, r.licensePDFQr]), [["b", null]]);
+  });
+  assert.strictEqual(await pdfQrDataUrl("not a url"), null);
+  assert.strictEqual(await pdfQrDataUrl(""), null);
+});

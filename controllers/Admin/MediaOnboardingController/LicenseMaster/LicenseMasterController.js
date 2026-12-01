@@ -9,6 +9,7 @@ const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/
 const LicenseRequest = require("../../../../models/Admin/MediaOnboardingSchema/LicenseRequestSchema"); // ✅ NEW — license from a paid request
 const { successResponse, errorResponse } = require("../../../../utils/response");
 
+const { addLicensePdfQr } = require("../../../../utils/licensePdfQr"); // ✅ NEW — QR of the license PDF link
 const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync"); // ✅ status rule shared with the daily cron
 
 const IST_OFFSET_MS = 330 * 60000;
@@ -265,6 +266,7 @@ const saveLicenseMaster = async (req, res) => {
 // licenseNumber / propertyId), city (string / array / "A,B"), mediaId,
 // mediaDetailId, gstApplicable (0/1), licenseStatus (1 Active / 2 Expiring Soon / 3 Expired),
 // includeHistory (default: licenseHistory[] per row; 0 → hidden; renewalCount is always sent),
+// ✅ includeQr (default 1: licensePDFQr per row / history; 0 → not sent),
 // ✅ rowType ("LICENSE" saved only / "REQUEST" CMD approved NEW requests only; default both)
 // ─────────────────────────────────────────────────────────────
 const listLicenseMaster = async (req, res) => {
@@ -401,10 +403,15 @@ const listLicenseMaster = async (req, res) => {
     const allRows = [...pendingRows, ...list];
     const totalCount = allRows.length;
     const start = (pageNumber - 1) * count;
+    const pageRows = allRows.slice(start, start + count);
+    // ✅ NEW — licensePDFQr (PNG data URL; scan → PDF) on this page's rows + their history; null when no PDF.
+    // includeQr 0 → not generated (field not sent).
+    const includeQr = !(body.includeQr !== undefined && body.includeQr !== null && body.includeQr !== "" && Number(body.includeQr) === 0);
+    if (includeQr) for (const row of pageRows) await addLicensePdfQr(row);
     return successResponse(res, "License list fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
       summary,
-      list: allRows.slice(start, start + count),
+      list: pageRows,
     }, 200);
   } catch (error) {
     return errorResponse(res, error.message, null, error.statusCode || 500);
