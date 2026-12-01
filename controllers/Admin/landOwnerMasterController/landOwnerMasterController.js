@@ -2,6 +2,7 @@ const LandOwnerMaster = require("../../../models/Admin/LandOwnerMasterSchema/Lan
 const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
 const { computeRentalDueStats, getFaceRoleStatus, roleStatus, isAdvanceApprovedEarlier } = require("../../../utils/rentalDueStats"); // ✅ CHANGED — + isAdvanceApprovedEarlier
+const licenseSiteSummary = require("../../../utils/licenseSiteSummary"); // ✅ NEW — license amounts / filters
 const { parseBillDateFilter, siteBillDate, billDateInMonth } = require("../../../utils/billDate"); // ✅ NEW — billDate filter
 const mongoose = require("mongoose");
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema"); // ✅ NEW — site-filter billAmount / advanceAmount
@@ -3882,6 +3883,20 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
       }
     }
 
+    // ✅ NEW — license filters (licenseOverAllSites / licensePaidSites / licenseRemainingSites /
+    // licensePendingApprovalSites, + CurrentMonth / PastMonth). Any flag matching keeps the site;
+    // applied after the other filters, like the New Bill / Advance paid filters above.
+    const licenseFlags = licenseSiteSummary.licenseSiteFlagsFromBody(req.body);
+    if (licenseFlags.length) {
+      const entryMediaIds = [...new Set(entries.flatMap((e) => (e.sites || []).map((s) => String(s.mediaId))))];
+      const licByMedia = await licenseSiteSummary.loadLicenseRequestsByMedia(entryMediaIds);
+      const licMatch = (mediaId) => licenseSiteSummary.siteMatchesLicenseFlags(licByMedia.get(String(mediaId)) || [], licenseFlags, statsYear, statsMonth);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        entries[i].sites = (entries[i].sites || []).filter((s) => licMatch(s.mediaId));
+        if (entries[i].sites.length === 0) entries.splice(i, 1);
+      }
+    }
+
     // ✅ ADDED — sort by latestActivityAt descending (most recently
     // touched — owner OR any of their sites — first). Previously
     // entries had no sort at all; order was purely insertion order.
@@ -4077,6 +4092,15 @@ const cityMatchQuery = city
       ),
     ].filter(Boolean).sort();
 
+    // ✅ NEW — license keys of newOverallLedgerSummary: same sites + same month as the other keys there
+    const licenseSummaryMonth =
+      parseSiteFilterMonthParam(typeof req.body?.dueMonth === "string" ? req.body.dueMonth.trim() : "") || outstandingMonthYear;
+    const licenseSummaryKeysOut = licenseSiteSummary.licenseSummaryKeys(
+      [...(await licenseSiteSummary.loadLicenseRequestsByMedia(summaryDocs.map((m) => m._id))).values()].flat(),
+      licenseSummaryMonth.year,
+      licenseSummaryMonth.month,
+    );
+
     const totalCount = entriesForResponse.length;
     const startIdx = (pageNumbers - 1) * pageSize;
     const pagedEntries = entriesForResponse.slice(
@@ -4226,15 +4250,18 @@ const cityMatchQuery = city
             advanceAmount: bucket("advance"),
           };
         })(),
-        newOverallLedgerSummary: calculateNewOverallLedgerSummary(
-          summaryDocs,
-          parseSiteFilterMonthParam(typeof req.body?.dueMonth === "string" ? req.body.dueMonth.trim() : "") ||
-            // ✅ FIXED — no monthFilter → the CURRENT month (same month as
-            // dueThisMonth), not each site's latest bill cycle (a yearly site
-            // billed in Sep was counted as "current month" in October)
-            outstandingMonthYear,
-          { pendingRevisions: allRevisions.filter((r) => r.status === "Pending") }, // ✅ NEW — Pending revisions in New Bill / Advance OverAll + Remaining
-        ),
+        newOverallLedgerSummary: {
+          ...calculateNewOverallLedgerSummary(
+            summaryDocs,
+            parseSiteFilterMonthParam(typeof req.body?.dueMonth === "string" ? req.body.dueMonth.trim() : "") ||
+              // ✅ FIXED — no monthFilter → the CURRENT month (same month as
+              // dueThisMonth), not each site's latest bill cycle (a yearly site
+              // billed in Sep was counted as "current month" in October)
+              outstandingMonthYear,
+            { pendingRevisions: allRevisions.filter((r) => r.status === "Pending") }, // ✅ NEW — Pending revisions in New Bill / Advance OverAll + Remaining
+          ),
+          ...licenseSummaryKeysOut, // ✅ NEW — license OverAll / Paid / Remaining (+ CurrentMonth / PastMonth)
+        },
         // ✅ NEW: Rental Due Stats
         // ✅ CHANGED — not filtered by billDate (see dueThisMonthStats)
         dueThisMonth: {
