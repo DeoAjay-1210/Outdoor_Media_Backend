@@ -12,7 +12,7 @@ const mongoose = require("mongoose");
 // ─────────────────────────────────────────────────────────────
 const stepSchema = new mongoose.Schema(
   {
-    role: { type: Number, enum: [1, 2, 3], required: true },
+    role: { type: Number, enum: [1, 2, 3, 7], required: true }, // ✅ CHANGED — + 7 License & EB Executive (1 / 2 = old requests)
     roleName: { type: String, default: "" },
     status: { type: String, enum: ["Pending", "Approved", "Skipped"], default: "Pending" },
     by: { type: String, default: "" },
@@ -89,6 +89,12 @@ const LicenseRequestSchema = new mongoose.Schema(
       year2: { type: Number, default: 0 },
       year3: { type: Number, default: 0 },
     },
+    // ✅ NEW — financial year of each amount ("2025-2026"; "" = not given)
+    financialYears: {
+      year1: { type: String, trim: true, default: "" },
+      year2: { type: String, trim: true, default: "" },
+      year3: { type: String, trim: true, default: "" },
+    },
     totalAmount: { type: Number, default: 0 },
     gstApplicable: { type: Number, enum: [0, 1], default: 0 },
     gstPercentage: { type: Number, default: 0 },
@@ -99,7 +105,7 @@ const LicenseRequestSchema = new mongoose.Schema(
     quotationPDF: { type: fileSchema, default: null },
 
     status: { type: String, enum: ["Pending", "Approved", "Paid", "Completed"], default: "Pending", index: true },
-    currentPendingRole: { type: Number, enum: [1, 2, 3, null], default: 1 },
+    currentPendingRole: { type: Number, enum: [1, 2, 3, 7, null], default: 7 }, // ✅ CHANGED — new requests start at 7
     approvalSteps: { type: [stepSchema], default: [] },
     cmdApprovedAt: { type: Date, default: null },
     // ✅ NEW — ADINN OOH bill number (ADNOOHBILL + DDMMYYYY + serial), given on CMD approval

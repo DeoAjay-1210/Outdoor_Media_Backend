@@ -13,6 +13,7 @@ const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const { isCmdApprovalMailOn, CMD_APPROVAL_MAIL_OFF_MESSAGE } = require("../../../../utils/cmdApprovalMailSwitch");
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
+const { plainFinancialYears } = require("../../../../utils/licenseFinancialYears"); // ✅ NEW
 
 const LICENSE_CMD_MAIL_TYPE = "licensecmdapproval";
 const DEFAULT_LICENSE_CMD_MAIL_URL = "https://adinndigital.com/api/outdoormedia/licenseCmdApproval.php";
@@ -61,6 +62,7 @@ async function buildLicenseCmdMailPayload(request) {
         year2: Number(r.yearAmounts?.year2 || 0),
         year3: Number(r.yearAmounts?.year3 || 0),
       },
+      financialYears: plainFinancialYears(r.financialYears), // ✅ NEW — "2025-2026" label per year ("" = none)
       totalAmount: Number(r.totalAmount || 0),
       gstApplicable: Number(r.gstApplicable || 0),
       gstPercentage: Number(r.gstPercentage || 0),

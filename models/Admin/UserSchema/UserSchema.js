@@ -9,13 +9,14 @@ const userSchema = new mongoose.Schema(
     lastLogin: { type: Date },
     userType: {
       type: Number,
-      enum: [1, 2, 3, 4, 5, 6],
+      enum: [1, 2, 3, 4, 5, 6, 7], // ✅ CHANGED — + 7
       // 1 = Rental Executive
       // 2 = Rental Manager
       // 3 = CMD
       // 4 = Other
       // 5 = Accounts (✅ NEW)
       // 6 = Admin (✅ NEW — billing date revert)
+      // 7 = License & EB Executive (✅ NEW — license / EB bill requests; CMD approves)
       required: true,
     },
     pin: {

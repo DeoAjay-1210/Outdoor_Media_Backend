@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — License request (new site license / renewal)
-//   POST /admin/license-request          → create (Pending, waiting on Rental Executive)
-//   POST /admin/license-request/approve  → token role: Executive → Manager → CMD
+//   POST /admin/license-request          → create (Pending, waiting on License & EB Executive)
+//   POST /admin/license-request/approve  → token role: License & EB Executive (7) → CMD (3)
 //                                          (CMD can approve directly; earlier pending steps → Skipped; no reject)
 //   POST /admin/license-request-list     → list + counts + summary
 //   ledger-list / ledger-history          → CMD approved requests as licenseLedger rows
@@ -20,9 +20,13 @@ const {
 } = require("./LicenseMasterController");
 const adinnOohBills = require("../../../../utils/adinnOohBills"); // ✅ NEW — bill number on CMD approval
 const { sendLicenseCmdMail } = require("./licenseCmdMail"); // ✅ NEW — CMD approval mail (PHP licenseCmdApproval.php)
+const { readFinancialYearAmounts, toFinancialYearAmounts, plainFinancialYears } = require("../../../../utils/licenseFinancialYears"); // ✅ NEW
 
-const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin" };
-const APPROVER_ROLES = [1, 2, 3];
+const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin", 7: "License & EB Executive" };
+// ✅ CHANGED — license approval: License & EB Executive (7) → CMD (3). CMD can approve directly (7 → Skipped).
+// Rental Executive / Manager are no longer approvers (old requests keep their steps; CMD can still approve them).
+const APPROVER_ROLES = [7, 3];
+const newApprovalSteps = () => APPROVER_ROLES.map((r) => ({ role: r, roleName: ROLE_NAMES[r], status: "Pending", by: "", byUserId: null, at: null, remark: "" }));
 const OPEN_STATUSES = ["Pending", "Approved", "Paid"];
 const LEDGER_STATUSES = ["Approved", "Paid", "Completed"]; // CMD approved → shows in the ledger
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -38,6 +42,8 @@ const toRequestResponse = (doc) => {
   return {
     ...o,
     currentPendingRoleName: o.currentPendingRole ? ROLE_NAMES[o.currentPendingRole] : null,
+    financialYears: plainFinancialYears(o.financialYears), // ✅ NEW
+    financialYearAmounts: toFinancialYearAmounts(o.financialYears, o.yearAmounts), // ✅ NEW — { "2025-2026": 20000, … }
   };
 };
 
@@ -90,6 +96,7 @@ const updateLicenseRequest = async (req, res) => {
       gstApplicable: doc.gstApplicable,
       yearAmounts: { year1: doc.yearAmounts?.year1 || 0, year2: doc.yearAmounts?.year2 || 0, year3: doc.yearAmounts?.year3 || 0 },
       quotationPDF: doc.quotationPDF ? doc.quotationPDF.toObject?.() || doc.quotationPDF : null,
+      financialYears: plainFinancialYears(doc.financialYears), // ✅ NEW
     };
     if (body.gstApplicable !== undefined && body.gstApplicable !== null && body.gstApplicable !== "") {
       const g = Number(body.gstApplicable);
@@ -106,6 +113,9 @@ const updateLicenseRequest = async (req, res) => {
         if (v !== undefined) next.yearAmounts[y] = v;
       }
     }
+    // ✅ NEW — financialYearAmounts sent → replaces all 3 years (amounts + labels)
+    const fya = readFinancialYearAmounts(body);
+    if (fya) { next.yearAmounts = fya.yearAmounts; next.financialYears = fya.financialYears; }
     const qFile = (req.files || []).find((f) => f.fieldname === "quotationPDF");
     if (qFile) {
       const isPdf = qFile.mimetype === "application/pdf" || /\.pdf$/i.test(qFile.originalname || "");
@@ -127,6 +137,15 @@ const updateLicenseRequest = async (req, res) => {
     }
     const remarkChanged = String(requestRemark || "") !== String(doc.requestRemark || "");
     if (remarkChanged) { changedFields.push("requestRemark"); oldVals.requestRemark = doc.requestRemark || ""; newVals.requestRemark = requestRemark || ""; }
+    // ✅ NEW — financial year labels: tracked in editHistory, no approval reset on their own
+    const oldFy = plainFinancialYears(current.financialYears);
+    const fyChanged = [];
+    ["year1", "year2", "year3"].forEach((y) => {
+      if (oldFy[y] !== next.financialYears[y]) {
+        const f = `financialYears.${y}`;
+        fyChanged.push(f); changedFields.push(f); oldVals[f] = oldFy[y]; newVals[f] = next.financialYears[y];
+      }
+    });
 
     if (!changedFields.length) {
       return successResponse(res, "No changes to update", { ...toRequestResponse(doc), changedFields: [], approvalsReset: false }, 200);
@@ -134,7 +153,8 @@ const updateLicenseRequest = async (req, res) => {
 
     const role = Number(req.user?.userType) || null;
     const now = nowIST();
-    const amountsChanged = changedFields.some((f) => f !== "requestRemark");
+    const amountsChanged = changedFields.some((f) => f !== "requestRemark" && !fyChanged.includes(f)); // ✅ CHANGED — year labels don't count
+    if (fyChanged.length) { doc.financialYears = next.financialYears; doc.markModified("financialYears"); } // ✅ NEW
     if (amountsChanged) {
       const totals = computeLicenseTotals(next);
       oldVals.grandTotal = doc.grandTotal;
@@ -159,8 +179,9 @@ const updateLicenseRequest = async (req, res) => {
     const approvalsReset = amountsChanged && steps.some((s) => s.status !== "Pending");
     const previousApprovalSteps = approvalsReset ? steps.map((s) => (s.toObject ? s.toObject() : { ...s })) : [];
     if (approvalsReset) {
-      doc.approvalSteps = APPROVER_ROLES.map((r) => ({ role: r, roleName: ROLE_NAMES[r], status: "Pending", by: "", byUserId: null, at: null, remark: "" }));
-      doc.currentPendingRole = 1;
+      // ✅ CHANGED — reset to the License & EB Executive → CMD flow
+      doc.approvalSteps = newApprovalSteps();
+      doc.currentPendingRole = APPROVER_ROLES[0];
       doc.remark = "";
       doc.remarkBy = "";
       doc.remarkByRole = null;
@@ -214,11 +235,15 @@ const createLicenseRequest = async (req, res) => {
       try { yaRaw = JSON.parse(yaRaw); } catch { throw badRequest("yearAmounts must be an object or JSON like {\"year1\":20000}"); }
     }
     const ya = yaRaw && typeof yaRaw === "object" ? yaRaw : {};
-    const yearAmounts = {
+    let yearAmounts = {
       year1: readAmount(ya, "year1", "yearAmounts.year1") ?? 0,
       year2: readAmount(ya, "year2", "yearAmounts.year2") ?? 0,
       year3: readAmount(ya, "year3", "yearAmounts.year3") ?? 0,
     };
+    // ✅ NEW — { "2025-2026": 20000, … } → year1..3 (sorted) + labels; wins over yearAmounts
+    const fya = readFinancialYearAmounts(body);
+    if (fya) yearAmounts = fya.yearAmounts;
+    const financialYears = fya ? fya.financialYears : plainFinancialYears(null);
     const applicationAmount = readAmount(body, "applicationAmount") ?? 0;
     const bribeAmount = readAmount(body, "bribeAmount") ?? 0;
     let length = readAmount(body, "length");
@@ -265,13 +290,14 @@ const createLicenseRequest = async (req, res) => {
       lightingType,
       applicationAmount,
       yearAmounts,
+      financialYears, // ✅ NEW
       gstApplicable,
       bribeAmount,
       ...totals,
       quotationPDF,
       status: "Pending",
-      currentPendingRole: 1,
-      approvalSteps: APPROVER_ROLES.map((r) => ({ role: r, roleName: ROLE_NAMES[r], status: "Pending", by: "", byUserId: null, at: null, remark: "" })),
+      currentPendingRole: APPROVER_ROLES[0], // ✅ CHANGED — License & EB Executive first
+      approvalSteps: newApprovalSteps(),
       cmdApprovedAt: null,
       paymentStatus: null,
       payment: null,
@@ -315,7 +341,7 @@ const approveLicenseRequest = async (req, res) => {
   try {
     const role = Number(req.user?.userType);
     if (!APPROVER_ROLES.includes(role)) {
-      return errorResponse(res, "Only Rental Executive, Rental Manager or CMD can approve", null, 403);
+      return errorResponse(res, "Only License & EB Executive or CMD can approve", null, 403);
     }
     const { requestId } = req.body || {};
     if (!requestId) throw badRequest("requestId is required");
@@ -356,7 +382,7 @@ const approveLicenseRequest = async (req, res) => {
     const now = nowIST();
     if (role === 3) {
       // CMD direct approve → earlier steps still pending are skipped
-      steps.forEach((s) => { if (Number(s.role) < 3 && s.status === "Pending") s.status = "Skipped"; });
+      steps.forEach((s) => { if (Number(s.role) !== 3 && s.status === "Pending") s.status = "Skipped"; }); // ✅ CHANGED — any non-CMD step
     }
     myStep.status = "Approved";
     myStep.by = req.user?.userName || "Admin";
@@ -376,7 +402,9 @@ const approveLicenseRequest = async (req, res) => {
       doc.cmdApprovedAt = now;
       doc.paymentStatus = "Pending";
     } else {
-      doc.currentPendingRole = role + 1;
+      // ✅ CHANGED — next step in this request's own order (7 → 3)
+      const next = steps.slice(steps.indexOf(myStep) + 1).find((s) => s.status === "Pending");
+      doc.currentPendingRole = next ? Number(next.role) : 3;
     }
     doc.markModified("approvalSteps");
     doc.updatedAt = now;
@@ -399,7 +427,7 @@ const approveLicenseRequest = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────
 // POST /admin/license-request-list
-// body (all optional): pageNumber, count, status, requestType, roleType (1/2/3 →
+// body (all optional): pageNumber, count, status, requestType, roleType (7/3, old 1/2 →
 // waiting on that role; 3 = every Pending request), search (requestNo /
 // mediaCode / mediaName), city (string / array / "A,B"), mediaId, mediaDetailId
 // ─────────────────────────────────────────────────────────────
@@ -436,7 +464,7 @@ const listLicenseRequests = async (req, res) => {
     const all = await LicenseRequest.find(base).sort({ requestedAt: -1, _id: -1 }).lean();
     const counts = {
       Pending: 0, Approved: 0, Paid: 0, Completed: 0,
-      pendingAtExecutive: 0, pendingAtManager: 0, pendingAtCmd: 0,
+      pendingAtExecutive: 0, pendingAtManager: 0, pendingAtCmd: 0, pendingAtLicenseEb: 0, // ✅ NEW — + 7
       newCount: 0, renewalCount: 0,
     };
     all.forEach((r) => {
@@ -445,6 +473,7 @@ const listLicenseRequests = async (req, res) => {
         if (Number(r.currentPendingRole) === 1) counts.pendingAtExecutive += 1;
         if (Number(r.currentPendingRole) === 2) counts.pendingAtManager += 1;
         if (Number(r.currentPendingRole) === 3) counts.pendingAtCmd += 1;
+        if (Number(r.currentPendingRole) === 7) counts.pendingAtLicenseEb += 1; // ✅ NEW
       }
       if (r.requestType === "NEW") counts.newCount += 1;
       if (r.requestType === "RENEWAL") counts.renewalCount += 1;
@@ -457,7 +486,7 @@ const listLicenseRequests = async (req, res) => {
       list = list.filter((r) => r.status === status);
     }
     const roleType = Number(body.roleType);
-    if ([1, 2, 3].includes(roleType)) {
+    if ([1, 2, 3, 7].includes(roleType)) { // ✅ CHANGED — + 7
       list = list.filter((r) => r.status === "Pending" && (roleType === 3 || Number(r.currentPendingRole) === roleType));
     }
 
@@ -498,6 +527,7 @@ const licenseLedgerRow = (r) => {
     totalSqFt: r.totalSqFt,
     applicationAmount: r.applicationAmount,
     yearAmounts: r.yearAmounts,
+    financialYearAmounts: toFinancialYearAmounts(r.financialYears, r.yearAmounts), // ✅ NEW
     totalAmount: r.totalAmount,
     gstApplicable: r.gstApplicable,
     gstPercentage: r.gstPercentage,

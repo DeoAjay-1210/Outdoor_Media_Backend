@@ -10,6 +10,7 @@ const LicenseRequest = require("../../../../models/Admin/MediaOnboardingSchema/L
 const { successResponse, errorResponse } = require("../../../../utils/response");
 
 const { addLicensePdfQr } = require("../../../../utils/licensePdfQr"); // ✅ NEW — QR of the license PDF link
+const { readFinancialYearAmounts, toFinancialYearAmounts, plainFinancialYears } = require("../../../../utils/licenseFinancialYears"); // ✅ NEW
 const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync"); // ✅ status rule shared with the daily cron
 
 const IST_OFFSET_MS = 330 * 60000;
@@ -60,8 +61,15 @@ const toResponse = (doc, today) => {
   out.paymentStatus = o.licenseRequestId ? (o.payment ? "Paid" : "Pending") : null;
   // ✅ NEW — renewal history: status name per entry; renewalCount always present
   if (Array.isArray(o.licenseHistory)) {
-    out.licenseHistory = o.licenseHistory.map((h) => ({ ...h, licenseStatusName: h.licenseStatus ? LICENSE_STATUS_NAMES[h.licenseStatus] : null }));
+    out.licenseHistory = o.licenseHistory.map((h) => ({
+      ...h,
+      licenseStatusName: h.licenseStatus ? LICENSE_STATUS_NAMES[h.licenseStatus] : null,
+      financialYears: plainFinancialYears(h.financialYears), // ✅ NEW
+      financialYearAmounts: toFinancialYearAmounts(h.financialYears, h.yearAmounts), // ✅ NEW
+    }));
   }
+  out.financialYears = plainFinancialYears(o.financialYears); // ✅ NEW
+  out.financialYearAmounts = toFinancialYearAmounts(o.financialYears, o.yearAmounts); // ✅ NEW — { "2025-2026": 20000, … }
   out.renewalCount = Number(o.renewalCount) || (Array.isArray(o.licenseHistory) ? o.licenseHistory.length : 0);
   return out;
 };
@@ -81,6 +89,7 @@ const licenseHistoryEntry = (doc, user) => {
     year2: Number(doc.yearAmounts?.year2) || 0,
     year3: Number(doc.yearAmounts?.year3) || 0,
   };
+  entry.financialYears = plainFinancialYears(doc.financialYears); // ✅ NEW — old license's years go with it
   entry.licensePDF = plainFile(doc.licensePDF); // ✅ NEW — old license's PDF stays with it
   entry.licenseRequestId = doc.licenseRequestId || null; // ✅ NEW — request + payment of that license
   entry.payment = doc.payment ? (doc.payment.toObject ? doc.payment.toObject() : { ...doc.payment }) : null;
@@ -154,6 +163,10 @@ const saveLicenseMaster = async (req, res) => {
       year2: readAmount(ya, "year2", "yearAmounts.year2"),
       year3: readAmount(ya, "year3", "yearAmounts.year3"),
     };
+    // ✅ NEW — financialYearAmounts { "2025-2026": 20000, … } → all 3 years (amounts + labels); wins over yearAmounts
+    let incomingFinancialYears;
+    const fya = readFinancialYearAmounts(body);
+    if (fya) { Object.assign(incomingYears, fya.yearAmounts); incomingFinancialYears = fya.financialYears; }
 
     // ✅ NEW — licenseRequestId: license from a PAID license request (NEW / RENEWAL).
     // Amounts, size, lighting and GST come from the approved request (sent values ignored).
@@ -184,6 +197,7 @@ const saveLicenseMaster = async (req, res) => {
         year2: Number(licenseRequest.yearAmounts?.year2) || 0,
         year3: Number(licenseRequest.yearAmounts?.year3) || 0,
       });
+      incomingFinancialYears = plainFinancialYears(licenseRequest.financialYears); // ✅ NEW — years from the request
     }
 
     const existing = await LicenseMaster.findOne({ mediaDetailId });
@@ -220,6 +234,9 @@ const saveLicenseMaster = async (req, res) => {
     const years = { year1: 0, year2: 0, year3: 0, ...(doc.yearAmounts ? { year1: doc.yearAmounts.year1, year2: doc.yearAmounts.year2, year3: doc.yearAmounts.year3 } : {}) };
     Object.entries(incomingYears).forEach(([k, v]) => { if (v !== undefined) years[k] = v; });
     doc.yearAmounts = years;
+    // ✅ NEW — year labels: sent / from request → replaced; renewal without them → cleared; else kept
+    if (incomingFinancialYears) doc.financialYears = incomingFinancialYears;
+    else if (isRenewal === 1) doc.financialYears = plainFinancialYears(null);
 
     Object.assign(doc, computeLicenseTotals({
       yearAmounts: years,
@@ -372,6 +389,8 @@ const listLicenseMaster = async (req, res) => {
         licenseStatus: null,
         licenseStatusName: "License Pending",
         yearAmounts: r.yearAmounts || { year1: 0, year2: 0, year3: 0 },
+        financialYears: plainFinancialYears(r.financialYears), // ✅ NEW
+        financialYearAmounts: toFinancialYearAmounts(r.financialYears, r.yearAmounts), // ✅ NEW
         totalAmount: r.totalAmount || 0,
         gstApplicable: r.gstApplicable || 0,
         gstPercentage: r.gstPercentage || 0,

@@ -40,10 +40,13 @@ const pendingRequest = (extra = {}) => new LicenseRequest({
   requestSeq: 1, requestNo: "LICREQ-0001", requestType: "NEW", mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050",
   length: 30, width: 20, totalSqFt: 600, lightingType: "Front Lit", applicationAmount: 5000, yearAmounts: { year1: 20000, year2: 22000, year3: 24000 },
   totalAmount: 66000, gstApplicable: 1, gstPercentage: 18, gstAmount: 11880, totalAmountWithGst: 77880, bribeAmount: 3000, grandTotal: 85880,
-  status: "Pending", currentPendingRole: 1, requestRemark: "New site license", requestRemarkBy: "U1", requestRemarkByRole: 1, requestRemarkByRoleName: "Rental Executive",
-  approvalSteps: [1, 2, 3].map((r) => ({ role: r, roleName: R.ROLE_NAMES[r], status: "Pending" })),
+  status: "Pending", currentPendingRole: 7, requestRemark: "New site license", requestRemarkBy: "U7", requestRemarkByRole: 7, requestRemarkByRoleName: "License & EB Executive",
+  approvalSteps: [7, 3].map((r) => ({ role: r, roleName: R.ROLE_NAMES[r], status: "Pending" })), // ✅ CHANGED — License & EB Executive → CMD
   ...extra,
 });
+
+// old request (Executive → Manager → CMD), created before the License & EB Executive flow
+const oldPendingRequest = (extra = {}) => pendingRequest({ currentPendingRole: 1, approvalSteps: [1, 2, 3].map((r) => ({ role: r, roleName: R.ROLE_NAMES[r], status: "Pending" })), ...extra });
 
 // ── create ──
 test("LR1 create NEW: totals, steps, remarkBy, LICREQ number", async () => {
@@ -55,25 +58,26 @@ test("LR1 create NEW: totals, steps, remarkBy, LICREQ number", async () => {
     [LicenseRequest, "create", async (o) => { created = o; return new LicenseRequest(o); }],
   ], async () => {
     const res = mockRes();
-    await R.createLicenseRequest({ body: { ...newBody }, user: user(1, "Irulamoorthy") }, res);
+    await R.createLicenseRequest({ body: { ...newBody }, user: user(7, "Irulamoorthy") }, res);
     assert.strictEqual(res.code, 200, JSON.stringify(res.body));
     const d = res.body.data;
     assert.strictEqual(d.requestNo, "LICREQ-0042");
     assert.strictEqual(d.status, "Pending");
-    assert.strictEqual(d.currentPendingRoleName, "Rental Executive");
+    assert.strictEqual(d.currentPendingRole, 7);
+    assert.strictEqual(d.currentPendingRoleName, "License & EB Executive");
     assert.strictEqual(d.totalAmount, 66000);
     assert.strictEqual(d.gstAmount, 11880);
     assert.strictEqual(d.grandTotal, 85880);
     assert.strictEqual(d.totalSqFt, 600);
     assert.strictEqual(d.requestRemark, "New site license");
     assert.strictEqual(d.requestRemarkBy, "Irulamoorthy");
-    assert.strictEqual(d.requestRemarkByRoleName, "Rental Executive");
+    assert.strictEqual(d.requestRemarkByRoleName, "License & EB Executive");
     assert.ok(d.requestRemarkAt);
     // common remark stays empty until an approver writes one
     assert.strictEqual(d.remark, "");
     assert.strictEqual(d.remarkBy, "");
     assert.strictEqual(d.remarkAt, null);
-    assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[1, "Pending"], [2, "Pending"], [3, "Pending"]]);
+    assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.roleName, s.status]), [[7, "License & EB Executive", "Pending"], [3, "CMD", "Pending"]]);
     assert.strictEqual(created.mediaCode, "ADINMDU050");
   });
 });
@@ -153,25 +157,18 @@ const approve = async (doc, u, remark) => {
   return res;
 };
 
-test("LR4 approve chain: Executive → Manager (no remark keeps the top remark) → CMD", async () => {
+test("LR4 approve chain: License & EB Executive → CMD", async () => {
   const doc = pendingRequest();
-  let res = await approve(doc, user(1, "Irulamoorthy"), "Site size verified, OK");
-  assert.strictEqual(res.body.message, "License request approved by Rental Executive");
+  let res = await approve(doc, user(7, "Irulamoorthy"), "Site size verified, OK");
+  assert.strictEqual(res.body.message, "License request approved by License & EB Executive");
   let d = res.body.data;
   assert.strictEqual(d.status, "Pending");
-  assert.strictEqual(d.currentPendingRoleName, "Rental Manager");
+  assert.strictEqual(d.currentPendingRole, 3);
+  assert.strictEqual(d.currentPendingRoleName, "CMD");
   assert.strictEqual(d.remark, "Site size verified, OK");
-  assert.strictEqual(d.remarkByRoleName, "Rental Executive");
+  assert.strictEqual(d.remarkByRoleName, "License & EB Executive");
   assert.strictEqual(d.approvalSteps[0].remark, "Site size verified, OK");
   assert.strictEqual(d.approvalSteps[0].by, "Irulamoorthy");
-
-  res = await approve(doc, user(2, "Vinoth Kumar"));
-  d = res.body.data;
-  assert.strictEqual(d.currentPendingRole, 3);
-  assert.strictEqual(d.approvalSteps[1].status, "Approved");
-  assert.strictEqual(d.approvalSteps[1].remark, "");
-  assert.strictEqual(d.remark, "Site size verified, OK"); // unchanged
-  assert.strictEqual(d.remarkBy, "Irulamoorthy");
 
   res = await approve(doc, user(3, "CMD Approval"), "Approved, release payment");
   d = res.body.data;
@@ -182,7 +179,7 @@ test("LR4 approve chain: Executive → Manager (no remark keeps the top remark) 
   assert.ok(d.cmdApprovedAt);
   assert.strictEqual(d.remark, "Approved, release payment");
   assert.strictEqual(d.remarkByRoleName, "CMD");
-  assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Approved", "Approved", "Approved"]);
+  assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Approved", "Approved"]);
   // ✅ NEW — bill number on CMD approval (one per request)
   assert.strictEqual(d.adinn_ooh_bills, "ADNOOHBILL0112202640");
   const call = billNoCalls[billNoCalls.length - 1];
@@ -190,36 +187,38 @@ test("LR4 approve chain: Executive → Manager (no remark keeps the top remark) 
   assert.strictEqual(String(call.mediaId), MEDIA_ID);
   // requester's remark is never overwritten by approvals
   assert.strictEqual(d.requestRemark, "New site license");
-  assert.strictEqual(d.requestRemarkBy, "U1");
+  assert.strictEqual(d.requestRemarkBy, "U7");
 });
 
-test("LR5 CMD direct approve → pending steps Skipped", async () => {
-  const doc = pendingRequest();
-  await approve(doc, user(1), "ok");
-  const res = await approve(doc, user(3, "CMD Approval"), "Direct approve");
-  assert.deepStrictEqual(res.body.data.approvalSteps.map((s) => s.status), ["Approved", "Skipped", "Approved"]);
+test("LR5 CMD direct approve → License & EB Executive step Skipped; old 3-step request → steps 1 / 2 Skipped", async () => {
+  let res = await approve(pendingRequest(), user(3, "CMD Approval"), "Direct approve");
+  assert.deepStrictEqual(res.body.data.approvalSteps.map((s) => s.status), ["Skipped", "Approved"]);
   assert.strictEqual(res.body.data.status, "Approved");
+  res = await approve(oldPendingRequest(), user(3, "CMD Approval"));
+  assert.deepStrictEqual(res.body.data.approvalSteps.map((s) => s.status), ["Skipped", "Skipped", "Approved"]);
 });
 
-test("LR6 approve errors: order, role, not pending, missing", async () => {
-  let res = await approve(pendingRequest(), user(2));
-  assert.strictEqual(res.code, 400); assert.match(res.body.message, /Waiting on Rental Executive approval/);
-  res = await approve(pendingRequest(), user(5));
-  assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only Rental Executive, Rental Manager or CMD/);
+test("LR6 approve errors: Executive / Manager / others 403, step missing, not pending, missing", async () => {
+  for (const t of [1, 2, 4, 5, 6]) {
+    const res = await approve(pendingRequest(), user(t));
+    assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only License & EB Executive or CMD can approve/);
+  }
+  let res = await approve(oldPendingRequest(), user(7)); // old request has no License & EB Executive step
+  assert.strictEqual(res.code, 400); assert.match(res.body.message, /Approval step not found for this role/);
   res = await approve(pendingRequest({ status: "Approved", currentPendingRole: null }), user(3));
   assert.strictEqual(res.code, 400); assert.match(res.body.message, /not pending approval/);
   res = mockRes();
-  await withStubs([[LicenseRequest, "findById", async () => null]], () => R.approveLicenseRequest({ body: { requestId: String(oid()) }, user: user(1) }, res));
+  await withStubs([[LicenseRequest, "findById", async () => null]], () => R.approveLicenseRequest({ body: { requestId: String(oid()) }, user: user(7) }, res));
   assert.strictEqual(res.code, 404);
   res = mockRes();
-  await R.approveLicenseRequest({ body: {}, user: user(1) }, res);
+  await R.approveLicenseRequest({ body: {}, user: user(7) }, res);
   assert.match(res.body.message, /requestId is required/);
 });
 
 // ── list ──
 test("LR7 list: counts, status / roleType filters, summary", async () => {
   const rows = [
-    { _id: "a", requestNo: "LICREQ-0001", requestType: "NEW", status: "Pending", currentPendingRole: 1, grandTotal: 100 },
+    { _id: "a", requestNo: "LICREQ-0001", requestType: "NEW", status: "Pending", currentPendingRole: 7, grandTotal: 100 },
     { _id: "b", requestNo: "LICREQ-0002", requestType: "NEW", status: "Pending", currentPendingRole: 3, grandTotal: 200 },
     { _id: "c", requestNo: "LICREQ-0003", requestType: "RENEWAL", status: "Approved", currentPendingRole: null, grandTotal: 300 },
     { _id: "d", requestNo: "LICREQ-0004", requestType: "RENEWAL", status: "Paid", grandTotal: 400, payment: { paidAmount: 400 } },
@@ -228,10 +227,10 @@ test("LR7 list: counts, status / roleType filters, summary", async () => {
     let res = mockRes();
     await R.listLicenseRequests({ body: {} }, res);
     const c = res.body.data.counts;
-    assert.deepStrictEqual([c.Pending, c.Approved, c.Paid, c.Completed, c.pendingAtExecutive, c.pendingAtCmd, c.newCount, c.renewalCount], [2, 1, 1, 0, 1, 1, 2, 2]);
+    assert.deepStrictEqual([c.Pending, c.Approved, c.Paid, c.Completed, c.pendingAtLicenseEb, c.pendingAtExecutive, c.pendingAtCmd, c.newCount, c.renewalCount], [2, 1, 1, 0, 1, 0, 1, 2, 2]);
     assert.deepStrictEqual(res.body.data.summary, { grandTotal: 1000, paidAmount: 400, paymentPendingAmount: 300 });
     res = mockRes();
-    await R.listLicenseRequests({ body: { roleType: 1 } }, res);
+    await R.listLicenseRequests({ body: { roleType: 7 } }, res);
     assert.deepStrictEqual(res.body.data.list.map((r) => r._id), ["a"]);
     res = mockRes();
     await R.listLicenseRequests({ body: { roleType: 3 } }, res);
@@ -439,10 +438,9 @@ const edit = async (doc, body, u = user(1, "Ajay"), files) => {
   return res;
 };
 
-test("LR17 edit: amounts recomputed; Manager-approved request → approvals reset + editHistory", async () => {
+test("LR17 edit: amounts recomputed; License & EB Executive approved request → approvals reset + editHistory", async () => {
   const doc = pendingRequest();
-  await approve(doc, user(1, "Irulamoorthy"), "OK");
-  await approve(doc, user(2, "Vinoth Kumar"), "Fine");
+  await approve(doc, user(7, "Irulamoorthy"), "OK");
   // full body (same media / type) + changed amounts
   const res = await edit(doc, { ...newBody, applicationAmount: 6000, yearAmounts: { year1: 21000 }, requestRemark: "New site licensesssss" });
   assert.strictEqual(res.code, 200, JSON.stringify(res.body));
@@ -454,8 +452,8 @@ test("LR17 edit: amounts recomputed; Manager-approved request → approvals rese
   assert.strictEqual(d.grandTotal, 88060);
   assert.strictEqual(d.approvalsReset, true);
   assert.deepStrictEqual(d.changedFields, ["applicationAmount", "yearAmounts.year1", "requestRemark"]);
-  assert.strictEqual(d.currentPendingRole, 1);
-  assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Pending", "Pending", "Pending"]);
+  assert.strictEqual(d.currentPendingRole, 7);
+  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[7, "Pending"], [3, "Pending"]]);
   assert.strictEqual(d.remark, "");
   assert.strictEqual(d.requestRemark, "New site licensesssss");
   assert.strictEqual(d.requestRemarkBy, "Ajay");
@@ -464,13 +462,13 @@ test("LR17 edit: amounts recomputed; Manager-approved request → approvals rese
   assert.strictEqual(h.old["yearAmounts.year1"], 20000);
   assert.strictEqual(h.old.grandTotal, 85880);
   assert.strictEqual(h.new.grandTotal, 88060);
-  assert.deepStrictEqual(h.previousApprovalSteps.map((s) => [s.status, s.remark]), [["Approved", "OK"], ["Approved", "Fine"], ["Pending", ""]]);
+  assert.deepStrictEqual(h.previousApprovalSteps.map((s) => [s.status, s.remark]), [["Approved", "OK"], ["Pending", ""]]);
   assert.strictEqual(h.editedBy, "Ajay");
 });
 
 test("LR18 edit: remark only → no reset; no change → 'No changes'; quotation replaced → reset", async () => {
   const doc = pendingRequest();
-  await approve(doc, user(1), "OK");
+  await approve(doc, user(7), "OK");
   let res = await edit(doc, { requestRemark: "updated reason" });
   assert.strictEqual(res.body.data.approvalsReset, false);
   assert.strictEqual(res.body.data.approvalSteps[0].status, "Approved");
@@ -509,32 +507,30 @@ test("LR19 edit errors", async () => {
 
 test("LR20 re-approve before CMD: only by / at / remark updated; flow unchanged; after CMD → 400", async () => {
   const doc = pendingRequest();
-  let res = await approve(doc, user(1, "Irulamoorthy"), "Site size verified, OK");
+  let res = await approve(doc, user(7, "Irulamoorthy"), "Site size verified, OK");
   assert.strictEqual(res.body.data.reApproved, false);
-  await approve(doc, user(2, "Vinoth Kumar"), "Fine");
-  // Executive again while waiting on CMD
-  res = await approve(doc, user(1, "Ajay"), "Size re-checked, OK");
+  // License & EB Executive again while waiting on CMD
+  res = await approve(doc, user(7, "Ajay"), "Size re-checked, OK");
   assert.strictEqual(res.code, 200, JSON.stringify(res.body));
-  assert.strictEqual(res.body.message, "License request re-approved by Rental Executive");
+  assert.strictEqual(res.body.message, "License request re-approved by License & EB Executive");
   let d = res.body.data;
   assert.strictEqual(d.reApproved, true);
   assert.strictEqual(d.status, "Pending");
   assert.strictEqual(d.currentPendingRole, 3);
-  assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Approved", "Approved", "Pending"]);
+  assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Approved", "Pending"]);
   assert.strictEqual(d.approvalSteps[0].by, "Ajay");
   assert.strictEqual(d.approvalSteps[0].remark, "Size re-checked, OK");
-  assert.strictEqual(d.approvalSteps[1].remark, "Fine");
   assert.strictEqual(d.remark, "Size re-checked, OK");
-  assert.strictEqual(d.remarkByRoleName, "Rental Executive");
+  assert.strictEqual(d.remarkByRoleName, "License & EB Executive");
   assert.strictEqual(d.approvalSteps[0].history, undefined);
   // no remark → old step remark + top remark kept
-  res = await approve(doc, user(2, "Vinoth Kumar"));
+  res = await approve(doc, user(7, "Ajay"));
   d = res.body.data;
-  assert.strictEqual(d.approvalSteps[1].remark, "Fine");
+  assert.strictEqual(d.approvalSteps[0].remark, "Size re-checked, OK");
   assert.strictEqual(d.remark, "Size re-checked, OK");
   // CMD approves → locked
   await approve(doc, user(3, "CMD"));
-  res = await approve(doc, user(1));
+  res = await approve(doc, user(7));
   assert.strictEqual(res.code, 400); assert.match(res.body.message, /not pending approval/);
 });
 

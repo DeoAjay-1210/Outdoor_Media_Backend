@@ -93,8 +93,8 @@ test("LM2 send rules: switch off / not production → skipped without lookups; p
   });
 });
 
-test("LM3 approve: CMD approval returns mail result; Executive approval → no mail", async () => {
-  const mk = () => request({ status: "Pending", currentPendingRole: 1, approvalSteps: [1, 2, 3].map((r) => ({ role: r, roleName: R.ROLE_NAMES[r], status: "Pending" })) });
+test("LM3 approve: CMD approval returns mail result; License & EB Executive approval → no mail", async () => {
+  const mk = () => request({ status: "Pending", currentPendingRole: 7, approvalSteps: [7, 3].map((r) => ({ role: r, roleName: R.ROLE_NAMES[r], status: "Pending" })) });
   const run = async (doc, userType) => {
     let out;
     const res = { status() { return res; }, json(j) { out = j; return res; } };
@@ -104,7 +104,7 @@ test("LM3 approve: CMD approval returns mail result; Executive approval → no m
   };
   await withEnv({ CMD_APPROVAL_MAIL: "off" }, async () => {
     const doc = mk();
-    let out = await run(doc, 1);
+    let out = await run(doc, 7);
     assert.strictEqual(out.data.mail, undefined);
     out = await run(doc, 3);
     assert.strictEqual(out.data.status, "Approved");

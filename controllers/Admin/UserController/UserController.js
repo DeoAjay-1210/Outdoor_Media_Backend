@@ -18,6 +18,7 @@ const CMD_REGISTER_PASSWORD = process.env.CMD_REGISTER_PASSWORD || process.env.O
 const OTHER_REGISTER_PASSWORD = process.env.OTHER_REGISTER_PASSWORD || process.env.Other_REGISTER_PASSWORD; // ✅ NEW — userType 4
 const ACCOUNTS_REGISTER_PASSWORD = process.env.ACCOUNTS_REGISTER_PASSWORD; // ✅ NEW — userType 5
 const ADMIN_REGISTER_PASSWORD = process.env.ADMIN_REGISTER_PASSWORD; // ✅ NEW — userType 6
+const LICENSE_EB_REGISTER_PASSWORD = process.env.LICENSE_EB_REGISTER_PASSWORD; // ✅ NEW — userType 7
 
 const STAFF_LOGIN_PIN = process.env.STAFF_LOGIN_PIN || "1234";
 const TEAMHEAD_LOGIN_PIN = process.env.TEAMHEAD_LOGIN_PIN || "1234";
@@ -34,12 +35,13 @@ const USER_TYPE_LABELS = {
   4: "Other",
   5: "Accounts", // ✅ NEW
   6: "Admin", // ✅ NEW
+  7: "License & EB Executive", // ✅ NEW
 };
 
 // ✅ NEW — userType 4 (Other) and 5 (Accounts) can only register and log in
-const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 6 Admin
+const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6, 7]; // ✅ CHANGED — + 6 Admin, + 7 License & EB Executive
 const REGISTER_LOGIN_USER_TYPE_MESSAGE =
-  "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD), 4 (Other), 5 (Accounts), 6 (Admin)";
+  "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD), 4 (Other), 5 (Accounts), 6 (Admin), 7 (License & EB Executive)";
 
 const logLoginLookup = (phone, userType, matched) => {
   if (process.env.NODE_ENV === "production") return;
@@ -136,6 +138,19 @@ const registerUser = async (req, res) => {
       }
       if (registerPassword !== ADMIN_REGISTER_PASSWORD) {
         return errorResponse(res, "Invalid Admin registration password", null, 400);
+      }
+    }
+
+    // ✅ NEW — userType 7 (License & EB Executive): registration password is always required
+    if (typeNum === 7) {
+      if (!LICENSE_EB_REGISTER_PASSWORD) {
+        return errorResponse(res, "License & EB Executive registration is not enabled (LICENSE_EB_REGISTER_PASSWORD is not set)", null, 400);
+      }
+      if (!registerPassword) {
+        return errorResponse(res, "License & EB Executive registration password is required", null, 400);
+      }
+      if (registerPassword !== LICENSE_EB_REGISTER_PASSWORD) {
+        return errorResponse(res, "Invalid License & EB Executive registration password", null, 400);
       }
     }
 

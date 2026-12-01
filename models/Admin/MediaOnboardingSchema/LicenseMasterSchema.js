@@ -57,6 +57,12 @@ const licenseHistorySchema = new mongoose.Schema(
       year2: { type: Number, default: 0 },
       year3: { type: Number, default: 0 },
     },
+    // ✅ NEW — financial year of each amount ("2025-2026"; "" = not given)
+    financialYears: {
+      year1: { type: String, trim: true, default: "" },
+      year2: { type: String, trim: true, default: "" },
+      year3: { type: String, trim: true, default: "" },
+    },
     totalAmount: { type: Number, default: 0 },
     gstApplicable: { type: Number, enum: [0, 1], default: 0 },
     gstPercentage: { type: Number, default: 0 },
@@ -103,6 +109,18 @@ const LicenseMasterSchema = new mongoose.Schema(
       year1: { type: Number, default: 0 },
       year2: { type: Number, default: 0 },
       year3: { type: Number, default: 0 },
+    },
+
+    // ✅ NEW — financial year of each amount ("2025-2026"; "" = not given)
+
+    financialYears: {
+
+      year1: { type: String, trim: true, default: "" },
+
+      year2: { type: String, trim: true, default: "" },
+
+      year3: { type: String, trim: true, default: "" },
+
     },
     totalAmount: { type: Number, default: 0 },
     gstApplicable: { type: Number, enum: [0, 1], default: 0 },
