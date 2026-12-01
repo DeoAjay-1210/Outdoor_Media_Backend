@@ -380,7 +380,8 @@ test("LR13 license from NEW request: amounts from request (sent ignored), paymen
   assert.deepStrictEqual([d.length, d.width, d.lightingType], [30, 20, "Front Lit"]);
   assert.strictEqual(d.payment.utrNumber, "AXISP001");
   assert.strictEqual(String(d.licenseRequestId), String(request._id));
-  assert.deepStrictEqual({ ...d.licenseRequest, _id: String(d.licenseRequest._id) }, { _id: String(request._id), requestNo: "LICREQ-0001", requestType: "NEW", status: "Completed" });
+  assert.deepStrictEqual({ ...d.licenseRequest, _id: String(d.licenseRequest._id) }, { _id: String(request._id), requestNo: "LICREQ-0001", requestType: "NEW", status: "Completed", paymentStatus: "Paid" });
+  assert.strictEqual(d.paymentStatus, "Paid");
   assert.strictEqual(request.status, "Completed");
   assert.ok(request.completedAt);
   assert.ok(request.licenseMasterId);
@@ -407,8 +408,9 @@ test("LR14 license from RENEWAL request: old license (+ its payment) → history
 
 test("LR15 license from request: errors", async () => {
   const base = { mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseValidTill: "2029-10-31" };
-  let { res } = await masterSave({ ...base, licenseRequestId: String(oid()) }, { request: approvedDoc(1) });
-  assert.match(res.body.message, /Payment not done for this license request/);
+  // ✅ CHANGED — CMD approval pending → 400 (Approved without payment is allowed now, see LR22)
+  let { res } = await masterSave({ ...base, licenseRequestId: String(oid()) }, { request: pendingRequest({ _id: oid() }) });
+  assert.match(res.body.message, /CMD approval pending for this license request/);
   ({ res } = await masterSave({ ...base, licenseRequestId: String(oid()) }, { request: paidRequest({ status: "Completed" }) }));
   assert.match(res.body.message, /already completed/);
   ({ res } = await masterSave({ ...base, licenseRequestId: String(oid()) }, { request: paidRequest({ mediaDetailId: oid() }) }));
@@ -555,4 +557,61 @@ test("LR21 ensureLicenseAdinnOohBill: same format / registry; one number per req
   assert.strictEqual(await svc.ensureLicenseAdinnOohBill(opts), a); // retry → same number
   const none = createAdinnOohBills({ Registry: { ...Registry, findOne: () => ({ lean: async () => null }) }, Counter: { findOneAndUpdate: () => ({ lean: async () => null }) }, logger: { error() {} } });
   assert.strictEqual(await none.ensureLicenseAdinnOohBill(opts), null);
+});
+
+// ✅ NEW — license saved after CMD approval, before payment; ledger-save payment completes it
+test("LR22 save before payment → request stays Approved; ledger-save copies payment to the license → Completed", async () => {
+  const request = approvedDoc(1);
+  const { res, licenseSaved } = await masterSave({ licenseRequestId: String(request._id), mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseNumber: "MDU/LIC/2026/0145", licenseValidTill: "2029-10-31" }, { request });
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(d.action, "created");
+  assert.strictEqual(d.payment, null);
+  assert.strictEqual(d.paymentStatus, "Pending");
+  assert.deepStrictEqual([d.licenseRequest.status, d.licenseRequest.paymentStatus], ["Approved", "Pending"]);
+  assert.strictEqual(request.status, "Approved");
+  assert.strictEqual(request.completedAt, null);
+  assert.strictEqual(String(request.licenseMasterId), String(licenseSaved._id));
+
+  // saving again from the same request → plain update (no "already has a license", no renewal)
+  const again = await masterSave({ licenseRequestId: String(request._id), mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseNumber: "MDU/LIC/2026/0146", licenseValidTill: "2029-10-31" }, { request, existing: licenseSaved });
+  assert.strictEqual(again.res.body.data.action, "updated", JSON.stringify(again.res.body));
+  assert.strictEqual(again.res.body.data.licenseHistory.length, 0);
+
+  // payment → license gets it, request Completed
+  let licQuery = null;
+  const out = mockRes();
+  await withStubs([
+    [LicenseRequest, "find", async () => [request]], noSave,
+    [LicenseMaster, "findOne", async (q) => { licQuery = q; return licenseSaved; }],
+    [LicenseMaster.prototype, "save", async function () { return this; }],
+  ], () => Ledger.createLedgerEntry({ body: [{ entryType: "license", mediaId: MEDIA_ID, licenseRequestId: String(request._id), paymentMode: "Online", utrNumber: "TESTUTR0001", date: "2026-12-05" }], user: user(5) }, out));
+  assert.strictEqual(out.code, 200, JSON.stringify(out.body));
+  const r0 = out.body.data.results[0];
+  assert.strictEqual(r0.requestStatus, "Completed");
+  assert.strictEqual(r0.licenseUpdated, true);
+  assert.strictEqual(String(licQuery.licenseRequestId), String(request._id));
+  assert.strictEqual(licenseSaved.payment.utrNumber, "TESTUTR0001");
+  assert.strictEqual(licenseSaved.payment.paidAmount, 85880);
+  assert.ok(request.completedAt);
+});
+
+test("LR23 RENEWAL saved before payment: renewed once; payment for a request whose license is not linked → Paid only", async () => {
+  const oldLicId = oid();
+  const request = approvedDoc(2, { requestType: "RENEWAL", licenseMasterId: oldLicId });
+  const existing = new LicenseMaster({ _id: oldLicId, mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseNumber: "OLD", licenseValidTill: new Date(Date.UTC(2026, 9, 31)) });
+  const { res, licenseSaved } = await masterSave({ licenseRequestId: String(request._id), mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseNumber: "NEW", licenseValidTill: "2029-10-31" }, { request, existing });
+  assert.strictEqual(res.body.data.action, "renewed");
+  assert.strictEqual(res.body.data.licenseHistory.length, 1);
+  const again = await masterSave({ licenseRequestId: String(request._id), mediaId: MEDIA_ID, mediaDetailId: FACE_ID, licenseNumber: "NEW2", licenseValidTill: "2029-10-31" }, { request, existing: licenseSaved });
+  assert.strictEqual(again.res.body.data.action, "updated");
+  assert.strictEqual(again.res.body.data.licenseHistory.length, 1); // not moved to history twice
+
+  // a renewal request not yet saved: licenseMasterId = old license, not linked to it → no lookup hit → Paid
+  const pending = approvedDoc(3, { requestType: "RENEWAL", licenseMasterId: oid() });
+  const out = mockRes();
+  await withStubs([[LicenseRequest, "find", async () => [pending]], noSave, [LicenseMaster, "findOne", async () => null]],
+    () => Ledger.createLedgerEntry({ body: [{ entryType: "license", mediaId: MEDIA_ID, licenseRequestId: String(pending._id), paymentMode: "Cash", date: "2026-12-05" }], user: user(5) }, out));
+  assert.strictEqual(out.body.data.results[0].requestStatus, "Paid");
+  assert.strictEqual(out.body.data.results[0].licenseUpdated, false);
 });

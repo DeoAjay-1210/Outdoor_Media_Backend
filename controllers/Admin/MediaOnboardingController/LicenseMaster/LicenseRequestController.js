@@ -625,6 +625,20 @@ const saveLicenseLedgerPayments = async (req, res) => {
       p.doc.paymentStatus = "Paid";
       p.doc.status = "Paid";
       p.doc.updatedAt = nowIST();
+      // ✅ NEW — license already saved from this request (before payment) → payment copied there, request Completed
+      let licenseUpdated = false;
+      if (p.doc.licenseMasterId) {
+        const lic = await LicenseMaster.findOne({ _id: p.doc.licenseMasterId, licenseRequestId: p.doc._id });
+        if (lic) {
+          const pay = p.payment;
+          lic.payment = { paymentMode: pay.paymentMode, utrNumber: pay.utrNumber, bankRefNo: pay.bankRefNo, paidAmount: pay.paidAmount, paidDate: pay.paidDate, remark: pay.remark, paidBy: pay.paidBy, paidAt: pay.paidAt };
+          lic.updatedAt = nowIST();
+          await lic.save();
+          p.doc.status = "Completed";
+          p.doc.completedAt = nowIST();
+          licenseUpdated = true;
+        }
+      }
       await p.doc.save();
       const o = p.doc.toObject();
       results.push({
@@ -634,6 +648,7 @@ const saveLicenseLedgerPayments = async (req, res) => {
         licenseRequestId: o._id,
         requestNo: o.requestNo,
         requestStatus: o.status,
+        licenseUpdated, // ✅ NEW — true: license already saved → payment copied, request Completed
         licenseLedger: licenseLedgerRow(o),
       });
     }

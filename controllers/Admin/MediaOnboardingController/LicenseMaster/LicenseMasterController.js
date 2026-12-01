@@ -56,6 +56,8 @@ const toResponse = (doc, today) => {
   const o = doc.toObject ? doc.toObject() : { ...doc };
   const licenseStatus = o.licenseStatus === undefined ? licenseStatusOf(o.licenseValidTill, today) : o.licenseStatus;
   const out = { ...o, licenseStatus, licenseStatusName: licenseStatus ? LICENSE_STATUS_NAMES[licenseStatus] : null };
+  // ✅ NEW — license from a request: payment done or not (null = direct entry)
+  out.paymentStatus = o.licenseRequestId ? (o.payment ? "Paid" : "Pending") : null;
   // ✅ NEW — renewal history: status name per entry; renewalCount always present
   if (Array.isArray(o.licenseHistory)) {
     out.licenseHistory = o.licenseHistory.map((h) => ({ ...h, licenseStatusName: h.licenseStatus ? LICENSE_STATUS_NAMES[h.licenseStatus] : null }));
@@ -164,7 +166,9 @@ const saveLicenseMaster = async (req, res) => {
         throw badRequest("License request does not belong to this mediaDetailId");
       }
       if (licenseRequest.status === "Completed") throw badRequest("License request already completed");
-      if (licenseRequest.status !== "Paid") throw badRequest("Payment not done for this license request");
+      // ✅ CHANGED — CMD approved (payment pending) or paid → license can be saved;
+      // payment later via ledger-save completes the request
+      if (!["Approved", "Paid"].includes(licenseRequest.status)) throw badRequest("CMD approval pending for this license request");
       if (!incoming.licenseValidTill) throw badRequest("licenseValidTill is required");
       isRenewal = licenseRequest.requestType === "RENEWAL" ? 1 : 0;
       Object.assign(incoming, {
@@ -184,7 +188,10 @@ const saveLicenseMaster = async (req, res) => {
 
     const existing = await LicenseMaster.findOne({ mediaDetailId });
     if (existing && String(existing.mediaId) !== String(mediaId)) throw badRequest("This mediaDetailId already has a license under another mediaId");
-    if (licenseRequest && licenseRequest.requestType === "NEW" && existing) throw badRequest("This face already has a license"); // ✅ NEW
+    // ✅ NEW — this license was already saved from this request (payment pending) → plain update (no new renewal)
+    const alreadyLinked = !!(licenseRequest && existing && existing.licenseRequestId && String(existing.licenseRequestId) === String(licenseRequest._id));
+    if (alreadyLinked) isRenewal = 0;
+    if (licenseRequest && licenseRequest.requestType === "NEW" && existing && !alreadyLinked) throw badRequest("This face already has a license"); // ✅ NEW
     if (isRenewal === 1) {
       if (!existing) throw badRequest("No license to renew for this mediaDetailId. Save it first.");
       if (!incoming.licenseValidTill) throw badRequest("licenseValidTill is required for renewal");
@@ -238,9 +245,13 @@ const saveLicenseMaster = async (req, res) => {
     await doc.save();
 
     // ✅ NEW — request done → Completed (licenseMasterId = this license)
+    // ✅ CHANGED — payment pending (Approved) → request stays Approved, linked to this license;
+    // ledger-save payment later copies the payment here and completes it
     if (licenseRequest) {
-      licenseRequest.status = "Completed";
-      licenseRequest.completedAt = nowIST();
+      if (licenseRequest.status === "Paid") {
+        licenseRequest.status = "Completed";
+        licenseRequest.completedAt = nowIST();
+      }
       licenseRequest.licenseMasterId = doc._id;
       licenseRequest.updatedAt = nowIST();
       await licenseRequest.save();
@@ -251,7 +262,7 @@ const saveLicenseMaster = async (req, res) => {
       action,
       ...toResponse(doc),
       licenseRequest: licenseRequest
-        ? { _id: licenseRequest._id, requestNo: licenseRequest.requestNo, requestType: licenseRequest.requestType, status: licenseRequest.status }
+        ? { _id: licenseRequest._id, requestNo: licenseRequest.requestNo, requestType: licenseRequest.requestType, status: licenseRequest.status, paymentStatus: licenseRequest.paymentStatus || null }
         : null, // ✅ NEW
     }, 200);
   } catch (error) {
