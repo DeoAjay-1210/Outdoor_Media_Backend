@@ -28,7 +28,10 @@ const ALLOWED_ROLES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 5 Accounts, 6 Adm
 const allowedRole = (req) => ALLOWED_ROLES.includes(Number(req.user?.userType));
 // ✅ NEW — /report-analytics/overview only: every role (1-5)
 const OVERVIEW_ROLES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 6 Admin
-const overviewAllowedRole = (req) => OVERVIEW_ROLES.includes(Number(req.user?.userType));
+// ✅ NEW — License & EB Executive (7): only /report-analytics/overview and /report-analytics/rent
+const LICENSE_EB_ROLE = 7;
+const overviewAllowedRole = (req) => OVERVIEW_ROLES.includes(Number(req.user?.userType)) || Number(req.user?.userType) === LICENSE_EB_ROLE; // ✅ CHANGED — + 7
+const allowedRoleOr = (extraRoles) => (req) => allowedRole(req) || extraRoles.includes(Number(req.user?.userType));
 
 // face fields every chart reads: names / type / city for filters and labels, status for the site-status filter
 const FACE = "siteCode mediaDetails.mediaName mediaDetails.mediaCode mediaDetails.mediaType mediaDetails.city mediaDetails.status";
@@ -172,9 +175,9 @@ const buildSection = async (chart, f) => {
 ...((chart === "bills" || (chart === "payments" && f.source === "rentalMaster") || (chart === "gst" && f.source === "ledger") || ["appraisal", "agreements", "tdsStatus", "campaign", "rent"].includes(chart)) ? { rowsPaging: true } : {}) };
 };
 
-const makeHandler = (chart, message) => async (req, res) => {
+const makeHandler = (chart, message, extraRoles = []) => async (req, res) => { // ✅ CHANGED — + extraRoles (default none)
   try {
-    if (!allowedRole(req)) return errorResponse(res, "Forbidden", null, 403);
+    if (!allowedRoleOr(extraRoles)(req)) return errorResponse(res, "Forbidden", null, 403);
     const parsed = RA.parseFilters({ ...(req.query || {}), ...(req.body || {}) });
     if (parsed.error) return errorResponse(res, parsed.error, null, 400);
     return successResponse(res, message, await buildSection(chart, parsed.filters));
@@ -210,14 +213,14 @@ const getBillAnalytics = async (req, res) => {
 
 // ✅ NEW — /report-analytics/payments and /gst with body.rows: the popup's page under data.detailRows (Payments = one row per
 // site, GST = one per site bill cycle; grouped per landlord, searched / sorted / paged on the server). Without body.rows: unchanged.
-const makeRowsHandler = (chart, message, buildPage) => {
-  const plain = makeHandler(chart, message);
+const makeRowsHandler = (chart, message, buildPage, extraRoles = []) => { // ✅ CHANGED — + extraRoles (default none)
+  const plain = makeHandler(chart, message, extraRoles);
   return async (req, res) => {
     const body = { ...(req.query || {}), ...(req.body || {}) };
     const rowsQuery = body.rows && typeof body.rows === "object" ? body.rows : null;
     if (!rowsQuery) return plain(req, res);
     try {
-      if (!allowedRole(req)) return errorResponse(res, "Forbidden", null, 403);
+      if (!allowedRoleOr(extraRoles)(req)) return errorResponse(res, "Forbidden", null, 403);
       const parsed = RA.parseFilters(body);
       if (parsed.error) return errorResponse(res, parsed.error, null, 400);
       const keepRecords = parsed.filters.details;
@@ -242,7 +245,7 @@ const getAppraisalAnalytics = makeRowsHandler("appraisal", "Appraisal analytics 
 const getAgreementAnalytics = makeRowsHandler("agreements", "Agreement analytics fetched", buildAgreementRowsPage); // ✅ NEW — + body.rows
 const getTdsStatusAnalytics = makeRowsHandler("tdsStatus", "TDS status analytics fetched", buildTdsRowsPage); // ✅ NEW — + body.rows
 const getCampaignAnalytics = makeRowsHandler("campaign", "Campaign live status analytics fetched", buildCampaignRowsPage); // ✅ NEW — + body.rows
-const getRentAnalytics = makeRowsHandler("rent", "Rent analytics fetched", buildRentRowsPage); // ✅ NEW — Rent (Ledger rent per bill cycle)
+const getRentAnalytics = makeRowsHandler("rent", "Rent analytics fetched", buildRentRowsPage, [LICENSE_EB_ROLE]); // ✅ NEW — Rent (Ledger rent per bill cycle); ✅ + 7
 
 const getFilterOptions = async (req, res) => {
   try {

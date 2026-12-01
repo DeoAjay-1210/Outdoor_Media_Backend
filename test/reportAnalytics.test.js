@@ -2210,7 +2210,8 @@ const handlers = ["getFilterOptions", "getPaymentAnalytics", "getMediaAnalytics"
 
 test("roles outside 1-6 (including 7, missing, garbage) get 403 on every endpoint", async () => {
   for (const name of handlers) {
-    for (const userType of [7, 0, undefined, "x", null]) {
+    // ✅ CHANGED — 7 (License & EB Executive) is allowed on getRentAnalytics only (test/userTypeLicenseEbAccess.test.js)
+    for (const userType of name === "getRentAnalytics" ? [8, 0, undefined, "x", null] : [7, 0, undefined, "x", null]) {
       const res = fakeRes();
       await C[name]({ user: { userType }, body: {} }, res);
       assert.equal(res.statusCode, 403, `${name} userType=${userType}`);
