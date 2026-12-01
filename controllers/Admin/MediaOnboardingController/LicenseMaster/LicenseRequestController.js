@@ -18,6 +18,8 @@ const { successResponse, errorResponse } = require("../../../../utils/response")
 const {
   computeLicenseTotals, readAmount, readText, badRequest, round2, nowIST, escapeRegex,
 } = require("./LicenseMasterController");
+const adinnOohBills = require("../../../../utils/adinnOohBills"); // ✅ NEW — bill number on CMD approval
+const { sendLicenseCmdMail } = require("./licenseCmdMail"); // ✅ NEW — CMD approval mail (PHP licenseCmdApproval.php)
 
 const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin" };
 const APPROVER_ROLES = [1, 2, 3];
@@ -379,7 +381,17 @@ const approveLicenseRequest = async (req, res) => {
     doc.markModified("approvalSteps");
     doc.updatedAt = now;
     await doc.save();
-    return successResponse(res, `License request approved by ${ROLE_NAMES[role]}`, { ...toRequestResponse(doc), reApproved: false }, 200);
+    // ✅ NEW — CMD approval → ADINN OOH bill number (same format / counter as rent bills), before the mail
+    if (role === 3 && !doc.adinn_ooh_bills) {
+      const billNo = await adinnOohBills.ensureLicenseAdinnOohBill({ mediaId: doc.mediaId, requestId: doc._id, dueMonth: monthLabel(now) || "", billDate: new Date() });
+      if (billNo) {
+        doc.adinn_ooh_bills = billNo;
+        await doc.save();
+      }
+    }
+    // ✅ NEW — CMD approval → license approval mail (CMD_APPROVAL_MAIL + MAIL_MODE rules; never fails the approval)
+    const mail = role === 3 ? await sendLicenseCmdMail(doc) : null;
+    return successResponse(res, `License request approved by ${ROLE_NAMES[role]}`, { ...toRequestResponse(doc), reApproved: false, ...(mail ? { mail } : {}) }, 200);
   } catch (error) {
     return errorResponse(res, error.message, null, error.statusCode || 500);
   }
@@ -476,6 +488,7 @@ const licenseLedgerRow = (r) => {
     licenseRequestId: r._id,
     requestNo: r.requestNo,
     requestType: r.requestType,
+    billNo: r.adinn_ooh_bills || "", // ✅ NEW — ADINN OOH bill number (CMD approval)
     billType: "LICENSE",
     dueMonth: monthLabel(r.cmdApprovedAt),
     mediaDetailId: r.mediaDetailId,

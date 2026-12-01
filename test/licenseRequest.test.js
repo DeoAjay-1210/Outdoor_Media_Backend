@@ -12,6 +12,10 @@ const M = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/
 const Ledger = require("../controllers/Admin/MediaOnboardingController/LedgerNew2Controller");
 
 process.env.GST_PERCENTAGE = "18";
+// ✅ NEW — CMD approval gives an ADINN OOH bill number (registry / counter) → stubbed, no DB
+const adinnOohBills = require("../utils/adinnOohBills");
+const billNoCalls = [];
+adinnOohBills.ensureLicenseAdinnOohBill = async (o) => { billNoCalls.push(o); return "ADNOOHBILL0112202640"; };
 const MEDIA_ID = "6aa5242ff6a3bd6ffb558400";
 const FACE_ID = "6ad9f4f9a101c50c4ca5a900";
 const oid = () => new mongoose.Types.ObjectId();
@@ -179,6 +183,11 @@ test("LR4 approve chain: Executive → Manager (no remark keeps the top remark) 
   assert.strictEqual(d.remark, "Approved, release payment");
   assert.strictEqual(d.remarkByRoleName, "CMD");
   assert.deepStrictEqual(d.approvalSteps.map((s) => s.status), ["Approved", "Approved", "Approved"]);
+  // ✅ NEW — bill number on CMD approval (one per request)
+  assert.strictEqual(d.adinn_ooh_bills, "ADNOOHBILL0112202640");
+  const call = billNoCalls[billNoCalls.length - 1];
+  assert.strictEqual(String(call.requestId), String(doc._id));
+  assert.strictEqual(String(call.mediaId), MEDIA_ID);
   // requester's remark is never overwritten by approvals
   assert.strictEqual(d.requestRemark, "New site license");
   assert.strictEqual(d.requestRemarkBy, "U1");
@@ -525,4 +534,25 @@ test("LR20 re-approve before CMD: only by / at / remark updated; flow unchanged;
   await approve(doc, user(3, "CMD"));
   res = await approve(doc, user(1));
   assert.strictEqual(res.code, 400); assert.match(res.body.message, /not pending approval/);
+});
+
+test("LR21 ensureLicenseAdinnOohBill: same format / registry; one number per request; counter missing → null", async () => {
+  const { createAdinnOohBills } = require("../utils/adinnOohBills");
+  const reg = [];
+  let seq = 39;
+  const Registry = {
+    findOne: (q) => ({ lean: async () => reg.find((r) => r.groupKey === q.groupKey) || null }),
+    create: async (d) => { reg.push(d); return d; },
+    updateOne: async () => ({}),
+  };
+  const Counter = { findOneAndUpdate: () => ({ lean: async () => ({ seq: ++seq }) }) };
+  const svc = createAdinnOohBills({ Registry, Counter, logger: { error() {} } });
+  const opts = { mediaId: MEDIA_ID, requestId: "6b31c2000000000000000001", dueMonth: "December 2026", billDate: new Date(Date.UTC(2026, 11, 1, 6)) };
+  const a = await svc.ensureLicenseAdinnOohBill(opts);
+  assert.strictEqual(a, "ADNOOHBILL0112202640");
+  assert.strictEqual(reg[0].groupKey, `${MEDIA_ID}|license:6b31c2000000000000000001`);
+  assert.strictEqual(reg[0].billMode, "license");
+  assert.strictEqual(await svc.ensureLicenseAdinnOohBill(opts), a); // retry → same number
+  const none = createAdinnOohBills({ Registry: { ...Registry, findOne: () => ({ lean: async () => null }) }, Counter: { findOneAndUpdate: () => ({ lean: async () => null }) }, logger: { error() {} } });
+  assert.strictEqual(await none.ensureLicenseAdinnOohBill(opts), null);
 });

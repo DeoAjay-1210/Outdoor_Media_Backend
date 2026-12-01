@@ -1,7 +1,7 @@
 const LandOwnerMaster = require("../../../models/Admin/LandOwnerMasterSchema/LandOwnerMasterSchema");
 const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
-const { computeRentalDueStats, getFaceRoleStatus, roleStatus } = require("../../../utils/rentalDueStats");
+const { computeRentalDueStats, getFaceRoleStatus, roleStatus, isAdvanceApprovedEarlier } = require("../../../utils/rentalDueStats"); // ✅ CHANGED — + isAdvanceApprovedEarlier
 const { parseBillDateFilter, siteBillDate, billDateInMonth } = require("../../../utils/billDate"); // ✅ NEW — billDate filter
 const mongoose = require("mongoose");
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema"); // ✅ NEW — site-filter billAmount / advanceAmount
@@ -2366,6 +2366,8 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
     };
 
     const siteMap = new Map();
+    // ✅ NEW — dues approved via an advance that was approved in an earlier month (not approved this month)
+    const earlierAdvanceDues = new WeakSet();
     relatedMediaDocs.forEach((mediaDoc) => {
       const ownersOnThisSite = (mediaDoc.landOwners || []).filter(
         (o) => o.landOwnerMasterId,
@@ -2414,6 +2416,9 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
             ? `${SITE_FILTER_MONTH_NAMES[new Date(due.dueDate).getMonth()]} ${new Date(due.dueDate).getFullYear()}`
             : null,
         };
+      });
+      rentalDue.forEach((due) => {
+        if (isAdvanceApprovedEarlier(mediaDoc, due, referenceYear, referenceMonthIdx + 1)) earlierAdvanceDues.add(due); // ✅ NEW
       });
 
       // ✅ DISCOVERY: Check if any cycle in rentalDue indicates GST is present
@@ -2493,7 +2498,9 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
           parsed &&
           parsed.year === referenceYear &&
           parsed.monthIdx === referenceMonthIdx &&
-          due.approvalStatus === 3
+          due.approvalStatus === 3 &&
+          // ✅ NEW — advance approved in an earlier month → not approved this month (same as approvedCount)
+          !earlierAdvanceDues.has(due)
         );
       });
       const hasPendingSite = rentalDue.some((due) => {
@@ -2591,7 +2598,7 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
       // ✅ NEW — with roleType, approved / pending / overDue per face follow the
       // same role rule as the header counts (waiting on that role)
       const roleFaceFlags = targetRole
-        ? getFaceRoleStatus(mediaDoc, { year: referenceYear, month: referenceMonthIdx + 1, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, overdueByRole: true, pastOverdueOnly: true, includeZeroAmountBills: true, overdueAnyFacePending: true }) // ✅ CHANGED — overDue = past months only; ✅ NEW — a ₹0 bill counts; any face pending = overdue
+        ? getFaceRoleStatus(mediaDoc, { year: referenceYear, month: referenceMonthIdx + 1, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, overdueByRole: true, pastOverdueOnly: true, includeZeroAmountBills: true, overdueAnyFacePending: true, advanceFullAmountInApproved: true }) // ✅ CHANGED — overDue = past months only; ✅ NEW — a ₹0 bill counts; any face pending = overdue
         : null;
       // ✅ NEW — overDue = PAST months only (same rule as the overDue header);
       // without roleType: past bills not approved (overall status)
@@ -2847,7 +2854,8 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
 
         const isPending = !isPaidForRent;
 
-        let matchesApproved = due.approvalStatus === 3;
+        // ✅ CHANGED — advance approved in an earlier month → not approved this month (same as approvedCount)
+        let matchesApproved = due.approvalStatus === 3 && !earlierAdvanceDues.has(due);
         let matchesPending = due.approvalStatus === 1 || due.approvalStatus === 2;
         let matchesOverDue =
           due.approvalStatus === 4 ||
@@ -2858,7 +2866,7 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
         // earlier roles approved, this role not yet).
         if (targetRole) {
           const { isApproved: roleApproved, isOpen: roleOpen } = roleStatus(due, targetRole, { pendingAtRoleOnly: true });
-          matchesApproved = roleApproved;
+          matchesApproved = roleApproved && !earlierAdvanceDues.has(due); // ✅ CHANGED — + earlier advance
           matchesPending = roleOpen;
           // ✅ NEW — overDue also follows the role: only dues waiting on that role
           // (e.g. CMD: Executive + Manager approved, CMD not yet)
@@ -3988,6 +3996,8 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
         overdueAnyFacePending: true,
         // ✅ NEW — dueThisMonth: a bill approved via a full advance shows the full month amount (not ₹0)
         advanceFullAmountInDue: true,
+        // ✅ NEW — approved: a bill approved via a full advance shows the full month amount (not ₹0)
+        advanceFullAmountInApproved: true,
         ...(billDateFilter.length
           ? {
               // ✅ FIXED — never before the bill's OWN due date: billDate slot 15 but
@@ -4018,6 +4028,7 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
             includeZeroAmountBills: true, // ✅ NEW — a ₹0 bill counts (same as rentalDueStats above)
             overdueAnyFacePending: true, // ✅ NEW — same as rentalDueStats above
             advanceFullAmountInDue: true, // ✅ NEW — same as rentalDueStats above
+            advanceFullAmountInApproved: true, // ✅ NEW — same as rentalDueStats above
           })
         : rentalDueStats;
     const dueThisMonthOwners = (dueThisMonthStats.landOwners || {}).dueThisMonth || [];

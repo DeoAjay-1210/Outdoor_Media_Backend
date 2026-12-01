@@ -200,7 +200,30 @@ function advanceAmountOfMonth(media, dueMonth) {
   }, 0);
 }
 
-function computeRentalDueStats(mediaDocs, { year, month, targetRole = null, trackLandOwners = false, faceFilter = null, onFace = null, pendingAtRoleOnly = false, singleBillAsSite = false, overdueFrom = null, overdueByRole = false, dueThisMonthByRole = false, pastOverdueOnly = false, overdueByMonth = false, pastApprovedInMonth = false, pastPendingByMonth = false, overdueSitesByMonth = false, includeZeroAmountBills = false, replacedFaceApproval = false, overdueAnyFacePending = false, advanceFullAmountInDue = false, onPastApproved = null }) {
+// ✅ NEW — same as advanceAmountOfMonth, but only advances whose advance bill was approved
+// (ownerApprovalDate; fallback: adjustment createdAt) between from and to
+function advanceAmountApprovedBetween(media, dueMonth, from, to) {
+  const rows = (media?.rentalPayment?.advanceAdjustments || []).filter((a) => a && a.dueMonth === dueMonth);
+  return rows.reduce((t, a) => {
+    const bill = (media.arrearsDue || []).find((b) => b && String(b._id) === String(a.advanceBillId));
+    const at = new Date(bill?.ownerApprovalDate || a.createdAt || 0);
+    if (Number.isNaN(at.getTime()) || at < from || at > to) return t;
+    return t + Number(a.amount || 0) + (Number(a.gstDeducted) === 1 ? Number(bill?.gstAmount || 0) : 0);
+  }, 0);
+}
+
+// ✅ NEW — a ₹0 bill approved via a full advance whose advance bill was approved BEFORE this month
+// (e.g. Dec bill, advance approved in Nov) → not an approval of this month (site-filter only)
+function isAdvanceApprovedEarlier(media, entry, year, month) {
+  if (!entry || entry.approvedVia !== "advance" || Number(entry.netPayable || 0) > 0) return false;
+  const hasAdvance = (media?.rentalPayment?.advanceAdjustments || []).some((a) => a && a.dueMonth === entry.dueMonth);
+  if (!hasAdvance) return false;
+  const from = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+  const to = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
+  return advanceAmountApprovedBetween(media, entry.dueMonth, from, to) <= 0;
+}
+
+function computeRentalDueStats(mediaDocs, { year, month, targetRole = null, trackLandOwners = false, faceFilter = null, onFace = null, pendingAtRoleOnly = false, singleBillAsSite = false, overdueFrom = null, overdueByRole = false, dueThisMonthByRole = false, pastOverdueOnly = false, overdueByMonth = false, pastApprovedInMonth = false, pastPendingByMonth = false, overdueSitesByMonth = false, includeZeroAmountBills = false, replacedFaceApproval = false, overdueAnyFacePending = false, advanceFullAmountInDue = false, advanceFullAmountInApproved = false, onPastApproved = null }) {
   const overdueSiteRows = overdueByMonth && overdueSitesByMonth ? new Map() : null; // ✅ NEW — month label → Map(faceKey → site row)
   const overdueMonthBuckets = overdueByMonth || pastPendingByMonth ? new Map() : null; // ✅ NEW
   const pastApproved = pastApprovedInMonth ? { faces: new Set(), owners: new Map(), months: new Map() } : null; // ✅ NEW
@@ -292,11 +315,23 @@ function computeRentalDueStats(mediaDocs, { year, month, targetRole = null, trac
         // overdue is role independent → always the overall approval status
         const isOpenOverall = roleStatus(entry, null).isOpen;
 
+        // ✅ NEW — advanceFullAmountInApproved: advance approved in an earlier month → not approved this month
+        if (isApproved && advanceFullAmountInApproved && isAdvanceApprovedEarlier(media, entry, year, month)) {
+          if (onFace) onFace({ media, face, entry, amount: faceAmount, state: "closed", cycle: cycleSummary, rolePending: false });
+          continue;
+        }
         if (isApproved) {
+          // ✅ NEW — advanceFullAmountInApproved (opt-in, landowner/site-filter): a ₹0 bill approved via a full
+          // advance (approvedVia "advance") counts the advance amount (+ its GST) in approved — only when the
+          // advance bill was approved IN this month (approved in an earlier month → ₹0 as before). Without it: unchanged.
+          const approvedFaceAmount =
+            advanceFullAmountInApproved && currentSiteAmount <= 0 && entry && entry.approvedVia === "advance"
+              ? advanceAmountApprovedBetween(media, entry.dueMonth, monthStart, monthEnd) / faceCount
+              : faceAmount;
           stats.approvedCount += 1;
-          stats.approvedAmountTotal += faceAmount;
-           trackOwner("approved", media, faceId, faceAmount);
-          trackCur(curApproved, media, faceId, faceAmount); // ✅ NEW
+          stats.approvedAmountTotal += approvedFaceAmount;
+           trackOwner("approved", media, faceId, approvedFaceAmount);
+          trackCur(curApproved, media, faceId, approvedFaceAmount); // ✅ NEW
           if (onFace) onFace({ media, face, entry, amount: faceAmount, state: "approved", cycle: cycleSummary, rolePending: false });
           continue;
         }
@@ -631,7 +666,7 @@ function finalizeMonthBuckets(buckets) {
  * @returns {Map<string, {approved:boolean, pending:boolean, overdue:boolean}>} keyed by face _id
  */
 // ✅ NEW — opts.pastOverdueOnly (opt-in): overdue = past months only (same as computeRentalDueStats)
-function getFaceRoleStatus(media, { year, month, targetRole = null, pendingAtRoleOnly = false, singleBillAsSite = false, overdueByRole = false, pastOverdueOnly = false, includeZeroAmountBills = false, replacedFaceApproval = false, overdueAnyFacePending = false }) {
+function getFaceRoleStatus(media, { year, month, targetRole = null, pendingAtRoleOnly = false, singleBillAsSite = false, overdueByRole = false, pastOverdueOnly = false, includeZeroAmountBills = false, replacedFaceApproval = false, overdueAnyFacePending = false, advanceFullAmountInApproved = false }) {
   // ✅ NEW — overdueByRole: overdue only while waiting on targetRole (same as computeRentalDueStats)
   const roleOverdue = overdueByRole && targetRole !== null && targetRole !== undefined;
   const result = new Map();
@@ -669,7 +704,9 @@ function getFaceRoleStatus(media, { year, month, targetRole = null, pendingAtRol
       const ownEntry = siteBillEntry !== undefined ? siteBillEntry : pickFaceEntry(currentMonthEntries, String(face._id));
       const entry = replacedFaceApproval ? withReplacedFaceApproval(ownEntry, currentMonthEntries, activeFacesList) : ownEntry; // ✅ NEW
       const { isApproved, isOpen } = roleStatus(entry, targetRole, { pendingAtRoleOnly });
-      if (isApproved) flags.approved = true;
+      // ✅ NEW — advanceFullAmountInApproved: advance approved in an earlier month → not approved this month (same as computeRentalDueStats)
+      const earlierAdvance = isApproved && advanceFullAmountInApproved && isAdvanceApprovedEarlier(media, entry, year, month);
+      if (isApproved && !earlierAdvance) flags.approved = true;
       else if (isOpen) flags.pending = true;
       if (pastOverdueOnly) continue; // ✅ NEW — current month never overdue
       // overdue is role independent → overall approval status
@@ -716,4 +753,4 @@ function getFaceRoleStatus(media, { year, month, targetRole = null, pendingAtRol
   return result;
 }
 
-module.exports = { computeRentalDueStats, getFaceRoleStatus, roleStatus, startOfTodayIST, isSingleBillSite, pickSiteBillEntry, openFaceBillOf }; // ✅ CHANGED — + openFaceBillOf
+module.exports = { computeRentalDueStats, getFaceRoleStatus, roleStatus, startOfTodayIST, isSingleBillSite, pickSiteBillEntry, openFaceBillOf, isAdvanceApprovedEarlier }; // ✅ CHANGED — + openFaceBillOf, + isAdvanceApprovedEarlier

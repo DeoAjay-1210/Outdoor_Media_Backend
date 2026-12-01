@@ -102,6 +102,8 @@ const LicenseRequestSchema = new mongoose.Schema(
     currentPendingRole: { type: Number, enum: [1, 2, 3, null], default: 1 },
     approvalSteps: { type: [stepSchema], default: [] },
     cmdApprovedAt: { type: Date, default: null },
+    // ✅ NEW — ADINN OOH bill number (ADNOOHBILL + DDMMYYYY + serial), given on CMD approval
+    adinn_ooh_bills: { type: String, trim: true, default: null },
     paymentStatus: { type: String, enum: ["Pending", "Paid", null], default: null },
     payment: { type: paymentSchema, default: null },
     completedAt: { type: Date, default: null },
