@@ -1,0 +1,47 @@
+// ✅ NEW — POST /admin/media-detail-list: face rows, paging, search (mediaCode / mediaName / mediaType). No DB.
+const test = require("node:test");
+const assert = require("node:assert");
+const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
+const { mediaDetailList } = require("../controllers/Admin/MediaOnboardingController/MediaDetailListController");
+
+const mockRes = () => {
+  const r = { status(c) { r.code = c; return r; }, json(j) { r.body = j; return r; } };
+  return r;
+};
+const run = async (body, result = [{ total: [{ n: 23 }], rows: [{ mediaId: "m1", mediaDetailId: "d1", mediaCode: "ADINMDU050" }] }]) => {
+  let pipeline = null;
+  const orig = MediaOnboarding.aggregate;
+  MediaOnboarding.aggregate = (p) => { pipeline = p; return { collation: async () => result }; };
+  try {
+    const res = mockRes();
+    await mediaDetailList({ body }, res);
+    return { res, pipeline };
+  } finally { MediaOnboarding.aggregate = orig; }
+};
+
+test("MD1 paging + face rows; no search → no $match", async () => {
+  const { res, pipeline } = await run({ pageNumber: 3, count: 10 });
+  assert.strictEqual(res.code, 200);
+  assert.deepStrictEqual(res.body.data.pagination, { pageNumber: 3, count: 10, totalCount: 23, totalPages: 3 });
+  assert.strictEqual(res.body.data.list[0].mediaDetailId, "d1");
+  assert.deepStrictEqual(pipeline[0], { $unwind: "$mediaDetails" });
+  assert.ok(!pipeline.some((s) => s.$match));
+  const rows = pipeline.find((s) => s.$facet).$facet.rows;
+  assert.deepStrictEqual(rows.slice(0, 2), [{ $skip: 20 }, { $limit: 10 }]);
+});
+
+test("MD2 search → mediaCode / mediaName / mediaType only, regex escaped, case-insensitive", async () => {
+  const { pipeline } = await run({ search: "  mdu(1  " });
+  const or = pipeline.find((s) => s.$match).$match.$or;
+  assert.deepStrictEqual(or.map((c) => Object.keys(c)[0]), ["mediaDetails.mediaCode", "mediaDetails.mediaName", "mediaDetails.mediaType"]);
+  const rx = or[0]["mediaDetails.mediaCode"];
+  assert.ok(rx.flags.includes("i"));
+  assert.ok(rx.test("ADIN-MDU(1)"));
+});
+
+test("MD3 defaults, bad values, empty result", async () => {
+  let { res } = await run({ pageNumber: "x", count: -4 }, [{ total: [], rows: [] }]);
+  assert.deepStrictEqual(res.body.data, { pagination: { pageNumber: 1, count: 10, totalCount: 0, totalPages: 0 }, list: [] });
+  ({ res } = await run({ count: 100000 }));
+  assert.strictEqual(res.body.data.pagination.count, 500);
+});

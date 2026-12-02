@@ -50,6 +50,9 @@ router.post(
 );
 
 router.post("/media-list", protect, mediaList);
+// ✅ NEW — one row per face (mediaDetails), paged; search mediaCode / mediaName / mediaType
+const { mediaDetailList } = require("../../../controllers/Admin/MediaOnboardingController/MediaDetailListController");
+router.post("/media-detail-list", protect, mediaDetailList);
 // ✅ NEW — Excel download of all sites (Summary, All / Active / Inactive /
 // Agreement Expired sites, Land Owners). Optional filters: status, city, mediaType, search
 const { exportMediaExcel } = require("../../../controllers/Admin/MediaOnboardingController/MediaExportController");
