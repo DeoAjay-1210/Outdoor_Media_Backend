@@ -406,7 +406,7 @@ const DRAFT_AGREEMENTS_STATIC = { count: 0, amount: 0, isStatic: true }; // expl
 // roles 1/2/3 are the only valid userTypes; backend is the final authority
 // 1 Rental Executive, 2 Rental Manager, 3 CMD, 4 Other (✅ NEW — view only; dashboard v2 APIs are read-only)
 const allowedRole = (req) => [1, 2, 3, 4, 5, 6].includes(Number(req.user?.userType)); // ✅ CHANGED — + 6 Admin
-// ✅ NEW — /dashboard/v2 only: + License & EB Executive (7); the other dashboard APIs unchanged
+// ✅ NEW — /dashboard/v2 and /dashboard/rental-details only: + License & EB Executive (7); the other dashboard APIs unchanged
 const allowedRoleV2 = (req) => allowedRole(req) || Number(req.user?.userType) === 7;
 
 const loadDocs = () => MediaOnboarding.find({}).lean();
@@ -557,7 +557,7 @@ const getDashboardV2 = async (req, res) => {
 
 const getRentalDetailsV2 = async (req, res) => {
   try {
-    if (!allowedRole(req)) return errorResponse(res, "Forbidden", null, 403);
+    if (!allowedRoleV2(req)) return errorResponse(res, "Forbidden", null, 403); // ✅ CHANGED — + 7 License & EB Executive
     const parsed = X.parseFilters(req.body || {});
     if (parsed.error) return errorResponse(res, parsed.error, null, 400);
     const docs = await MediaOnboarding.find({ "mediaDetails.status": 1 }).lean();

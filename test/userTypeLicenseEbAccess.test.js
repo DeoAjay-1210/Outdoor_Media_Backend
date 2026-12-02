@@ -1,4 +1,4 @@
-// ✅ NEW — License & EB Executive (userType 7): only /admin/dashboard/v2, /report-analytics/rent
+// ✅ NEW — License & EB Executive (userType 7): only /admin/dashboard/v2, /dashboard/rental-details, /report-analytics/rent
 // and /report-analytics/overview are open; the other dashboard / report APIs stay 403.
 // A bad date range is sent so an allowed call stops at the filter check (400) — no DB.
 const test = require("node:test");
@@ -18,8 +18,8 @@ const call = async (fn, userType, body) => {
 const BAD_DASH = { date: "custom", startDate: "2026-12-31", endDate: "2026-01-01" };
 const BAD_RA = { startDate: "2026-12-31", endDate: "2026-01-01" };
 
-test("UT7-A userType 7 passes the role check on the 3 APIs (stops at the 400 filter check)", async () => {
-  for (const [name, fn, body] of [["dashboard/v2", D.getDashboardV2, BAD_DASH], ["rent", RA.getRentAnalytics, BAD_RA], ["overview", RA.getOverview, BAD_RA]]) {
+test("UT7-A userType 7 passes the role check on the 4 APIs (stops at the 400 filter check)", async () => {
+  for (const [name, fn, body] of [["dashboard/v2", D.getDashboardV2, BAD_DASH], ["rental-details", D.getRentalDetailsV2, BAD_DASH], ["rent", RA.getRentAnalytics, BAD_RA], ["overview", RA.getOverview, BAD_RA]]) {
     const res = await call(fn, 7, body);
     assert.strictEqual(res.code, 400, `${name}: ${JSON.stringify(res.body)}`);
     assert.match(res.body.message, /endDate must be on or after startDate/);
@@ -31,7 +31,7 @@ test("UT7-A userType 7 passes the role check on the 3 APIs (stops at the 400 fil
 
 test("UT7-B userType 7 still 403 on the other dashboard / report APIs; other roles unchanged", async () => {
   const others = [
-    D.getDrillV2, D.getRentalDetailsV2, D.getLedgerMismatchV2, D.getActivityV2,
+    D.getDrillV2, D.getLedgerMismatchV2, D.getActivityV2,
     RA.getFilterOptions, RA.getGstAnalytics, RA.getPaymentAnalytics, RA.getTdsAnalytics, RA.getMediaAnalytics, RA.getBillAnalytics,
   ].filter(Boolean);
   assert.ok(others.length >= 8);
