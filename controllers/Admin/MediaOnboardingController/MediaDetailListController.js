@@ -5,6 +5,7 @@
 // Read only; /media-list is unchanged.
 // ─────────────────────────────────────────────────────────────
 const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
+const LicenseMaster = require("../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema"); // ✅ NEW — licensePDF
 const { successResponse, errorResponse } = require("../../../utils/response");
 
 const escapeRegex = (str) => String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -34,7 +35,26 @@ const mediaDetailList = async (req, res) => {
           rows: [
             { $skip: (pageNumber - 1) * count },
             { $limit: count },
-            { $replaceRoot: { newRoot: { $mergeObjects: [{ mediaId: "$_id", mediaDetailId: "$mediaDetails._id" }, "$mediaDetails"] } } },
+            // ✅ NEW — face's license PDF (LicenseMaster, one per mediaDetailId); null when none
+            {
+              $lookup: {
+                from: LicenseMaster.collection.name,
+                let: { fid: "$mediaDetails._id" },
+                pipeline: [{ $match: { $expr: { $eq: ["$mediaDetailId", "$$fid"] } } }, { $project: { _id: 0, licensePDF: 1 } }, { $limit: 1 }],
+                as: "licenseDoc",
+              },
+            },
+            {
+              $replaceRoot: {
+                newRoot: {
+                  $mergeObjects: [
+                    { mediaId: "$_id", mediaDetailId: "$mediaDetails._id" },
+                    "$mediaDetails",
+                    { licensePDF: { $ifNull: [{ $arrayElemAt: ["$licenseDoc.licensePDF", 0] }, null] } },
+                  ],
+                },
+              },
+            },
             { $project: { _id: 0 } },
           ],
         },

@@ -39,6 +39,16 @@ test("MD2 search → mediaCode / mediaName / mediaType only, regex escaped, case
   assert.ok(rx.test("ADIN-MDU(1)"));
 });
 
+test("MD4 licensePDF from LicenseMaster by mediaDetailId (null when none), after paging", async () => {
+  const { pipeline } = await run({ pageNumber: 1, count: 10 });
+  const rows = pipeline.find((s) => s.$facet).$facet.rows;
+  const lk = rows[2].$lookup;
+  assert.strictEqual(lk.from, require("../models/Admin/MediaOnboardingSchema/LicenseMasterSchema").collection.name);
+  assert.deepStrictEqual(lk.let, { fid: "$mediaDetails._id" });
+  const merge = rows[3].$replaceRoot.newRoot.$mergeObjects;
+  assert.deepStrictEqual(merge[2], { licensePDF: { $ifNull: [{ $arrayElemAt: ["$licenseDoc.licensePDF", 0] }, null] } });
+});
+
 test("MD3 defaults, bad values, empty result", async () => {
   let { res } = await run({ pageNumber: "x", count: -4 }, [{ total: [], rows: [] }]);
   assert.deepStrictEqual(res.body.data, { pagination: { pageNumber: 1, count: 10, totalCount: 0, totalPages: 0 }, list: [] });
