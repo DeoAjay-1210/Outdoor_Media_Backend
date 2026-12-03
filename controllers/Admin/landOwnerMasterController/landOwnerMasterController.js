@@ -1411,6 +1411,9 @@ const isDueApprovedByCmd = (due) =>
   Number(due?.approvalStatus) === 3 &&
   (due?.approvalSteps || []).some((s) => Number(s.role) === 3 && Number(s.status) === 2);
 const isDueInCmdApproval = (due) => isDueApprovedByCmd(due);
+// ✅ NEW — bill approved via a full advance (utils/rentRevisionArrears advanceApprovalFields)
+const isFullAdvanceDue = (due) =>
+  !!due && (due.approvedVia === "advance" || (due.advanceApproval && typeof due.advanceApproval === "object"));
 
 // ✅ NEW — a CMD-approval month drops out of the filter / counts once it is
 // fully settled: every owner's required rent mode(s) entered in the ledger
@@ -1418,6 +1421,10 @@ const isDueInCmdApproval = (due) => isDueApprovedByCmd(due);
 // that month paid. Direct GST (withGst 2) is paid together with the rent.
 // mediaLike needs ledger, ledgerHistory, gstBalanceHistory.
 const isCmdDueFullySettled = (mediaLike, owners, due) => {
+  // ✅ NEW — a bill fully covered by a CMD approved advance (approved "via
+  // advance", nothing left to pay) never gets a ledger entry of its own, so it
+  // is settled — the advance bill carries the payment.
+  if (isFullAdvanceDue(due)) return true;
   const ownerList = owners || [];
   if (!due?.dueDate || ownerList.length === 0) return false;
   const cycleDate = new Date(due.dueDate);
@@ -4301,4 +4308,5 @@ module.exports = {
   removeLinkedSiteFromMaster, // used by mediaOnboardingController.js
   resolveMediaOwnerBankAccounts, // ✅ NEW — used by mediaOnboardingController.js, before any save
   seedLandOwnerBankAccounts, // ✅ NEW — run once at startup from server.js
+  isCmdDueFullySettled, // ✅ NEW — exported for tests (cmdApproval filter)
 };
