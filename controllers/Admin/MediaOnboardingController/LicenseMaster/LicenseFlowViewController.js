@@ -1,0 +1,244 @@
+// ─────────────────────────────────────────────────────────────
+// ✅ NEW — License flow views
+//   Step 7  POST /admin/license-application-list    one row per face (application / license), stage + nextAction
+//   Step 8  POST /admin/license-application-detail  application, amount requests, current license, history, timeline
+// ─────────────────────────────────────────────────────────────
+const LicenseApplication = require("../../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
+const LicenseAmountRequest = require("../../../../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
+const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
+const { successResponse, errorResponse } = require("../../../../utils/response");
+const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
+const H = require("../../../../utils/licenseFlowHelpers");
+const { toApplicationResponse, toAmountResponse, toLicenseResponse } = require("./LicenseFlowController");
+
+const { badRequest, notFound, isId, isSent, escapeRegex } = H;
+const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
+const STAGES = ["application", "receipt", "amount", "issue", "licensed"];
+const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed"];
+const rupee = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
+
+/**
+ * stage / status / nextAction of a face.
+ * app: application (or null), req: latest amount request (or null), lic: license (or null)
+ */
+function faceStage(app, req, lic) {
+  if (req && req.status !== "Licensed") {
+    if (req.status === "Approved") return { stage: "issue", status: "Approved", nextAction: "Issue license" };
+    return {
+      stage: "amount",
+      status: req.status,
+      nextAction: req.status === "Pending" ? "Waiting for CMD approval (amount)" : "Edit & resubmit",
+    };
+  }
+  if (lic) {
+    const renew = [2, 3].includes(Number(lic.licenseStatus));
+    return { stage: "licensed", status: "Licensed", nextAction: renew ? "Renew" : "Active" };
+  }
+  if (!app) return { stage: "application", status: "", nextAction: "Create application" };
+  if (app.status === "Pending") return { stage: "application", status: "Pending", nextAction: "Waiting for CMD approval (application)" };
+  if (app.status === "Rejected") return { stage: "application", status: "Rejected", nextAction: "Edit & resubmit" };
+  if (app.status === "Approved") return { stage: "receipt", status: "Approved", nextAction: "Upload receipt" };
+  if (app.status === "Saved") return { stage: "amount", status: "Saved", nextAction: "Send amount request" }; // type 2 Renewal
+  return { stage: "amount", status: "Receipt Uploaded", nextAction: "Send amount request" };
+}
+
+const latestDate = (...ds) => ds.filter(Boolean).map((d) => new Date(d)).sort((a, b) => b - a)[0] || null;
+
+// ─────────────────────────────────────────────────────────────
+// Step 7 — list
+// body: pageNumber, count, search (mediaCode / mediaName / applicationNumber / licenseNumber),
+//       stage (application / receipt / amount / issue / licensed), status
+// ─────────────────────────────────────────────────────────────
+const listLicenseApplications = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    const pageIn = parseInt(body.pageNumber, 10);
+    const countIn = parseInt(body.count, 10);
+    const pageNumber = pageIn > 0 ? pageIn : 1;
+    const count = countIn > 0 ? Math.min(countIn, 500) : 10;
+    const stage = String(body.stage ?? "").trim().toLowerCase();
+    if (stage && !STAGES.includes(stage)) throw badRequest(`stage must be one of ${STAGES.join(", ")}`);
+    const status = String(body.status ?? "").trim();
+    if (status && !STATUSES.includes(status)) throw badRequest(`status must be one of ${STATUSES.join(", ")}`);
+    const search = String(body.search ?? "").trim();
+    // ✅ NEW — withDetails (default 1): full application / amount requests / license per row (timeline → detail API only); 0 → summary row only
+    const withDetails = !(isSent(body.withDetails) && Number(body.withDetails) === 0);
+    const rx = search ? new RegExp(escapeRegex(search), "i") : null;
+
+    const [apps, licenses, requests] = await Promise.all([
+      LicenseApplication.find({}).lean(),
+      LicenseMaster.find({}).lean(),
+      LicenseAmountRequest.find({}).sort({ requestedAt: -1, _id: -1 }).lean(),
+    ]);
+    const faces = new Map(); // mediaDetailId → { app, lic, req }
+    const at = (id) => {
+      const k = String(id);
+      if (!faces.has(k)) faces.set(k, { app: null, lic: null, req: null, reqs: [] });
+      return faces.get(k);
+    };
+    apps.forEach((a) => (at(a.mediaDetailId).app = a));
+    licenses.forEach((l) => (at(l.mediaDetailId).lic = l));
+    requests.forEach((r) => {
+      const f = at(r.mediaDetailId);
+      if (!f.req) f.req = r; // newest first
+      f.reqs.push(r);
+    });
+
+    let rows = [...faces.values()].map(({ app, lic, req: latest, reqs }) => {
+      const src = app || lic || latest;
+      const st = faceStage(app, latest, lic);
+      return {
+        licenseApplicationId: app?._id || lic?.licenseApplicationId || null,
+        licenseId: lic?._id || null,
+        mediaId: src.mediaId,
+        mediaDetailId: src.mediaDetailId,
+        mediaCode: src.mediaCode || "",
+        mediaName: src.mediaName || "",
+        city: src.city || "",
+        applicationNumber: app?.applicationNumber || lic?.applicationNumber || "",
+        applicationStatus: app?.status || "",
+        stage: st.stage,
+        status: st.status,
+        latestAmountRequest: latest
+          ? { amountRequestId: latest._id, requestType: latest.requestType, totalAmount: latest.totalAmount, flagAmountEnabled: latest.flagAmountEnabled, status: latest.status }
+          : null,
+        currentLicense: lic
+          ? {
+              licenseId: lic._id,
+              licenseNumber: lic.licenseNumber || "",
+              validTill: lic.licenseValidTill || null,
+              licenseStatus: lic.licenseStatus ?? null,
+              licenseStatusName: lic.licenseStatus ? LICENSE_STATUS_NAMES[lic.licenseStatus] || "" : "",
+              licensePDF: H.plainFile(lic.licensePDF),
+              renewalCount: lic.renewalCount || 0,
+            }
+          : null,
+        nextAction: st.nextAction,
+        updatedAt: latestDate(app?.updatedAt, lic?.updatedAt, latest?.updatedAt),
+        _src: { app, lic, reqs }, // internal — removed before the response
+      };
+    });
+    if (rx) {
+      rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber].some((v) => v && rx.test(v)));
+    }
+
+    const summary = {
+      applicationPending: 0,
+      applicationRejected: 0,
+      receiptPending: 0,
+      amountToRequest: 0,
+      amountPending: 0,
+      amountRejected: 0,
+      readyToIssue: 0,
+      licensed: 0,
+      expiringSoon: 0,
+      expired: 0,
+    };
+    rows.forEach((r) => {
+      if (r.stage === "application" && r.status === "Pending") summary.applicationPending += 1;
+      if (r.stage === "application" && r.status === "Rejected") summary.applicationRejected += 1;
+      if (r.stage === "receipt") summary.receiptPending += 1;
+      if (r.stage === "amount" && ["Receipt Uploaded", "Saved"].includes(r.status)) summary.amountToRequest += 1;
+      if (r.stage === "amount" && r.status === "Pending") summary.amountPending += 1;
+      if (r.stage === "amount" && r.status === "Rejected") summary.amountRejected += 1;
+      if (r.stage === "issue") summary.readyToIssue += 1;
+      if (r.currentLicense) summary.licensed += 1;
+      if (r.currentLicense?.licenseStatus === 2) summary.expiringSoon += 1;
+      if (r.currentLicense?.licenseStatus === 3) summary.expired += 1;
+    });
+
+    if (stage) rows = rows.filter((r) => r.stage === stage);
+    if (status) rows = rows.filter((r) => r.status === status);
+    rows.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    const totalCount = rows.length;
+    return successResponse(res, "License applications fetched successfully", {
+      pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
+      summary,
+      list: rows.slice((pageNumber - 1) * count, pageNumber * count).map(({ _src, ...row }) =>
+        withDetails
+          ? {
+              ...row,
+              application: toApplicationResponse(_src.app),
+              amountRequests: _src.reqs.map(toAmountResponse),
+              license: toLicenseResponse(_src.lic),
+            }
+          : row,
+      ),
+    }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 8 — detail   body: licenseApplicationId | mediaDetailId | licenseId
+// ─────────────────────────────────────────────────────────────
+const APP_HISTORY_TEXT = { 1: "Application approved by CMD", 2: "Application rejected by CMD", 3: "Application resubmitted", 4: "Application edited" };
+const REQ_HISTORY_TEXT = { 1: "Amount approved by CMD", 2: "Amount rejected by CMD", 3: "Amount request resubmitted", 4: "Amount request edited" };
+
+function buildTimeline(app, requests) {
+  const t = [];
+  if (app) {
+    t.push({ action: "Application created", by: app.createdBy || "", at: app.createdAt || null, remark: "" });
+    (app.approvalHistory || []).forEach((h) => t.push({ action: APP_HISTORY_TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
+    if (app.receipt?.uploadedAt) t.push({ action: "Receipt uploaded", by: app.receipt.uploadedBy || "", at: app.receipt.uploadedAt, remark: app.receipt.remark || "" });
+  }
+  (requests || []).forEach((r) => {
+    if (r.requestType === "Existing") {
+      // ✅ NEW — applicationType 3: entered as an existing license (no request / approval)
+      t.push({ action: `Existing license entered (${r.issuedLicenseNumber || "-"}, ${rupee(r.totalAmount)})`, by: r.requestedBy || "", at: r.requestedAt || null, remark: "" });
+      return;
+    }
+    const kind = r.requestType === "Renewal" ? "Renewal amount request" : "Amount request";
+    t.push({ action: `${kind} sent (${rupee(r.totalAmount)})`, by: r.requestedBy || "", at: r.requestedAt || null, remark: "" });
+    (r.approvalHistory || []).forEach((h) => t.push({ action: REQ_HISTORY_TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
+    if (r.licensedAt) t.push({ action: `License issued (${r.issuedLicenseNumber || "-"})`, by: r.issuedBy || "", at: r.licensedAt, remark: "" });
+  });
+  return t.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
+}
+
+const getLicenseApplicationDetail = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    let mediaDetailId = null;
+    let app = null;
+    if (isSent(body.licenseApplicationId)) {
+      if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
+      app = await LicenseApplication.findById(body.licenseApplicationId).lean();
+      if (!app) throw notFound("License application not found");
+      mediaDetailId = app.mediaDetailId;
+    } else if (isSent(body.licenseId)) {
+      if (!isId(body.licenseId)) throw badRequest("licenseId is not valid");
+      const lic = await LicenseMaster.findById(body.licenseId, "mediaDetailId").lean();
+      if (!lic) throw notFound("License not found");
+      mediaDetailId = lic.mediaDetailId;
+    } else if (isSent(body.mediaDetailId)) {
+      if (!isId(body.mediaDetailId)) throw badRequest("mediaDetailId is not valid");
+      mediaDetailId = body.mediaDetailId;
+    } else {
+      throw badRequest("licenseApplicationId, licenseId or mediaDetailId is required");
+    }
+    const [appDoc, license, requests] = await Promise.all([
+      app ? app : LicenseApplication.findOne({ mediaDetailId }).lean(),
+      LicenseMaster.findOne({ mediaDetailId }).lean(),
+      LicenseAmountRequest.find({ mediaDetailId }).sort({ requestedAt: -1, _id: -1 }).lean(),
+    ]);
+    if (!appDoc && !license && !requests.length) throw notFound("No license application found for this face");
+    const lic = toLicenseResponse(license);
+    const st = faceStage(appDoc, requests[0] || null, license);
+    return successResponse(res, "License application detail fetched successfully", {
+      stage: st.stage,
+      status: st.status,
+      nextAction: st.nextAction,
+      application: toApplicationResponse(appDoc),
+      amountRequests: requests.map(toAmountResponse),
+      currentLicense: lic ? { ...lic, licenseHistory: undefined } : null,
+      licenseHistory: lic ? lic.licenseHistory : [],
+      timeline: buildTimeline(appDoc, requests),
+    }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+module.exports = { listLicenseApplications, getLicenseApplicationDetail, faceStage, buildTimeline };

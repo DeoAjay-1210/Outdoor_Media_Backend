@@ -1,0 +1,455 @@
+// ✅ NEW — License flow (Step 1–8): application → CMD → receipt → amount request → CMD → license issue,
+// list / detail. Models stubbed — no DB.
+const test = require("node:test");
+const assert = require("node:assert");
+const mongoose = require("mongoose");
+const LicenseApplication = require("../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
+const LicenseAmountRequest = require("../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
+const LicenseMaster = require("../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
+const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
+const C = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowController");
+const V = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowViewController");
+const H = require("../utils/licenseFlowHelpers");
+const { buildLicenseCmdMailPayload } = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/licenseCmdMail");
+
+const oid = () => new mongoose.Types.ObjectId();
+const MEDIA_ID = oid();
+const FACE_ID = oid();
+const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const CMD = { _id: oid(), userType: 3, userName: "CMD" };
+
+const q = (v) => ({ sort() { return this; }, select() { return this; }, lean: async () => v, then: (ok, ko) => Promise.resolve(v).then(ok, ko) });
+const mk = (o) => ({ ...o, saved: 0, async save() { this.saved += 1; return this; }, markModified() {} });
+const mockRes = () => {
+  const r = { status(c) { r.code = c; return r; }, json(j) { r.body = j; return r; } };
+  return r;
+};
+const pdf = (fieldname, name = `${fieldname}.pdf`) => ({ fieldname, originalname: name, mimetype: name.endsWith(".pdf") ? "application/pdf" : "image/png", size: 1000 });
+const processFile = (f) => ({ originalName: f.originalname, fileName: f.originalname, filePath: `https://cdn/${f.originalname}`, mimeType: f.mimetype, size: f.size, fileType: "pdf", uploadedAt: new Date() });
+
+const withStubs = async (stubs, fn) => {
+  const saved = stubs.map(([obj, key]) => [obj, key, obj[key]]);
+  stubs.forEach(([obj, key, v]) => { obj[key] = v; });
+  try { return await fn(); } finally { saved.forEach(([obj, key, v]) => { obj[key] = v; }); }
+};
+const call = async (fn, { body = {}, files = [], user = EXEC } = {}, stubs = []) => {
+  const res = mockRes();
+  await withStubs(stubs, () => fn({ body, files, user, processFile }, res));
+  return res;
+};
+
+const media = { _id: MEDIA_ID, mediaDetails: [{ _id: FACE_ID, mediaCode: "ADINMDU050", mediaName: "Anna Nagar Junction", city: "Madurai", mediaType: "Hoarding" }] };
+const appBody = {
+  mediaId: String(MEDIA_ID), mediaDetailId: String(FACE_ID), applicationNumber: "APP/2026/001", applicationAmount: "5000",
+  applicationType: "1", propertyId: "PID-4455", lightingType: "Front Lit", length: "20", breadth: "10", width: "2",
+  propertyOwners: JSON.stringify([{ name: "Kumar" }, { name: " Selvi " }, { name: "" }]), noOfYears: "3",
+};
+const pendingApp = (extra = {}) => mk({
+  _id: oid(), mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050", mediaName: "Anna Nagar Junction", city: "Madurai",
+  applicationNumber: "APP/2026/001", applicationAmount: 5000, applicationType: 1, propertyId: "PID-4455", lightingType: "Front Lit",
+  length: 20, breadth: 10, width: 2, totalSqFt: 200, propertyOwners: [{ name: "Kumar" }], noOfYears: 3,
+  documents: { noObjectionPDF: null, electricalStabilityPDF: null, topoSketchPDF: null, siteStabilityPDF: null, hoardingPlanPDF: null },
+  status: "Pending", approvalSteps: H.submittedSteps(EXEC, new Date()), approvalHistory: [], resubmitCount: 0,
+  createdBy: "Ramesh", createdAt: new Date(), ...extra,
+});
+const approvedReq = (extra = {}) => mk({
+  _id: oid(), requestType: "First", licenseApplicationId: oid(), licenseId: null, mediaId: MEDIA_ID, mediaDetailId: FACE_ID,
+  mediaCode: "ADINMDU050", mediaName: "Anna Nagar Junction", city: "Madurai",
+  financialYearAmounts: [{ year: "2026-2027", amount: 20000 }, { year: "2027-2028", amount: 20000 }, { year: "2028-2029", amount: 20000 }],
+  licenseAmount: 60000, otherAmounts: [{ name: "Ravi", phoneNumber: "9876543210", amount: 10000, distribution: [] }], otherAmount: 10000,
+  flagAmountEnabled: 1, flagAmount: 5000, flagAmountPDF: null, totalAmount: 75000,
+  status: "Approved", approvalSteps: [], approvalHistory: [], requestedBy: "Ramesh", requestedAt: new Date(), ...extra,
+});
+
+// ── helpers ──────────────────────────────────────────────────
+test("LF1 helpers: financialYearAmounts / otherAmounts / flag / totals / action", () => {
+  assert.deepStrictEqual(H.readFinancialYearAmounts({ financialYearAmounts: '{"2027-2028":20000,"2026-2027":"20000"}' }), [
+    { year: "2026-2027", amount: 20000 }, { year: "2027-2028", amount: 20000 },
+  ]);
+  assert.deepStrictEqual(H.readFinancialYearAmounts({ "financialYearAmounts[2026-2027]": "15000" }), [{ year: "2026-2027", amount: 15000 }]);
+  assert.strictEqual(H.readFinancialYearAmounts({}), undefined);
+  assert.throws(() => H.readFinancialYearAmounts({ financialYearAmounts: { "2026-2028": 1 } }), /key must be like 2026-2027/);
+  assert.throws(() => H.readFinancialYearAmounts({ financialYearAmounts: { "2026-2027": 0 } }), /must be more than 0/);
+  assert.throws(() => H.readFinancialYearAmounts({ financialYearAmounts: { "2026-2027": 1, "2027-2028": 1, "2028-2029": 1, "2029-2030": 1 } }), /max 3 years/);
+
+  const other = H.readOtherAmounts({ otherAmounts: JSON.stringify([{ name: "Ravi", phoneNumber: "9876543210", amount: 10000, distribution: [{ name: "A", amount: 6000 }, { name: "B", amount: 4000 }] }]) });
+  assert.strictEqual(other[0].distribution.length, 2);
+  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ name: "Ravi", amount: 10000, distribution: [{ name: "A", amount: 9000 }] }] }), /otherAmounts\[0\]: distribution total \(9000\) must equal amount \(10000\)/);
+  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ amount: 10 }] }), /otherAmounts\[0\]: name and amount are required/);
+  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ name: "R", amount: 10, phoneNumber: "123" }] }), /phoneNumber must be 10 digits/);
+
+  assert.deepStrictEqual(H.readFlag({ flagAmountEnabled: "1", flagAmount: "5000" }), { flagAmountEnabled: 1, flagAmount: 5000 });
+  assert.deepStrictEqual(H.readFlag({ flagAmountEnabled: 0, flagAmount: 5000 }), { flagAmountEnabled: 0, flagAmount: 0 });
+  assert.throws(() => H.readFlag({ flagAmountEnabled: 1 }), /flagAmount is required when flagAmountEnabled is 1/);
+
+  assert.deepStrictEqual(H.amountTotals({ financialYearAmounts: [{ amount: 20000 }, { amount: 40000 }], otherAmounts: [{ amount: 10000 }], flagAmountEnabled: 1, flagAmount: 5000 }), { licenseAmount: 60000, otherAmount: 10000, totalAmount: 75000 });
+  assert.strictEqual(H.readAction({ action: "2" }), 2);
+  for (const a of ["approve", 3, "", undefined]) assert.throws(() => H.readAction({ action: a }), /action must be 1 \(approve\) or 2 \(reject\)/);
+});
+
+// ── Step 1 ───────────────────────────────────────────────────
+test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / duplicate / PDF checks", async () => {
+  let created = null;
+  const stubs = [
+    [MediaOnboarding, "findById", () => q(media)],
+    [LicenseApplication, "findOne", () => q(null)],
+    [LicenseMaster, "findOne", () => q(null)],
+    [LicenseApplication, "create", async (o) => (created = mk({ _id: oid(), ...o }))],
+  ];
+  let res = await call(C.saveLicenseApplication, { body: appBody, files: [pdf("topoSketchPDF")] }, stubs);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(res.body.message, "License application sent for CMD approval");
+  assert.strictEqual(d.status, "Pending");
+  assert.strictEqual(d.totalSqFt, 200);
+  assert.deepStrictEqual(d.propertyOwners, [{ name: "Kumar" }, { name: "Selvi" }]);
+  assert.strictEqual(d.documents.topoSketchPDF.originalName, "topoSketchPDF.pdf");
+  assert.strictEqual(d.documents.noObjectionPDF, null); // optional
+  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[7, "Approved"], [3, "Pending"]]);
+  assert.strictEqual(d.nextAction, "Waiting for CMD approval (application)");
+  assert.strictEqual(created.mediaCode, "ADINMDU050");
+
+  res = await call(C.saveLicenseApplication, { body: appBody }, [...stubs.slice(0, 1), [LicenseApplication, "findOne", () => q({ _id: oid() })], stubs[2]]);
+  assert.strictEqual(res.code, 400); assert.match(res.body.message, /Application already exists for this face — use renewal/);
+  res = await call(C.saveLicenseApplication, { body: appBody }, [...stubs.slice(0, 2), [LicenseMaster, "findOne", () => q({ _id: oid() })]]);
+  assert.match(res.body.message, /use renewal/);
+  res = await call(C.saveLicenseApplication, { body: appBody, files: [pdf("noObjectionPDF", "noc.png")] }, stubs);
+  assert.strictEqual(res.code, 400); assert.match(res.body.message, /noObjectionPDF must be a PDF file/);
+  res = await call(C.saveLicenseApplication, { body: { ...appBody, noOfYears: 4 } }, stubs);
+  assert.match(res.body.message, /noOfYears must be 1, 2 or 3/);
+  res = await call(C.saveLicenseApplication, { body: { ...appBody, propertyOwners: "[]" } }, stubs);
+  assert.match(res.body.message, /propertyOwners: at least one name is required/);
+  res = await call(C.saveLicenseApplication, { body: appBody, user: CMD }, stubs);
+  assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only License & EB Executive/);
+});
+
+test("LF3 Step 1 edit: Rejected → resubmit (count, history, changedFields); Approved → 400; face fixed", async () => {
+  const app = pendingApp({ status: "Rejected", rejectReason: "Topo sketch not clear", lastRejectReason: "Topo sketch not clear" });
+  let res = await call(C.saveLicenseApplication, { body: { licenseApplicationId: String(app._id), remark: "Topo re-uploaded" }, files: [pdf("topoSketchPDF")] }, [[LicenseApplication, "findById", () => q(app)]]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(res.body.message, "License application resubmitted for CMD approval");
+  assert.strictEqual(d.status, "Pending");
+  assert.strictEqual(d.resubmitCount, 1);
+  assert.strictEqual(d.rejectReason, "");
+  assert.strictEqual(d.lastRejectReason, "Topo sketch not clear");
+  assert.deepStrictEqual(d.changedFields, ["remark", "topoSketchPDF"]);
+  assert.deepStrictEqual(d.approvalHistory.map((h) => [h.action, h.actionLabel]), [[3, "Resubmitted"]]);
+  assert.strictEqual(d.approvalSteps[1].status, "Pending");
+  assert.strictEqual(app.saved, 1);
+
+  res = await call(C.saveLicenseApplication, { body: { licenseApplicationId: String(app._id) } }, [[LicenseApplication, "findById", () => q(pendingApp())]]);
+  assert.strictEqual(res.body.message, "No changes to update");
+  res = await call(C.saveLicenseApplication, { body: { licenseApplicationId: String(app._id), applicationAmount: 1 } }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.strictEqual(res.code, 400); assert.match(res.body.message, /Only Pending \/ Rejected application can be edited/);
+  res = await call(C.saveLicenseApplication, { body: { licenseApplicationId: String(app._id), mediaDetailId: String(oid()) } }, [[LicenseApplication, "findById", () => q(pendingApp())]]);
+  assert.match(res.body.message, /mediaDetailId cannot be changed/);
+});
+
+// ── Step 2 ───────────────────────────────────────────────────
+test("LF4 Step 2 CMD: action 1 approve (+ mail result), 2 reject needs remark; only Pending; only CMD", async () => {
+  const app = pendingApp();
+  let res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app._id), action: 1 }, user: CMD }, [[LicenseApplication, "findById", () => q(app)]]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.message, "License application approved");
+  assert.strictEqual(res.body.data.status, "Approved");
+  assert.strictEqual(res.body.data.nextAction, "Upload receipt");
+  assert.strictEqual(res.body.data.approvalSteps[1].status, "Approved");
+  assert.deepStrictEqual(res.body.data.approvalHistory.map((h) => h.actionLabel), ["Approved"]);
+  assert.strictEqual(res.body.data.mail.sent, false); // CMD_APPROVAL_MAIL off in tests
+
+  const app2 = pendingApp();
+  res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app2._id), action: 2 }, user: CMD }, [[LicenseApplication, "findById", () => q(app2)]]);
+  assert.strictEqual(res.code, 400); assert.match(res.body.message, /remark is required to reject/);
+  res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app2._id), action: "2", remark: "Topo sketch not clear" }, user: CMD }, [[LicenseApplication, "findById", () => q(app2)]]);
+  assert.strictEqual(res.body.message, "License application rejected");
+  assert.strictEqual(res.body.data.status, "Rejected");
+  assert.strictEqual(res.body.data.rejectReason, "Topo sketch not clear");
+  assert.strictEqual(res.body.data.nextAction, "Edit & resubmit");
+  assert.strictEqual(res.body.data.mail, undefined);
+
+  res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app._id), action: 1 }, user: CMD }, [[LicenseApplication, "findById", () => q(app)]]);
+  assert.match(res.body.message, /Application is not pending CMD approval/);
+  res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app._id), action: "approve" }, user: CMD });
+  assert.match(res.body.message, /action must be 1 \(approve\) or 2 \(reject\)/);
+  res = await call(C.approveLicenseApplication, { body: { licenseApplicationId: String(app._id), action: 1 }, user: EXEC });
+  assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only CMD can approve/);
+});
+
+// ── Step 3 ───────────────────────────────────────────────────
+test("LF5 Step 3 receipt: only after approval, PDF + date required, locked once an amount request exists", async () => {
+  const app = pendingApp({ status: "Approved" });
+  const body = { licenseApplicationId: String(app._id), receiptNumber: "RCPT-889", receiptDate: "2026-12-06" };
+  let res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(app)]]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.data.status, "Receipt Uploaded");
+  assert.strictEqual(res.body.data.receipt.receiptNumber, "RCPT-889");
+  assert.strictEqual(res.body.data.receipt.receiptPDF.originalName, "receiptPDF.pdf");
+  assert.strictEqual(res.body.data.nextAction, "Send amount request");
+
+  res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp())]]);
+  assert.match(res.body.message, /Application not approved by CMD yet/);
+  res = await call(C.saveLicenseApplicationReceipt, { body }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /receiptPDF is required/);
+  res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, receiptDate: "06-12-2026" }, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /receiptDate must be a valid date/);
+  res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [
+    [LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded" }))],
+    [LicenseAmountRequest, "exists", async () => ({ _id: oid() })],
+  ]);
+  assert.match(res.body.message, /Receipt cannot be changed after the amount request is sent/);
+});
+
+// ── Step 4 ───────────────────────────────────────────────────
+const amountBody = (extra = {}) => ({
+  financialYearAmounts: JSON.stringify({ "2026-2027": 20000, "2027-2028": 20000, "2028-2029": 20000 }),
+  otherAmounts: JSON.stringify([{ name: "Ravi", phoneNumber: "9876543210", amount: 10000, distribution: [{ name: "A", amount: 6000 }, { name: "B", amount: 4000 }] }]),
+  flagAmountEnabled: "1", flagAmount: "5000", ...extra,
+});
+
+test("LF6 Step 4 first + renewal: totals, no GST, flag PDF later; receipt / license / open request checks", async () => {
+  const app = pendingApp({ status: "Receipt Uploaded" });
+  const stubs = [
+    [LicenseApplication, "findById", () => q(app)],
+    [LicenseMaster, "findOne", () => q(null)],
+    [LicenseAmountRequest, "findOne", () => q(null)],
+    [LicenseAmountRequest, "create", async (o) => mk({ _id: oid(), ...o })],
+  ];
+  let res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, stubs);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(res.body.message, "License amount request sent for CMD approval");
+  assert.strictEqual(d.requestType, "First");
+  assert.deepStrictEqual(d.financialYearAmounts, { "2026-2027": 20000, "2027-2028": 20000, "2028-2029": 20000 });
+  assert.deepStrictEqual(d.years, ["2026-2027", "2027-2028", "2028-2029"]);
+  assert.deepStrictEqual([d.licenseAmount, d.otherAmount, d.flagAmount, d.totalAmount], [60000, 10000, 5000, 75000]);
+  assert.strictEqual(d.flagAmountPDF, null);
+  assert.strictEqual(d.status, "Pending");
+  assert.strictEqual(d.gstAmount, undefined);
+
+  // renewal from a license (old or new) — application / receipt not needed
+  const lic = { _id: oid(), licenseApplicationId: null, mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050", mediaName: "X", city: "Madurai" };
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseId: String(lic._id), flagAmountEnabled: 0, otherAmounts: undefined, financialYearAmounts: '{"2029-2030":25000}' }) }, [
+    [LicenseMaster, "findById", () => q(lic)], stubs[2], stubs[3],
+  ]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.data.requestType, "Renewal");
+  assert.strictEqual(String(res.body.data.licenseId), String(lic._id));
+  assert.deepStrictEqual([res.body.data.licenseAmount, res.body.data.otherAmount, res.body.data.flagAmount, res.body.data.totalAmount], [25000, 0, 0, 25000]);
+
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /Application receipt not uploaded yet/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [stubs[0], [LicenseMaster, "findOne", () => q({ _id: oid() })]]);
+  assert.match(res.body.message, /License already issued for this face — use renewal/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [stubs[0], stubs[1], [LicenseAmountRequest, "findOne", () => q({ status: "Pending" })]]);
+  assert.match(res.body.message, /An amount request is already open for this face \(Pending\)/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseId: String(oid()) }) }, [[LicenseMaster, "findById", () => q(null)]]);
+  assert.match(res.body.message, /No license found for renewal/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody() });
+  assert.match(res.body.message, /licenseApplicationId or licenseId is required/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id), financialYearAmounts: undefined }) }, stubs);
+  assert.match(res.body.message, /financialYearAmounts is required/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id), flagAmount: "" }) }, stubs);
+  assert.match(res.body.message, /flagAmount is required when flagAmountEnabled is 1/);
+});
+
+test("LF7 Step 4 edit of a Rejected request → resubmit; Step 5 CMD approve / reject", async () => {
+  const r = approvedReq({ status: "Rejected", rejectReason: "Flag amount too high", lastRejectReason: "Flag amount too high" });
+  let res = await call(C.saveLicenseAmountRequest, { body: { amountRequestId: String(r._id), flagAmount: "3000" } }, [[LicenseAmountRequest, "findById", () => q(r)]]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.message, "License amount request resubmitted for CMD approval");
+  assert.deepStrictEqual(res.body.data.changedFields, ["flagAmount"]);
+  assert.strictEqual(res.body.data.totalAmount, 73000);
+  assert.strictEqual(res.body.data.resubmitCount, 1);
+  assert.strictEqual(res.body.data.status, "Pending");
+
+  res = await call(C.saveLicenseAmountRequest, { body: { amountRequestId: String(r._id), flagAmount: "1" } }, [[LicenseAmountRequest, "findById", () => q(approvedReq())]]);
+  assert.match(res.body.message, /Only Pending \/ Rejected amount request can be edited/);
+
+  const pending = approvedReq({ status: "Pending" });
+  res = await call(C.approveLicenseAmountRequest, { body: { amountRequestId: String(pending._id), action: 1 }, user: CMD }, [
+    [LicenseAmountRequest, "findById", () => q(pending)],
+    [LicenseApplication, "findById", () => q(null)],
+  ]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.message, "License amount request approved");
+  assert.strictEqual(res.body.data.status, "Approved");
+  assert.strictEqual(res.body.data.nextAction, "Issue license");
+  const p2 = approvedReq({ status: "Pending" });
+  res = await call(C.approveLicenseAmountRequest, { body: { amountRequestId: String(p2._id), action: 2, remark: "Too high" }, user: CMD }, [[LicenseAmountRequest, "findById", () => q(p2)]]);
+  assert.strictEqual(res.body.data.status, "Rejected");
+  res = await call(C.approveLicenseAmountRequest, { body: { amountRequestId: String(p2._id), action: 1 }, user: CMD }, [[LicenseAmountRequest, "findById", () => q(p2)]]);
+  assert.match(res.body.message, /Amount request is not pending CMD approval/);
+});
+
+// ── Step 6 ───────────────────────────────────────────────────
+const issueBody = (r, extra = {}) => ({ amountRequestId: String(r._id), paymentType: "DD", licenseNumber: "LIC/CHN/2026/123", validFrom: "2026-12-10", validTill: "2029-03-31", ...extra });
+const issueFiles = [pdf("ddPDF"), pdf("licensePDF"), pdf("flagAmountPDF")];
+
+test("LF8 Step 6 first issue: License Master created, request Licensed, flag PDF saved", async () => {
+  const r = approvedReq();
+  let savedLicense = null;
+  const res = await call(C.issueLicense, { body: issueBody(r), files: issueFiles }, [
+    [LicenseAmountRequest, "findById", () => q(r)],
+    [LicenseMaster, "findOne", () => q(null)],
+    [LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded", applicationNumber: "APP/2026/001" }))],
+    [LicenseMaster.prototype, "save", async function () { savedLicense = this; return this; }],
+  ]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(res.body.message, "License issued successfully");
+  assert.strictEqual(d.licenseNumber, "LIC/CHN/2026/123");
+  assert.strictEqual(d.paymentType, "DD");
+  assert.strictEqual(d.ddPDF.originalName, "ddPDF.pdf");
+  assert.strictEqual(d.flagAmountPDF.originalName, "flagAmountPDF.pdf");
+  assert.strictEqual(d.licensePDF.originalName, "licensePDF.pdf");
+  assert.strictEqual(d.applicationNumber, "APP/2026/001");
+  assert.strictEqual(d.licenseStatus, 1);
+  assert.deepStrictEqual([d.licenseAmount, d.otherAmount, d.flagAmount, d.totalAmount], [60000, 10000, 5000, 75000]);
+  assert.strictEqual(d.renewalCount, 0);
+  assert.deepStrictEqual(d.licenseHistory, []);
+  assert.ok(savedLicense);
+  assert.strictEqual(r.status, "Licensed");
+  assert.strictEqual(r.issuedLicenseNumber, "LIC/CHN/2026/123");
+  assert.strictEqual(r.flagAmountPDF.originalName, "flagAmountPDF.pdf");
+});
+
+test("LF9 Step 6 renewal: old license → history, renewalCount +1; Online needs no DD PDF", async () => {
+  const LIC_ID = oid();
+  const r = approvedReq({ requestType: "Renewal", flagAmountEnabled: 0, flagAmount: 0, licenseApplicationId: null, licenseId: LIC_ID });
+  const current = mk({
+    _id: LIC_ID, mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050", licenseNumber: "OLD-1", licenseStatus: 2,
+    licenseValidTill: new Date("2026-12-31"), applicationNumber: "APP/OLD", renewalCount: 0, licenseHistory: [],
+  });
+  // stored record of an old-flow license: its old fields go to history and leave the top level
+  const raw = { _id: current._id, mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050", licenseNumber: "OLD-1", licenseStatus: 2,
+    licenseValidTill: new Date("2026-12-31"), applicationNumber: "APP/OLD", yearAmounts: { year1: 20000 }, bribeAmount: 5000, renewalCount: 0, licenseHistory: [] };
+  let unset = null;
+  const res = await call(C.issueLicense, { body: issueBody(r, { paymentType: "Online", licenseNumber: "LIC-2" }), files: [pdf("licensePDF")] }, [
+    [LicenseAmountRequest, "findById", () => q(r)],
+    [LicenseMaster, "findOne", () => q(current)],
+    [LicenseMaster.collection, "findOne", async () => raw],
+    [LicenseMaster.collection, "updateOne", async (_f, u) => { unset = u.$unset; }],
+  ]);
+  assert.deepStrictEqual(unset, { yearAmounts: "", bribeAmount: "" });
+  assert.strictEqual(current.licenseHistory[0].bribeAmount, 5000);
+  assert.deepStrictEqual(current.licenseHistory[0].yearAmounts, { year1: 20000 });
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(d.licenseNumber, "LIC-2");
+  assert.strictEqual(d.paymentType, "Online");
+  assert.strictEqual(d.ddPDF, null);
+  assert.strictEqual(d.flagAmountPDF, null);
+  assert.strictEqual(d.renewalCount, 1);
+  assert.strictEqual(d.applicationNumber, "APP/OLD"); // kept from the current license
+  assert.deepStrictEqual(d.licenseHistory.map((h) => [h.version, h.licenseNumber, h.licenseStatus]), [[1, "OLD-1", 2]]);
+  assert.strictEqual(d.requestType, "Renewal");
+});
+
+test("LF10 Step 6 checks: approval, paymentType, DD PDF, License No, dates, License PDF, flag PDF", async () => {
+  const cases = [
+    [approvedReq({ status: "Pending" }), {}, issueFiles, /Amount request not approved by CMD yet/],
+    [approvedReq({ status: "Licensed" }), {}, issueFiles, /License already issued for this request/],
+    [approvedReq(), { paymentType: "Cash" }, issueFiles, /paymentType must be Online or DD/],
+    [approvedReq(), {}, [pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
+    [approvedReq(), { licenseNumber: "" }, issueFiles, /licenseNumber is required/],
+    [approvedReq(), { validTill: "2026-12-01" }, issueFiles, /validTill must be after validFrom/],
+    [approvedReq(), {}, [pdf("ddPDF"), pdf("flagAmountPDF")], /licensePDF is required/],
+    [approvedReq(), {}, [pdf("ddPDF"), pdf("licensePDF")], /flagAmountPDF is required \(flag amount approved\)/],
+  ];
+  for (const [r, extra, files, rx] of cases) {
+    const res = await call(C.issueLicense, { body: issueBody(r, extra), files }, [[LicenseAmountRequest, "findById", () => q(r)], [LicenseMaster, "findOne", () => q(null)]]);
+    assert.strictEqual(res.code, 400, `${rx}: ${JSON.stringify(res.body)}`);
+    assert.match(res.body.message, rx);
+  }
+});
+
+// ── Step 7 / 8 ───────────────────────────────────────────────
+test("LF11 faceStage + list summary / filters", async () => {
+  assert.deepStrictEqual(V.faceStage({ status: "Pending" }, null, null), { stage: "application", status: "Pending", nextAction: "Waiting for CMD approval (application)" });
+  assert.strictEqual(V.faceStage({ status: "Approved" }, null, null).stage, "receipt");
+  assert.strictEqual(V.faceStage({ status: "Receipt Uploaded" }, null, null).nextAction, "Send amount request");
+  assert.strictEqual(V.faceStage({ status: "Receipt Uploaded" }, { status: "Approved" }, null).stage, "issue");
+  assert.strictEqual(V.faceStage(null, { status: "Licensed" }, { licenseStatus: 3 }).nextAction, "Renew");
+  assert.strictEqual(V.faceStage(null, { status: "Pending" }, { licenseStatus: 2 }).stage, "amount"); // renewal pending
+
+  const f = () => oid();
+  const apps = [
+    { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: f(), mediaCode: "A1", status: "Pending", applicationNumber: "APP-1", updatedAt: new Date(1) },
+    { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: f(), mediaCode: "A2", status: "Approved", updatedAt: new Date(2) },
+  ];
+  const licFace = f();
+  const licenses = [{ _id: oid(), mediaId: MEDIA_ID, mediaDetailId: licFace, mediaCode: "OLD9", licenseNumber: "LIC-9", licenseStatus: 3, updatedAt: new Date(3) }];
+  const stubs = [[LicenseApplication, "find", () => q(apps)], [LicenseMaster, "find", () => q(licenses)], [LicenseAmountRequest, "find", () => q([])]];
+  let res = await call(V.listLicenseApplications, { body: { pageNumber: 1, count: 10 } }, stubs);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(d.pagination.totalCount, 3);
+  assert.deepStrictEqual(d.list.map((r) => r.mediaCode), ["OLD9", "A2", "A1"]);
+  assert.strictEqual(d.summary.applicationPending, 1);
+  assert.strictEqual(d.summary.receiptPending, 1);
+  assert.strictEqual(d.summary.licensed, 1);
+  assert.strictEqual(d.summary.expired, 1);
+  assert.strictEqual(d.list[0].nextAction, "Renew");
+  // ✅ withDetails (default 1): full blocks per row; 0 → summary row only
+  const a2 = d.list.find((r) => r.mediaCode === "A2");
+  assert.strictEqual(a2.application.licenseApplicationId, apps[1]._id);
+  assert.deepStrictEqual(a2.amountRequests, []);
+  assert.strictEqual(a2.license, null);
+  assert.strictEqual(a2.timeline, undefined); // timeline only in the detail API
+  assert.strictEqual(d.list[0].license.licenseNumber, "LIC-9");
+  assert.strictEqual(d.list[0].application, null);
+  assert.strictEqual(a2._src, undefined);
+  res = await call(V.listLicenseApplications, { body: { withDetails: 0 } }, stubs);
+  assert.strictEqual(res.body.data.list[0].application, undefined);
+  assert.strictEqual(res.body.data.list[0].timeline, undefined);
+  assert.strictEqual(res.body.data.list[0]._src, undefined);
+  res = await call(V.listLicenseApplications, { body: { stage: "receipt" } }, stubs);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["A2"]);
+  res = await call(V.listLicenseApplications, { body: { search: "lic-9" } }, stubs);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["OLD9"]);
+  res = await call(V.listLicenseApplications, { body: { stage: "x" } }, stubs);
+  assert.strictEqual(res.code, 400);
+});
+
+test("LF12 detail: application + requests + timeline in order", async () => {
+  const app = pendingApp({ status: "Receipt Uploaded", createdAt: new Date("2026-12-04T10:00:00Z") });
+  app.approvalHistory = [{ action: 1, actionLabel: "Approved", by: "CMD", at: new Date("2026-12-04T12:30:00Z") }];
+  app.receipt = { receiptNumber: "R1", uploadedBy: "Ramesh", uploadedAt: new Date("2026-12-06T11:00:00Z") };
+  const r = approvedReq({ status: "Licensed", requestedAt: new Date("2026-12-07T10:00:00Z"), licensedAt: new Date("2026-12-10T10:00:00Z"), issuedLicenseNumber: "LIC-1", issuedBy: "Ramesh",
+    approvalHistory: [{ action: 1, actionLabel: "Approved", by: "CMD", at: new Date("2026-12-07T15:00:00Z") }] });
+  const res = await call(V.getLicenseApplicationDetail, { body: { licenseApplicationId: String(app._id) } }, [
+    [LicenseApplication, "findById", () => q(app)],
+    [LicenseMaster, "findOne", () => q(null)],
+    [LicenseAmountRequest, "find", () => q([r])],
+  ]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  const d = res.body.data;
+  assert.strictEqual(d.application.applicationNumber, "APP/2026/001");
+  assert.strictEqual(d.amountRequests.length, 1);
+  assert.deepStrictEqual(d.timeline.map((t) => t.action), [
+    "Application created", "Application approved by CMD", "Receipt uploaded",
+    "Amount request sent (₹75,000)", "Amount approved by CMD", "License issued (LIC-1)",
+  ]);
+  const bad = await call(V.getLicenseApplicationDetail, { body: {} });
+  assert.strictEqual(bad.code, 400);
+});
+
+test("LF13 CMD mail payload: application stage (doc links) / amount stage (totals only, no distribution)", async () => {
+  const app = pendingApp({ status: "Approved", cmdApprovedAt: new Date(), documents: { topoSketchPDF: { filePath: "https://cdn/topo.pdf" } } });
+  app.approvalSteps = [{ role: 3, status: "Approved", by: "CMD", remark: "ok" }];
+  let p = await withStubs([[MediaOnboarding, "findById", () => q(media)]], () => buildLicenseCmdMailPayload({ stage: "application", application: app }));
+  assert.strictEqual(p.mailtype, "licensecmdapproval");
+  assert.strictEqual(p.data.stage, "application");
+  assert.deepStrictEqual(p.data.application.documents, [{ label: "Topo Sketch", url: "https://cdn/topo.pdf" }]);
+  assert.strictEqual(p.data.amount, null);
+  assert.strictEqual(p.data.cmdRemark, "ok");
+
+  const r = approvedReq({ requestType: "Renewal" });
+  r.otherAmounts = [{ name: "Ravi", amount: 10000, distribution: [{ name: "A", amount: 10000 }] }];
+  p = await withStubs([[MediaOnboarding, "findById", () => q(media)]], () => buildLicenseCmdMailPayload({ stage: "amount", request: r, application: null, license: { licenseNumber: "OLD-1", licenseStatus: 2, licenseValidTill: new Date("2026-12-31") } }));
+  assert.strictEqual(p.data.requestType, "Renewal");
+  assert.deepStrictEqual(p.data.amount, { years: [{ year: "2026-2027", amount: 20000 }, { year: "2027-2028", amount: 20000 }, { year: "2028-2029", amount: 20000 }], licenseAmount: 60000, otherAmount: 10000, flagAmountEnabled: 1, flagAmount: 5000, totalAmount: 75000 });
+  assert.deepStrictEqual(p.data.currentLicense, { licenseNumber: "OLD-1", licenseValidTill: "31-12-2026", licenseStatusName: "Expiring Soon" });
+  assert.ok(!JSON.stringify(p.data).includes("distribution"));
+});

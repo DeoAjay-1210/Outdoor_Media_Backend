@@ -1359,13 +1359,12 @@ async function payExtraBillInBatch(mediaId, item, entryType, entryDate, updatedB
 
 exports.createLedgerEntry = async (req, res) => {
   try {
-    // ✅ NEW — license payments: [ { entryType: "license", licenseRequestId, … } ]
-    // (or one object). Only when EVERY item is entryType "license"; a mix with
-    // rent / GST items → 400. All other bodies → the flows below, unchanged.
+    // ✅ CHANGED — license payments are no longer entered in the ledger (license flow:
+    // POST /admin/license-issue). entryType "license" items → 400; other bodies unchanged.
     {
-      const LicenseReq = require("./LicenseMaster/LicenseRequestController");
-      if (LicenseReq.isLicenseLedgerBody(req.body) || LicenseReq.hasMixedLicenseItems(req.body)) {
-        return LicenseReq.saveLicenseLedgerPayments(req, res);
+      const isLicenseItem = (x) => !!x && typeof x === "object" && String(x.entryType || "").toLowerCase() === "license";
+      if (Array.isArray(req.body) ? req.body.some(isLicenseItem) : isLicenseItem(req.body)) {
+        return errorResponse(res, "License payments are not saved in the ledger — use the license flow (license-issue)", null, 400);
       }
     }
     // ✅ NEW — handle array of batches
@@ -5081,13 +5080,6 @@ const cityFilter = [
       // }));
     }
 
-    // ✅ NEW — license ledger rows (CMD approved license requests; GST inside, no hold)
-    const LicenseReqLedger = require("./LicenseMaster/LicenseRequestController");
-    const licenseRowsByMedia = await LicenseReqLedger.licenseLedgerByMedia([
-      ...overallPendingDocs.map((d) => d._id),
-      ...finalMediaListData.map((m) => m._id || m.mediaId),
-    ]);
-
     return successResponse(
       res,
       "Media list fetched successfully",
@@ -5106,13 +5098,7 @@ const cityFilter = [
         overallLedgerSummary, // ✅ NEW
         ...(paymentInfoCounts ? { paymentInfoCounts } : {}), // ✅ NEW — only with cmdApproval / paymentInfoStatus
         // billGroups, // ✅ NEW
-        mediaList: (await withBillNos(Media, finalMediaListData)).map((m) => ({
-          ...m,
-          licenseLedger: licenseRowsByMedia.get(String(m._id || m.mediaId)) || [], // ✅ NEW — CMD approved license requests
-        })), // ✅ CHANGED — + billNo on bill rows
-        licenseLedgerTotals: LicenseReqLedger.licenseLedgerTotals( // ✅ NEW — all sites of the list filter
-          overallPendingDocs.flatMap((d) => licenseRowsByMedia.get(String(d._id)) || []),
-        ),
+        mediaList: await withBillNos(Media, finalMediaListData), // ✅ CHANGED — + billNo on bill rows
       },
       200,
     );
@@ -5346,9 +5332,8 @@ exports.saveLedgerPaymentInfo = async (req, res) => {
   }
 };
 
-// ✅ NEW — ledger-history ledgerType 2 (license ledger only) / 3 (EB Bill — not built yet → empty).
-// No rent ledger build, no rentalDue writes. Same year / month range rule as the license rows
-// of the full response (CMD approval month). License rows are site level (landOwnerMasterId not used).
+// ✅ CHANGED — ledger-history ledgerType 2 (license — removed → empty) / 3 (EB Bill — not built yet → empty).
+// No rent ledger build, no rentalDue writes.
 async function getLedgerHistoryByType(res, opts) {
   const { ledgerType, validMediaIds, ownerMasterIdFilter, year, startMonth, endMonth, currentMonth, autoCurrentMonthYM, rangeStart, rangeEnd } = opts;
   const requestedFilters = {
@@ -5367,35 +5352,9 @@ async function getLedgerHistoryByType(res, opts) {
   const foundIds = new Set(mediaDocs.map((m) => String(m._id)));
   const notFoundMediaIds = validMediaIds.filter((id) => !foundIds.has(String(id)));
 
-  if (ledgerType === 3) {
-    return successResponse(res, "EB Bill ledger not available yet", {
-      requestedFilters, notFoundMediaIds, mediaHistoryList: [], billGroups: [], summary: { totalMediaRequested: validMediaIds.length },
-    }, 200);
-  }
-
-  const inRange = (d) => {
-    const k = d.getUTCFullYear() * 12 + d.getUTCMonth();
-    if (year && d.getUTCFullYear() !== Number(year)) return false;
-    if (rangeStart && k < rangeStart.year * 12 + (rangeStart.month - 1)) return false;
-    if (rangeEnd && k > rangeEnd.year * 12 + (rangeEnd.month - 1)) return false;
-    return true;
-  };
-  const LicenseReqLedger = require("./LicenseMaster/LicenseRequestController");
-  const rowsByMedia = await LicenseReqLedger.licenseLedgerByMedia(mediaDocs.map((m) => m._id), inRange);
-  const mediaHistoryList = mediaDocs.map((m) => ({
-    mediaId: m._id,
-    mediaDetails: (m.mediaDetails || []).map((d) => ({ _id: d._id, mediaCode: d.mediaCode || "", mediaName: d.mediaName || "", mediaId: m._id })),
-    licenseLedger: rowsByMedia.get(String(m._id)) || [],
-  }));
-  return successResponse(res, "License ledger history fetched successfully", {
-    requestedFilters,
-    notFoundMediaIds,
-    mediaHistoryList,
-    billGroups: [],
-    summary: {
-      totalMediaRequested: validMediaIds.length,
-      licenseLedgerTotals: LicenseReqLedger.licenseLedgerTotals(mediaHistoryList.flatMap((b) => b.licenseLedger)),
-    },
+  // ✅ CHANGED — 2 → license ledger removed (license flow has no ledger); 3 → EB Bill not built yet
+  return successResponse(res, ledgerType === 2 ? "License ledger not available" : "EB Bill ledger not available yet", {
+    requestedFilters, notFoundMediaIds, mediaHistoryList: [], billGroups: [], summary: { totalMediaRequested: validMediaIds.length },
   }, 200);
 }
 
@@ -5584,16 +5543,6 @@ exports.getLedgerHistory = async (req, res) => {
       });
     }
 
-    // ✅ NEW — license ledger rows (CMD approved license requests, paid + unpaid),
-    // CMD approval month inside the requested year / month range
-    const LicenseReqLedger = require("./LicenseMaster/LicenseRequestController");
-    if (ledgerType !== 1) { // ✅ CHANGED — ledgerType 1 → no license rows
-      const historyLicenseRows = await LicenseReqLedger.licenseLedgerByMedia(mediaDocs.map((m) => m._id), arrearsInRange);
-      mediaDocs.forEach((m, i) => {
-        if (mediaHistoryList[i]) mediaHistoryList[i].licenseLedger = historyLicenseRows.get(String(m._id)) || [];
-      });
-    }
-
     const summary = mediaHistoryList.reduce(
       (acc, block) => {
         acc.totalMediaRequested = validMediaIds.length;
@@ -5629,8 +5578,6 @@ exports.getLedgerHistory = async (req, res) => {
     // ✅ NEW — rent revision advance totals (already in overallTotalOutstandingAmount via outstanding)
     summary.overallAdvanceDue = mediaHistoryList.reduce((t, b) => t + Number(b.outstanding?.advanceDue || 0), 0);
     summary.overallAdvanceGSTDue = mediaHistoryList.reduce((t, b) => t + Number(b.outstanding?.advanceGSTDue || 0), 0);
-    // ✅ NEW — license ledger totals (separate; the totals above are unchanged)
-    if (ledgerType !== 1) summary.licenseLedgerTotals = LicenseReqLedger.licenseLedgerTotals(mediaHistoryList.flatMap((b) => b.licenseLedger || [])); // ✅ CHANGED — not for ledgerType 1
 
     // ✅ NEW — same billGroups collapsing as listMediaByLedger, applied
     // across every media block's ledgerHistory months. Groups real

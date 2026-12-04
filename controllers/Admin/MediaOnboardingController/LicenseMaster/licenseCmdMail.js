@@ -1,89 +1,97 @@
 // ─────────────────────────────────────────────────────────────
-// ✅ NEW — License CMD approval mail → PHP (licenseCmdApproval.php, mailtype
-// "licensecmdapproval"). Sent once when CMD approves a license request
-// (POST /admin/license-request/approve, role 3).
-// Same rules as the New Bill / Advance CMD mail:
-//   to / cc  → .env T0_EMail / CC_EMail
-//   CMD_APPROVAL_MAIL on + MAIL_MODE production → sent; otherwise skipped.
-// URL: .env LICENSE_CMD_MAIL_URL (optional), default below.
+// ✅ CHANGED — License CMD approval mail → PHP (licenseCmdApproval.php,
+// mailtype "licensecmdapproval"). Sent when the CMD APPROVES:
+//   stage "application" — POST /admin/license-application-approval (action 1)
+//   stage "amount"      — POST /admin/license-amount-approval (action 1)
+// Rules (unchanged): to / cc → .env T0_EMail / CC_EMail; CMD_APPROVAL_MAIL on +
+// MAIL_MODE production → sent, otherwise skipped. URL: .env LICENSE_CMD_MAIL_URL.
+// Other Amount → total only (no per-person distribution in the mail).
 // A mail failure never fails the approval.
 // ─────────────────────────────────────────────────────────────
 const axios = require("axios");
 const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
-const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const { isCmdApprovalMailOn, CMD_APPROVAL_MAIL_OFF_MESSAGE } = require("../../../../utils/cmdApprovalMailSwitch");
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
-const { plainFinancialYears } = require("../../../../utils/licenseFinancialYears"); // ✅ NEW
+const { APPLICATION_DOCUMENTS, APPLICATION_TYPES, CMD_ROLE, fmtDate, fmtDateTime } = require("../../../../utils/licenseFlowHelpers");
 
 const LICENSE_CMD_MAIL_TYPE = "licensecmdapproval";
 const DEFAULT_LICENSE_CMD_MAIL_URL = "https://adinndigital.com/api/outdoormedia/licenseCmdApproval.php";
 const mailEmailList = (v) => String(v || "").split(",").map((e) => e.trim()).filter(Boolean);
-const pad = (n) => String(n).padStart(2, "0");
+const plain = (d) => (d && d.toObject ? d.toObject() : d ? { ...d } : null);
 
-// stored dates are IST wall-clock (nowIST) → read with UTC getters
-const fmtDate = (d) => {
-  const x = d ? new Date(d) : null;
-  return x && !Number.isNaN(x.getTime()) ? `${pad(x.getUTCDate())}-${pad(x.getUTCMonth() + 1)}-${x.getUTCFullYear()}` : "";
-};
-const fmtDateTime = (d) => {
-  const x = d ? new Date(d) : null;
-  return x && !Number.isNaN(x.getTime()) ? `${fmtDate(x)} ${pad(x.getUTCHours())}:${pad(x.getUTCMinutes())}` : "";
-};
+const applicationBlock = (a) =>
+  a
+    ? {
+        applicationNumber: a.applicationNumber || "",
+        applicationAmount: Number(a.applicationAmount || 0),
+        applicationTypeName: APPLICATION_TYPES[a.applicationType] || "New",
+        propertyId: a.propertyId || "",
+        lightingType: a.lightingType || "",
+        length: Number(a.length || 0),
+        breadth: Number(a.breadth || 0),
+        width: Number(a.width || 0),
+        totalSqFt: Number(a.totalSqFt || 0),
+        propertyOwners: (a.propertyOwners || []).map((o) => o.name).filter(Boolean),
+        noOfYears: Number(a.noOfYears || 0),
+        documents: Object.keys(APPLICATION_DOCUMENTS)
+          .map((k) => ({ label: APPLICATION_DOCUMENTS[k], url: a.documents?.[k]?.filePath || "" }))
+          .filter((d) => d.url),
+      }
+    : null;
 
-/** mail payload of a CMD approved license request (face / current license looked up) */
-async function buildLicenseCmdMailPayload(request) {
-  const r = request && request.toObject ? request.toObject() : { ...request };
-  const media = await MediaOnboarding.findById(r.mediaId, "mediaDetails").lean();
-  const face = (media?.mediaDetails || []).find((d) => String(d._id) === String(r.mediaDetailId)) || {};
-  const license = r.requestType === "RENEWAL" ? await LicenseMaster.findOne({ mediaDetailId: r.mediaDetailId }).lean() : null;
-  const cmdStep = (r.approvalSteps || []).find((s) => Number(s.role) === 3) || {};
-  const typeLabel = r.requestType === "RENEWAL" ? "License Renewal" : "New License";
+/**
+ * mail payload. stage "application": { application }; stage "amount": { request, application?, license? }
+ * (license = current license being renewed)
+ */
+async function buildLicenseCmdMailPayload({ stage, application = null, request = null, license = null }) {
+  const a = plain(application);
+  const r = plain(request);
+  const lic = plain(license);
+  const src = stage === "amount" ? r : a;
+  const media = await MediaOnboarding.findById(src.mediaId, "mediaDetails").lean();
+  const face = (media?.mediaDetails || []).find((d) => String(d._id) === String(src.mediaDetailId)) || {};
+  const cmdStep = (src.approvalSteps || []).find((s) => Number(s.role) === CMD_ROLE) || {};
 
   const data = {
-    requestType: r.requestType,
-    billNo: r.adinn_ooh_bills || "", // ✅ NEW — ADINN OOH bill number (mail heading shows it)
-    label: typeLabel, // ✅ CHANGED — no request number in the mail
+    stage,
+    requestType: stage === "amount" ? r.requestType : "First",
     media: {
-      mediaCode: r.mediaCode || face.mediaCode || "",
-      mediaName: r.mediaName || face.mediaName || "",
+      mediaCode: src.mediaCode || face.mediaCode || "",
+      mediaName: src.mediaName || face.mediaName || "",
       mediaType: face.mediaType || "",
       state: face.state || "",
-      city: r.city || face.city || "",
+      city: src.city || face.city || "",
       location: face.location || "",
       fullAddress: [face.location, face.district, face.city, face.state].filter(Boolean).join(", "),
     },
-    license: {
-      length: Number(r.length || 0),
-      width: Number(r.width || 0),
-      totalSqFt: Number(r.totalSqFt || 0),
-      lightingType: r.lightingType || "",
-      yearAmounts: {
-        year1: Number(r.yearAmounts?.year1 || 0),
-        year2: Number(r.yearAmounts?.year2 || 0),
-        year3: Number(r.yearAmounts?.year3 || 0),
-      },
-      financialYears: plainFinancialYears(r.financialYears), // ✅ NEW — "2025-2026" label per year ("" = none)
-      totalAmount: Number(r.totalAmount || 0),
-      gstApplicable: Number(r.gstApplicable || 0),
-      gstPercentage: Number(r.gstPercentage || 0),
-      gstAmount: Number(r.gstAmount || 0),
-      totalAmountWithGst: Number(r.totalAmountWithGst || 0),
-      applicationAmount: Number(r.applicationAmount || 0),
-      bribeAmount: Number(r.bribeAmount || 0), // shown as "Other Charges" in the mail
-      grandTotal: Number(r.grandTotal || 0),
-    },
-    currentLicense: license
-      ? {
-          licenseNumber: license.licenseNumber || "",
-          licenseValidTill: fmtDate(license.licenseValidTill),
-          licenseStatusName: license.licenseStatus ? LICENSE_STATUS_NAMES[license.licenseStatus] || "" : "",
-        }
-      : null,
-    requestRemark: r.requestRemark || "",
+    application: applicationBlock(a),
+    amount:
+      stage === "amount"
+        ? {
+            years: (r.financialYearAmounts || []).map((y) => ({ year: y.year, amount: Number(y.amount || 0) })),
+            licenseAmount: Number(r.licenseAmount || 0),
+            otherAmount: Number(r.otherAmount || 0),
+            flagAmountEnabled: Number(r.flagAmountEnabled || 0),
+            flagAmount: Number(r.flagAmount || 0),
+            totalAmount: Number(r.totalAmount || 0),
+          }
+        : null,
+    currentLicense:
+      stage === "amount" && r.requestType === "Renewal" && lic
+        ? {
+            licenseNumber: lic.licenseNumber || "",
+            licenseValidTill: fmtDate(lic.licenseValidTill),
+            licenseStatusName: lic.licenseStatus ? LICENSE_STATUS_NAMES[lic.licenseStatus] || "" : "",
+          }
+        : null,
+    remark: src.remark || "",
     cmdRemark: cmdStep.remark || "",
-    requestedBy: r.requestedBy || "",
-    requestedAt: fmtDateTime(r.requestedAt),
-    quotationUrl: r.quotationPDF?.filePath || "",
+    requestedBy: (stage === "amount" ? src.requestedBy : src.createdBy) || "",
+    requestedAt: fmtDateTime(stage === "amount" ? src.requestedAt : src.createdAt),
+    approvedBy: cmdStep.by || "",
+    approvedAt: fmtDateTime(src.cmdApprovedAt),
+    resubmitCount: Number(src.resubmitCount || 0),
+    lastRejectReason: src.lastRejectReason || "",
   };
   return {
     mailtype: LICENSE_CMD_MAIL_TYPE,
@@ -93,20 +101,17 @@ async function buildLicenseCmdMailPayload(request) {
   };
 }
 
-/** send the CMD approval mail of a license request; never throws */
-async function sendLicenseCmdMail(request) {
-  const base = { mailtype: LICENSE_CMD_MAIL_TYPE, sent: false, grandTotal: Number(request?.grandTotal || 0) };
-  // switch / mode checked first → no lookups when the mail is off
+/** send the CMD approved mail; never throws */
+async function sendLicenseCmdMail(input) {
+  const base = { mailtype: LICENSE_CMD_MAIL_TYPE, stage: input?.stage, sent: false };
   if (!isCmdApprovalMailOn()) return { ...base, message: CMD_APPROVAL_MAIL_OFF_MESSAGE };
   const mailMode = process.env.MAIL_MODE || "development";
   if (mailMode !== "production") return { ...base, message: `Mail skipped (MAIL_MODE=${mailMode}) — not sent` };
   try {
-    const mailPayload = await buildLicenseCmdMailPayload(request);
+    const mailPayload = await buildLicenseCmdMailPayload(input);
     if (!mailPayload.to.length) return { ...base, message: "Mail skipped (T0_EMail not set) — not sent" };
-    console.log("📧 LICENSE CMD MAIL PAYLOAD:", JSON.stringify(mailPayload, null, 2));
     const url = process.env.LICENSE_CMD_MAIL_URL || DEFAULT_LICENSE_CMD_MAIL_URL;
     const response = await axios.post(url, mailPayload, { headers: { "Content-Type": "application/json" } });
-    console.log("📬 LICENSE CMD MAIL RESPONSE:", response.data);
     const sent = !!(response.data && (response.data.status === "success" || response.data.success === true));
     return { ...base, sent, message: sent ? "License CMD approval mail sent successfully" : response.data?.message || "License CMD approval mail failed" };
   } catch (err) {

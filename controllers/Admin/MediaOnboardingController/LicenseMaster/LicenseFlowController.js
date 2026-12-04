@@ -1,0 +1,976 @@
+// ─────────────────────────────────────────────────────────────
+// ✅ NEW — License flow (replaces the old license request / master save / license ledger)
+//   Step 1  POST /admin/license-application           userType 7  create / edit (+ resubmit after reject)
+//   Step 2  POST /admin/license-application-approval  CMD         action 1 approve (→ mail) / 2 reject
+//   Step 3  POST /admin/license-application-receipt   userType 7  receipt PDF
+//   Step 4  POST /admin/license-amount-request        userType 7  first (licenseApplicationId) / renewal (licenseId)
+//   Step 5  POST /admin/license-amount-approval       CMD         action 1 approve (→ mail) / 2 reject
+//   Step 6  POST /admin/license-issue                 userType 7  Online / DD, License No, License PDF → License Master
+// One application per face; every later license is a renewal (Step 4 with licenseId).
+// No GST, no ledger entry.
+// ─────────────────────────────────────────────────────────────
+const LicenseApplication = require("../../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
+const LicenseAmountRequest = require("../../../../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
+const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
+const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
+const { successResponse, errorResponse } = require("../../../../utils/response");
+const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
+const { sendLicenseCmdMail } = require("./licenseCmdMail");
+const H = require("../../../../utils/licenseFlowHelpers");
+
+const { nowIST, round2, badRequest, forbidden, notFound, isId, isSent, userIdOf, LICENSE_EB_ROLE, CMD_ROLE, APPLICATION_DOCUMENTS } = H;
+
+const requireRole = (req, role, message) => {
+  if (Number(req.user?.userType) !== role) throw forbidden(message);
+};
+const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
+const plain = (d) => (d && d.toObject ? d.toObject() : d ? { ...d } : null);
+const fileOrNull = (f) => H.plainFile(f);
+
+// ─────────────────────────────────────────────────────────────
+// response shapes
+// ─────────────────────────────────────────────────────────────
+const APPLICATION_NEXT_ACTION = {
+  Pending: "Waiting for CMD approval (application)",
+  Rejected: "Edit & resubmit",
+  Approved: "Upload receipt",
+  "Receipt Uploaded": "Send amount request",
+  Saved: "Send amount request", // type 2 Renewal
+  Existing: "Licensed", // type 3
+};
+const toApplicationResponse = (doc) => {
+  const a = plain(doc);
+  if (!a) return null;
+  const documents = {};
+  Object.keys(APPLICATION_DOCUMENTS).forEach((k) => (documents[k] = fileOrNull(a.documents?.[k])));
+  const receipt = a.receipt ? { ...a.receipt, receiptPDF: fileOrNull(a.receipt.receiptPDF) } : null;
+  return {
+    licenseApplicationId: a._id,
+    mediaId: a.mediaId,
+    mediaDetailId: a.mediaDetailId,
+    mediaCode: a.mediaCode,
+    mediaName: a.mediaName,
+    city: a.city,
+    applicationNumber: a.applicationNumber,
+    applicationAmount: a.applicationAmount,
+    applicationType: a.applicationType,
+    applicationTypeName: H.APPLICATION_TYPES[a.applicationType] || "",
+    propertyId: a.propertyId,
+    lightingType: a.lightingType,
+    length: a.length,
+    breadth: a.breadth,
+    width: a.width,
+    totalSqFt: a.totalSqFt,
+    propertyOwners: a.propertyOwners || [],
+    noOfYears: a.noOfYears,
+    documents,
+    status: a.status,
+    approvalSteps: a.approvalSteps || [],
+    approvalHistory: a.approvalHistory || [],
+    cmdApprovedAt: a.cmdApprovedAt || null,
+    rejectReason: a.rejectReason || "",
+    rejectedAt: a.rejectedAt || null,
+    lastRejectReason: a.lastRejectReason || "",
+    resubmitCount: a.resubmitCount || 0,
+    receipt,
+    remark: a.remark || "",
+    nextAction: APPLICATION_NEXT_ACTION[a.status] || "",
+    createdBy: a.createdBy,
+    createdAt: a.createdAt,
+    updatedBy: a.updatedBy,
+    updatedAt: a.updatedAt,
+  };
+};
+
+const AMOUNT_NEXT_ACTION = {
+  Pending: "Waiting for CMD approval (amount)",
+  Rejected: "Edit & resubmit",
+  Approved: "Issue license",
+  Licensed: "Licensed",
+};
+const toAmountResponse = (doc) => {
+  const r = plain(doc);
+  if (!r) return null;
+  return {
+    amountRequestId: r._id,
+    requestType: r.requestType,
+    licenseApplicationId: r.licenseApplicationId || null,
+    licenseId: r.licenseId || null,
+    mediaId: r.mediaId,
+    mediaDetailId: r.mediaDetailId,
+    mediaCode: r.mediaCode,
+    mediaName: r.mediaName,
+    city: r.city,
+    financialYearAmounts: H.toYearObject(r.financialYearAmounts),
+    years: (r.financialYearAmounts || []).map((y) => y.year),
+    licenseAmount: r.licenseAmount,
+    otherAmounts: r.otherAmounts || [],
+    otherAmount: r.otherAmount,
+    flagAmountEnabled: r.flagAmountEnabled,
+    flagAmount: r.flagAmount,
+    flagAmountPDF: fileOrNull(r.flagAmountPDF),
+    totalAmount: r.totalAmount,
+    status: r.status,
+    approvalSteps: r.approvalSteps || [],
+    approvalHistory: r.approvalHistory || [],
+    cmdApprovedAt: r.cmdApprovedAt || null,
+    rejectReason: r.rejectReason || "",
+    rejectedAt: r.rejectedAt || null,
+    lastRejectReason: r.lastRejectReason || "",
+    resubmitCount: r.resubmitCount || 0,
+    issuedLicenseId: r.issuedLicenseId || null,
+    issuedLicenseNumber: r.issuedLicenseNumber || "",
+    licensedAt: r.licensedAt || null,
+    remark: r.remark || "",
+    nextAction: AMOUNT_NEXT_ACTION[r.status] || "",
+    requestedBy: r.requestedBy,
+    requestedAt: r.requestedAt,
+    updatedBy: r.updatedBy,
+    updatedAt: r.updatedAt,
+  };
+};
+
+const LICENSE_KEYS = [
+  "licenseApplicationId", "amountRequestId", "requestType", "applicationNumber", "propertyId", "lightingType",
+  "length", "breadth", "width", "totalSqFt", "licenseNumber", "paymentType", "ddPDF", "validFrom", "licenseValidTill",
+  "financialYearAmounts", "licenseAmount", "otherAmounts", "otherAmount", "flagAmountEnabled", "flagAmount",
+  "flagAmountPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
+];
+// face identity / bookkeeping of a License Master record — not part of a license snapshot
+const LICENSE_IDENTITY_KEYS = new Set([
+  "_id", "mediaId", "mediaDetailId", "mediaCode", "mediaName", "city", "licenseHistory", "renewalCount",
+  "createdAt", "updatedAt", "licenseStatusUpdatedAt",
+]);
+const licenseView = (l) => ({
+  licenseApplicationId: l.licenseApplicationId || null,
+  amountRequestId: l.amountRequestId || null,
+  requestType: l.requestType || "",
+  applicationNumber: l.applicationNumber || "",
+  propertyId: l.propertyId || "",
+  lightingType: l.lightingType || "",
+  length: l.length || 0,
+  breadth: l.breadth || 0,
+  width: l.width || 0,
+  totalSqFt: l.totalSqFt || 0,
+  licenseNumber: l.licenseNumber || "",
+  paymentType: l.paymentType || "",
+  ddPDF: fileOrNull(l.ddPDF),
+  validFrom: l.validFrom || null,
+  validTill: l.licenseValidTill || null,
+  licenseStatus: l.licenseStatus ?? null,
+  licenseStatusName: l.licenseStatus ? LICENSE_STATUS_NAMES[l.licenseStatus] || "" : "",
+  financialYearAmounts: H.toYearObject(l.financialYearAmounts),
+  licenseAmount: l.licenseAmount || 0,
+  otherAmounts: l.otherAmounts || [],
+  otherAmount: l.otherAmount || 0,
+  flagAmountEnabled: l.flagAmountEnabled || 0,
+  flagAmount: l.flagAmount || 0,
+  flagAmountPDF: fileOrNull(l.flagAmountPDF),
+  totalAmount: l.totalAmount || 0,
+  licensePDF: fileOrNull(l.licensePDF),
+  remark: l.remark || "",
+  issuedBy: l.issuedBy || "",
+  issuedAt: l.issuedAt || null,
+});
+const toLicenseResponse = (doc) => {
+  const l = plain(doc);
+  if (!l) return null;
+  return {
+    licenseId: l._id,
+    mediaId: l.mediaId,
+    mediaDetailId: l.mediaDetailId,
+    mediaCode: l.mediaCode,
+    mediaName: l.mediaName,
+    city: l.city,
+    ...licenseView(l),
+    renewalCount: l.renewalCount || 0,
+    licenseHistory: (l.licenseHistory || []).map((h) => ({
+      historyId: h._id,
+      version: h.version,
+      ...licenseView(h),
+      movedToHistoryAt: h.movedToHistoryAt || null,
+      movedToHistoryBy: h.movedToHistoryBy || "",
+    })),
+    updatedAt: l.updatedAt,
+  };
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 1 — POST /admin/license-application (form-data)
+// ─────────────────────────────────────────────────────────────
+const readApplicationFields = (req) => {
+  const body = req.body || {};
+  const out = {};
+  ["applicationNumber", "propertyId", "lightingType", "remark"].forEach((k) => {
+    const v = H.readText(body, k);
+    if (v !== undefined) out[k] = v;
+  });
+  ["applicationAmount", "length", "breadth", "width"].forEach((k) => {
+    const v = H.readAmount(body, k);
+    if (v !== undefined) out[k] = v;
+  });
+  if (isSent(body.noOfYears)) {
+    const n = Number(body.noOfYears);
+    if (![1, 2, 3].includes(n)) throw badRequest("noOfYears must be 1, 2 or 3");
+    out.noOfYears = n;
+  }
+  const owners = H.readPropertyOwners(body);
+  if (owners !== undefined) out.propertyOwners = owners;
+  const documents = {};
+  Object.keys(APPLICATION_DOCUMENTS).forEach((k) => {
+    const f = H.pdfFromReq(req, k);
+    if (f !== undefined) documents[k] = f;
+  });
+  return { fields: out, documents };
+};
+
+// ✅ NEW — applicationType: 1 New (CMD → receipt → amount) / 2 Renewal (no application
+// approval / receipt → amount request) / 3 Existing (no approval: license saved at once)
+const readApplicationType = (body) => {
+  if (!isSent(body.applicationType)) return undefined;
+  const t = Number(body.applicationType);
+  if (![1, 2, 3].includes(t)) throw badRequest("applicationType must be 1 (New), 2 (Renewal) or 3 (Existing)");
+  return t;
+};
+
+const sqFt = (length, breadth) => round2((Number(length) || 0) * (Number(breadth) || 0));
+
+/** apply sent application fields / documents to a doc; returns changed field names */
+const applyApplicationChanges = (doc, fields, documents) => {
+  const changedFields = [];
+  Object.entries(fields).forEach(([k, v]) => {
+    const before = k === "propertyOwners" ? JSON.stringify((doc.propertyOwners || []).map((o) => o.name)) : String(doc[k] ?? "");
+    const after = k === "propertyOwners" ? JSON.stringify(v.map((o) => o.name)) : String(v ?? "");
+    if (before !== after) {
+      doc[k] = v;
+      changedFields.push(k);
+    }
+  });
+  Object.entries(documents).forEach(([k, f]) => {
+    doc.documents = { ...(plain(doc.documents) || {}), [k]: f };
+    changedFields.push(k);
+  });
+  if (changedFields.includes("length") || changedFields.includes("breadth")) doc.totalSqFt = sqFt(doc.length, doc.breadth);
+  if (typeof doc.markModified === "function") doc.markModified("documents");
+  return changedFields;
+};
+
+// ── type 3 (Existing): license fields sent with the application ──
+const readExistingLicenseFields = (req) => {
+  const body = req.body || {};
+  const out = {};
+  const licenseNumber = H.readText(body, "licenseNumber");
+  if (licenseNumber !== undefined) out.licenseNumber = licenseNumber;
+  if (body.paymentType !== undefined) {
+    const p = String(body.paymentType ?? "").trim();
+    if (p && !["Online", "DD"].includes(p)) throw badRequest("paymentType must be Online or DD");
+    out.paymentType = p;
+  }
+  const validFrom = H.readDate(body, "validFrom");
+  if (validFrom !== undefined) out.validFrom = validFrom;
+  const validTill = H.readDate(body, "validTill");
+  if (validTill !== undefined) out.licenseValidTill = validTill;
+  ["ddPDF", "licensePDF", "flagAmountPDF"].forEach((k) => {
+    const f = H.pdfFromReq(req, k);
+    if (f !== undefined) out[k] = f;
+  });
+  const receipt = {};
+  const receiptNumber = H.readText(body, "receiptNumber");
+  if (receiptNumber !== undefined) receipt.receiptNumber = receiptNumber;
+  const receiptDate = H.readDate(body, "receiptDate");
+  if (receiptDate !== undefined) receipt.receiptDate = receiptDate;
+  const receiptPDF = H.pdfFromReq(req, "receiptPDF");
+  if (receiptPDF !== undefined) receipt.receiptPDF = receiptPDF;
+  return { license: out, receipt };
+};
+
+/** final checks of a type 3 license (after create / edit values are merged) */
+const checkExistingLicense = (lic, flagAmountEnabled) => {
+  if (!lic.licenseNumber) throw badRequest("licenseNumber is required (applicationType 3)");
+  if (!lic.validFrom) throw badRequest("validFrom is required (applicationType 3)");
+  if (!lic.licenseValidTill) throw badRequest("validTill is required (applicationType 3)");
+  if (new Date(lic.licenseValidTill) <= new Date(lic.validFrom)) throw badRequest("validTill must be after validFrom");
+  if (!H.plainFile(lic.licensePDF)) throw badRequest("licensePDF is required (applicationType 3)");
+  if (lic.paymentType === "DD" && !H.plainFile(lic.ddPDF)) throw badRequest("ddPDF is required for DD");
+  if (Number(flagAmountEnabled) === 1 && !H.plainFile(lic.flagAmountPDF)) throw badRequest("flagAmountPDF is required when flagAmountEnabled is 1");
+};
+
+const applicationSnapshot = (a) => ({
+  applicationNumber: a.applicationNumber || "",
+  propertyId: a.propertyId || "",
+  lightingType: a.lightingType || "",
+  length: a.length || 0,
+  breadth: a.breadth || 0,
+  width: a.width || 0,
+  totalSqFt: a.totalSqFt || 0,
+});
+const amountFieldsOf = (r) => ({
+  financialYearAmounts: plain({ x: r.financialYearAmounts || [] }).x.map((y) => plain(y)),
+  licenseAmount: r.licenseAmount,
+  otherAmounts: plain({ x: r.otherAmounts || [] }).x.map((p) => plain(p)),
+  otherAmount: r.otherAmount,
+  flagAmountEnabled: r.flagAmountEnabled,
+  flagAmount: r.flagAmount,
+  totalAmount: r.totalAmount,
+});
+const existingResponse = (app, request, license, extra = {}) => ({
+  ...extra,
+  application: toApplicationResponse(app),
+  amountRequest: toAmountResponse(request),
+  license: toLicenseResponse(license),
+});
+
+/** type 3 create: application (Existing) + amount request (Licensed) + License Master — no approval / mail */
+const createExistingLicense = async (req, res, { base, fields, documentsFull, user, now }) => {
+  const body = req.body || {};
+  const fya = H.readFinancialYearAmounts(body);
+  if (!fya) throw badRequest("financialYearAmounts is required (applicationType 3)");
+  const otherAmounts = H.readOtherAmounts(body) || [];
+  const flag = H.readFlag(body);
+  const { license: licFields, receipt } = readExistingLicenseFields(req);
+  checkExistingLicense(licFields, flag.flagAmountEnabled);
+
+  const hasReceipt = Object.keys(receipt).length > 0;
+  const created = [];
+  try {
+    const app = await LicenseApplication.create({
+      ...base,
+      applicationType: 3,
+      ...fields,
+      totalSqFt: sqFt(fields.length, fields.breadth),
+      documents: documentsFull,
+      status: "Existing",
+      approvalSteps: [],
+      approvalHistory: [],
+      receipt: hasReceipt
+        ? { receiptNumber: "", receiptDate: null, receiptPDF: null, remark: "", ...receipt, uploadedBy: user?.userName || "", uploadedByUserId: userIdOf(user), uploadedAt: now }
+        : null,
+      createdBy: user?.userName || "",
+      createdByUserId: userIdOf(user),
+      createdAt: now,
+      updatedBy: user?.userName || "",
+      updatedAt: now,
+    });
+    created.push(app);
+    const parts = { financialYearAmounts: fya, otherAmounts, ...flag };
+    const request = await LicenseAmountRequest.create({
+      requestType: "Existing",
+      licenseApplicationId: app._id,
+      licenseId: null,
+      mediaId: base.mediaId,
+      mediaDetailId: base.mediaDetailId,
+      mediaCode: base.mediaCode,
+      mediaName: base.mediaName,
+      city: base.city,
+      ...parts,
+      ...H.amountTotals(parts),
+      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF : null,
+      status: "Licensed",
+      approvalSteps: [],
+      approvalHistory: [],
+      remark: fields.remark || "",
+      requestedBy: user?.userName || "",
+      requestedByUserId: userIdOf(user),
+      requestedAt: now,
+      licensedAt: now,
+      issuedLicenseNumber: licFields.licenseNumber,
+      issuedBy: user?.userName || "",
+      updatedBy: user?.userName || "",
+      updatedAt: now,
+    });
+    created.push(request);
+    const license = new LicenseMaster({
+      mediaId: base.mediaId,
+      mediaDetailId: base.mediaDetailId,
+      mediaCode: base.mediaCode,
+      mediaName: base.mediaName,
+      city: base.city,
+      licenseApplicationId: app._id,
+      amountRequestId: request._id,
+      requestType: "Existing",
+      ...applicationSnapshot(app),
+      licenseNumber: licFields.licenseNumber,
+      paymentType: licFields.paymentType || "",
+      ddPDF: licFields.paymentType === "DD" ? licFields.ddPDF : null,
+      validFrom: licFields.validFrom,
+      licenseValidTill: licFields.licenseValidTill,
+      licenseStatus: licenseStatusOf(licFields.licenseValidTill),
+      licenseStatusUpdatedAt: now,
+      ...amountFieldsOf(request),
+      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF : null,
+      licensePDF: licFields.licensePDF,
+      remark: fields.remark || "",
+      issuedBy: user?.userName || "",
+      issuedByUserId: userIdOf(user),
+      issuedAt: now,
+      renewalCount: 0,
+      licenseHistory: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await license.save();
+    request.issuedLicenseId = license._id;
+    await request.save();
+    return successResponse(res, "Existing license saved", existingResponse(app, request, license), 200);
+  } catch (e) {
+    // nothing half-saved: remove what this call created
+    await Promise.all(created.map((d) => (typeof d.deleteOne === "function" ? d.deleteOne().catch(() => null) : null)));
+    if (e?.code === 11000) throw badRequest("Application already exists for this face — use renewal");
+    throw e;
+  }
+};
+
+/** type 3 edit: application + amount request + License Master, no approval / mail; history "Edited" */
+const editExistingLicense = async (req, res, { doc, fields, documents, user, now }) => {
+  const body = req.body || {};
+  const [request, license] = await Promise.all([
+    LicenseAmountRequest.findOne({ licenseApplicationId: doc._id, requestType: "Existing" }),
+    LicenseMaster.findOne({ mediaDetailId: doc.mediaDetailId }),
+  ]);
+  if (!request || !license) throw notFound("Existing license not found for this application");
+  const renewed = (Number(license.renewalCount) || 0) > 0 ||
+    (await LicenseAmountRequest.exists({ mediaDetailId: doc.mediaDetailId, requestType: { $ne: "Existing" } }));
+  if (renewed) throw badRequest("Existing license already renewed — cannot edit");
+
+  const changedFields = applyApplicationChanges(doc, fields, documents);
+
+  // receipt
+  const { license: licFields, receipt } = readExistingLicenseFields(req);
+  if (Object.keys(receipt).length) {
+    const cur = plain(doc.receipt) || { receiptNumber: "", receiptDate: null, receiptPDF: null, remark: "" };
+    doc.receipt = { ...cur, ...receipt, uploadedBy: user?.userName || "", uploadedByUserId: userIdOf(user), uploadedAt: now };
+    Object.keys(receipt).forEach((k) => changedFields.push(k));
+  }
+
+  // amounts
+  const fya = H.readFinancialYearAmounts(body);
+  if (fya && JSON.stringify(fya) !== JSON.stringify((request.financialYearAmounts || []).map((y) => ({ year: y.year, amount: y.amount })))) {
+    request.financialYearAmounts = fya;
+    changedFields.push("financialYearAmounts");
+  }
+  const otherAmounts = H.readOtherAmounts(body);
+  if (otherAmounts) {
+    request.otherAmounts = otherAmounts;
+    changedFields.push("otherAmounts");
+  }
+  const flag = H.readFlag(body, request);
+  if (flag.flagAmountEnabled !== request.flagAmountEnabled) changedFields.push("flagAmountEnabled");
+  if (flag.flagAmount !== request.flagAmount) changedFields.push("flagAmount");
+  Object.assign(request, flag, H.amountTotals({ ...plain(request), ...flag, financialYearAmounts: plain({ x: request.financialYearAmounts }).x, otherAmounts: plain({ x: request.otherAmounts }).x }));
+
+  // license fields (merged with the current ones for the checks)
+  const LIC_KEYS = { licenseNumber: "licenseNumber", paymentType: "paymentType", validFrom: "validFrom", licenseValidTill: "validTill", ddPDF: "ddPDF", licensePDF: "licensePDF", flagAmountPDF: "flagAmountPDF" };
+  Object.entries(licFields).forEach(([k, v]) => {
+    const isFile = ["ddPDF", "licensePDF", "flagAmountPDF"].includes(k);
+    const before = license[k] instanceof Date ? license[k].getTime() : String(license[k] ?? "");
+    const after = v instanceof Date ? v.getTime() : String(v ?? "");
+    if (isFile || before !== after) {
+      license[k] = v;
+      changedFields.push(LIC_KEYS[k]);
+    }
+  });
+  if (Number(flag.flagAmountEnabled) !== 1) license.flagAmountPDF = null;
+  if (license.paymentType !== "DD") license.ddPDF = null;
+  checkExistingLicense(plain(license), flag.flagAmountEnabled);
+
+  const unique = [...new Set(changedFields)];
+  if (!unique.length) {
+    return successResponse(res, "No changes to update", existingResponse(doc, request, license, { changedFields: [] }), 200);
+  }
+
+  request.flagAmountPDF = license.flagAmountPDF || null;
+  request.issuedLicenseNumber = license.licenseNumber;
+  request.remark = doc.remark || "";
+  request.updatedBy = user?.userName || "";
+  request.updatedAt = now;
+  Object.assign(license, applicationSnapshot(doc), amountFieldsOf(request), {
+    licenseStatus: licenseStatusOf(license.licenseValidTill),
+    licenseStatusUpdatedAt: now,
+    remark: doc.remark || "",
+    updatedAt: now,
+  });
+  doc.approvalHistory = [...(doc.approvalHistory || []), H.historyEntry(4, user, now, fields.remark ?? "", unique)];
+  doc.updatedBy = user?.userName || "";
+  doc.updatedAt = now;
+  if (typeof doc.markModified === "function") doc.markModified("approvalHistory");
+  await doc.save();
+  await request.save();
+  await license.save();
+  return successResponse(res, "Existing license updated", existingResponse(doc, request, license, { changedFields: unique }), 200);
+};
+
+const saveLicenseApplication = async (req, res) => {
+  try {
+    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can create an application");
+    const body = req.body || {};
+    const applicationType = readApplicationType(body);
+    const { fields, documents } = readApplicationFields(req);
+    const now = nowIST();
+    const user = req.user;
+
+    // ── edit ──
+    if (isSent(body.licenseApplicationId)) {
+      if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
+      const doc = await LicenseApplication.findById(body.licenseApplicationId);
+      if (!doc) throw notFound("License application not found");
+      if ((isSent(body.mediaDetailId) && String(body.mediaDetailId) !== String(doc.mediaDetailId)) ||
+          (isSent(body.mediaId) && String(body.mediaId) !== String(doc.mediaId))) {
+        throw badRequest("mediaDetailId cannot be changed");
+      }
+      const type = Number(doc.applicationType) || 1;
+      if (applicationType !== undefined && applicationType !== type) throw badRequest("applicationType cannot be changed");
+
+      // type 3 — Existing
+      if (type === 3) return await editExistingLicense(req, res, { doc, fields, documents, user, now });
+
+      // type 2 — Renewal: editable until the amount request is sent (no approval)
+      if (type === 2) {
+        if (doc.status !== "Saved" || (await LicenseAmountRequest.exists({ licenseApplicationId: doc._id }))) {
+          throw badRequest("Renewal application cannot be edited after the amount request is sent");
+        }
+        const changedFields = applyApplicationChanges(doc, fields, documents);
+        if (!changedFields.length) {
+          return successResponse(res, "No changes to update", { ...toApplicationResponse(doc), changedFields: [] }, 200);
+        }
+        doc.approvalHistory = [...(doc.approvalHistory || []), H.historyEntry(4, user, now, fields.remark ?? "", changedFields)];
+        doc.updatedBy = user?.userName || "";
+        doc.updatedAt = now;
+        if (typeof doc.markModified === "function") doc.markModified("approvalHistory");
+        await doc.save();
+        return successResponse(res, "Renewal application updated", { ...toApplicationResponse(doc), changedFields }, 200);
+      }
+
+      // type 1 — New: Pending / Rejected → (re)submit to CMD
+      if (!["Pending", "Rejected"].includes(doc.status)) throw badRequest("Only Pending / Rejected application can be edited");
+      const changedFields = applyApplicationChanges(doc, fields, documents);
+      if (!changedFields.length && doc.status === "Pending") {
+        return successResponse(res, "No changes to update", { ...toApplicationResponse(doc), changedFields: [] }, 200);
+      }
+      const resubmitted = H.applyResubmit(doc, user, now, fields.remark ?? "", changedFields);
+      await doc.save();
+      return successResponse(
+        res,
+        resubmitted ? "License application resubmitted for CMD approval" : "License application updated",
+        { ...toApplicationResponse(doc), changedFields },
+        200,
+      );
+    }
+
+    // ── create ──
+    const type = applicationType || 1;
+    const { mediaId, mediaDetailId } = body;
+    if (!isId(mediaId)) throw badRequest("mediaId is required");
+    if (!isId(mediaDetailId)) throw badRequest("mediaDetailId is required");
+    if (!fields.applicationNumber) throw badRequest("applicationNumber is required");
+    if (!isSent(body.applicationAmount)) throw badRequest("applicationAmount is required");
+    if (!fields.propertyOwners) throw badRequest("propertyOwners: at least one name is required");
+    if (!fields.noOfYears) throw badRequest("noOfYears must be 1, 2 or 3");
+
+    const media = await MediaOnboarding.findById(mediaId, "mediaDetails").lean();
+    if (!media) throw notFound("Media not found");
+    const face = (media.mediaDetails || []).find((d) => String(d._id) === String(mediaDetailId));
+    if (!face) throw badRequest("mediaDetailId does not belong to this mediaId");
+    const [existingApp, existingLicense] = await Promise.all([
+      LicenseApplication.findOne({ mediaDetailId }, "_id").lean(),
+      LicenseMaster.findOne({ mediaDetailId }, "_id").lean(),
+    ]);
+    if (existingApp || existingLicense) throw badRequest("Application already exists for this face — use renewal");
+
+    const documentsFull = {};
+    Object.keys(APPLICATION_DOCUMENTS).forEach((k) => (documentsFull[k] = documents[k] || null));
+    const base = { mediaId, mediaDetailId, mediaCode: face.mediaCode || "", mediaName: face.mediaName || "", city: face.city || "" };
+
+    if (type === 3) return await createExistingLicense(req, res, { base, fields, documentsFull, user, now });
+
+    let doc;
+    try {
+      doc = await LicenseApplication.create({
+        ...base,
+        applicationType: type,
+        ...fields,
+        totalSqFt: sqFt(fields.length, fields.breadth),
+        documents: documentsFull,
+        // type 2 (Renewal): no application approval / receipt → straight to the amount request
+        status: type === 2 ? "Saved" : "Pending",
+        approvalSteps: type === 2 ? [] : H.submittedSteps(user, now),
+        approvalHistory: [],
+        createdBy: user?.userName || "",
+        createdByUserId: userIdOf(user),
+        createdAt: now,
+        updatedBy: user?.userName || "",
+        updatedAt: now,
+      });
+    } catch (e) {
+      if (e?.code === 11000) throw badRequest("Application already exists for this face — use renewal");
+      throw e;
+    }
+    return successResponse(
+      res,
+      type === 2 ? "Renewal application saved" : "License application sent for CMD approval",
+      toApplicationResponse(doc),
+      200,
+    );
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 2 — POST /admin/license-application-approval { licenseApplicationId, action, remark }
+// ─────────────────────────────────────────────────────────────
+const approveLicenseApplication = async (req, res) => {
+  try {
+    requireRole(req, CMD_ROLE, "Only CMD can approve");
+    const body = req.body || {};
+    if (!isSent(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
+    if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
+    const action = H.readAction(body);
+    const remark = H.readText(body, "remark") || "";
+    const doc = await LicenseApplication.findById(body.licenseApplicationId);
+    if (!doc) throw notFound("License application not found");
+    if (doc.status !== "Pending") throw badRequest("Application is not pending CMD approval");
+    H.applyCmdDecision(doc, action, remark, req.user, nowIST());
+    await doc.save();
+    const mail = action === 1 ? await sendLicenseCmdMail({ stage: "application", application: doc }) : null;
+    return successResponse(
+      res,
+      action === 1 ? "License application approved" : "License application rejected",
+      { ...toApplicationResponse(doc), ...(mail ? { mail } : {}) },
+      200,
+    );
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 3 — POST /admin/license-application-receipt (form-data)
+// ─────────────────────────────────────────────────────────────
+const saveLicenseApplicationReceipt = async (req, res) => {
+  try {
+    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can upload the receipt");
+    const body = req.body || {};
+    if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
+    const doc = await LicenseApplication.findById(body.licenseApplicationId);
+    if (!doc) throw notFound("License application not found");
+    if ([2, 3].includes(Number(doc.applicationType))) throw badRequest("Receipt is not needed for applicationType 2 / 3");
+    if (!["Approved", "Receipt Uploaded"].includes(doc.status)) throw badRequest("Application not approved by CMD yet");
+    if (doc.status === "Receipt Uploaded") {
+      const sent = await LicenseAmountRequest.exists({ licenseApplicationId: doc._id });
+      if (sent) throw badRequest("Receipt cannot be changed after the amount request is sent");
+    }
+    const receiptPDF = H.pdfFromReq(req, "receiptPDF");
+    if (!receiptPDF) throw badRequest("receiptPDF is required");
+    const receiptDate = H.readDate(body, "receiptDate");
+    if (!receiptDate) throw badRequest("receiptDate is required");
+    const now = nowIST();
+    doc.receipt = {
+      receiptNumber: H.readText(body, "receiptNumber") || "",
+      receiptDate,
+      receiptPDF,
+      remark: H.readText(body, "remark") || "",
+      uploadedBy: req.user?.userName || "",
+      uploadedByUserId: userIdOf(req.user),
+      uploadedAt: now,
+    };
+    doc.status = "Receipt Uploaded";
+    doc.updatedBy = req.user?.userName || "";
+    doc.updatedAt = now;
+    await doc.save();
+    return successResponse(res, "Application receipt saved", toApplicationResponse(doc), 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 4 — POST /admin/license-amount-request (form-data)
+// ─────────────────────────────────────────────────────────────
+const OPEN_REQUEST_STATUSES = ["Pending", "Approved", "Rejected"];
+
+const saveLicenseAmountRequest = async (req, res) => {
+  try {
+    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can send an amount request");
+    const body = req.body || {};
+    const now = nowIST();
+    const user = req.user;
+    const fya = H.readFinancialYearAmounts(body);
+    const otherAmounts = H.readOtherAmounts(body);
+    const remark = H.readText(body, "remark");
+
+    // ── edit / resubmit ──
+    if (isSent(body.amountRequestId)) {
+      if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is not valid");
+      const doc = await LicenseAmountRequest.findById(body.amountRequestId);
+      if (!doc) throw notFound("Amount request not found");
+      if (!["Pending", "Rejected"].includes(doc.status)) throw badRequest("Only Pending / Rejected amount request can be edited");
+      const flag = H.readFlag(body, doc);
+      const changedFields = [];
+      if (fya && JSON.stringify(fya) !== JSON.stringify((doc.financialYearAmounts || []).map((y) => ({ year: y.year, amount: y.amount })))) {
+        doc.financialYearAmounts = fya;
+        changedFields.push("financialYearAmounts");
+      }
+      if (otherAmounts && JSON.stringify(otherAmounts) !== JSON.stringify(plain({ o: doc.otherAmounts }).o.map((p) => plain(p)))) {
+        doc.otherAmounts = otherAmounts;
+        changedFields.push("otherAmounts");
+      }
+      if (flag.flagAmountEnabled !== doc.flagAmountEnabled) changedFields.push("flagAmountEnabled");
+      if (flag.flagAmount !== doc.flagAmount) changedFields.push("flagAmount");
+      Object.assign(doc, flag);
+      if (remark !== undefined && remark !== doc.remark) {
+        doc.remark = remark;
+        changedFields.push("remark");
+      }
+      Object.assign(doc, H.amountTotals(plain(doc)));
+      if (!changedFields.length && doc.status === "Pending") {
+        return successResponse(res, "No changes to update", { ...toAmountResponse(doc), changedFields: [] }, 200);
+      }
+      const resubmitted = H.applyResubmit(doc, user, now, remark ?? "", changedFields);
+      await doc.save();
+      return successResponse(
+        res,
+        resubmitted ? "License amount request resubmitted for CMD approval" : "License amount request updated",
+        { ...toAmountResponse(doc), changedFields },
+        200,
+      );
+    }
+
+    // ── create (first / renewal) ──
+    let requestType;
+    let base;
+    if (isSent(body.licenseId)) {
+      if (!isId(body.licenseId)) throw badRequest("licenseId is not valid");
+      const license = await LicenseMaster.findById(body.licenseId).lean();
+      if (!license) throw badRequest("No license found for renewal");
+      requestType = "Renewal";
+      base = {
+        licenseApplicationId: license.licenseApplicationId || null,
+        licenseId: license._id,
+        mediaId: license.mediaId,
+        mediaDetailId: license.mediaDetailId,
+        mediaCode: license.mediaCode,
+        mediaName: license.mediaName,
+        city: license.city,
+      };
+    } else if (isSent(body.licenseApplicationId)) {
+      if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
+      const app = await LicenseApplication.findById(body.licenseApplicationId).lean();
+      if (!app) throw notFound("License application not found");
+      const appType = Number(app.applicationType) || 1;
+      if (appType === 3) throw badRequest("Existing license — use renewal (licenseId)");
+      if (appType === 1 && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet");
+      const license = await LicenseMaster.findOne({ mediaDetailId: app.mediaDetailId }, "_id").lean();
+      if (license) throw badRequest("License already issued for this face — use renewal (licenseId)");
+      requestType = appType === 2 ? "Renewal" : "First"; // type 2: renewal without a license in the system
+      base = {
+        licenseApplicationId: app._id,
+        licenseId: null,
+        mediaId: app.mediaId,
+        mediaDetailId: app.mediaDetailId,
+        mediaCode: app.mediaCode,
+        mediaName: app.mediaName,
+        city: app.city,
+      };
+    } else {
+      throw badRequest("licenseApplicationId or licenseId is required");
+    }
+    const open = await LicenseAmountRequest.findOne({ mediaDetailId: base.mediaDetailId, status: { $in: OPEN_REQUEST_STATUSES } }, "status").lean();
+    if (open) throw badRequest(`An amount request is already open for this face (${open.status}) — edit it with amountRequestId`);
+    if (!fya) throw badRequest("financialYearAmounts is required");
+    const flag = H.readFlag(body);
+    const parts = { financialYearAmounts: fya, otherAmounts: otherAmounts || [], ...flag };
+    const doc = await LicenseAmountRequest.create({
+      requestType,
+      ...base,
+      ...parts,
+      ...H.amountTotals(parts),
+      flagAmountPDF: null,
+      status: "Pending",
+      approvalSteps: H.submittedSteps(user, now),
+      approvalHistory: [],
+      remark: remark || "",
+      requestedBy: user?.userName || "",
+      requestedByUserId: userIdOf(user),
+      requestedAt: now,
+      updatedBy: user?.userName || "",
+      updatedAt: now,
+    });
+    return successResponse(res, "License amount request sent for CMD approval", toAmountResponse(doc), 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 5 — POST /admin/license-amount-approval { amountRequestId, action, remark }
+// ─────────────────────────────────────────────────────────────
+const approveLicenseAmountRequest = async (req, res) => {
+  try {
+    requireRole(req, CMD_ROLE, "Only CMD can approve");
+    const body = req.body || {};
+    if (!isSent(body.amountRequestId)) throw badRequest("amountRequestId is required");
+    if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is not valid");
+    const action = H.readAction(body);
+    const remark = H.readText(body, "remark") || "";
+    const doc = await LicenseAmountRequest.findById(body.amountRequestId);
+    if (!doc) throw notFound("Amount request not found");
+    if (doc.status !== "Pending") throw badRequest("Amount request is not pending CMD approval");
+    H.applyCmdDecision(doc, action, remark, req.user, nowIST());
+    await doc.save();
+    let mail = null;
+    if (action === 1) {
+      const [application, license] = await Promise.all([
+        doc.licenseApplicationId ? LicenseApplication.findById(doc.licenseApplicationId).lean() : null,
+        doc.licenseId ? LicenseMaster.findById(doc.licenseId).lean() : null,
+      ]);
+      mail = await sendLicenseCmdMail({ stage: "amount", request: doc, application, license });
+    }
+    return successResponse(
+      res,
+      action === 1 ? "License amount request approved" : "License amount request rejected",
+      { ...toAmountResponse(doc), ...(mail ? { mail } : {}) },
+      200,
+    );
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// Step 6 — POST /admin/license-issue (form-data)
+// ─────────────────────────────────────────────────────────────
+const issueLicense = async (req, res) => {
+  try {
+    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can issue a license");
+    const body = req.body || {};
+    if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is required");
+    const request = await LicenseAmountRequest.findById(body.amountRequestId);
+    if (!request) throw notFound("Amount request not found");
+    if (request.status === "Licensed") throw badRequest("License already issued for this request");
+    if (request.status !== "Approved") throw badRequest("Amount request not approved by CMD yet");
+
+    const paymentType = String(body.paymentType || "").trim();
+    if (!["Online", "DD"].includes(paymentType)) throw badRequest("paymentType must be Online or DD");
+    const ddPDF = H.pdfFromReq(req, "ddPDF");
+    if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
+    const licenseNumber = H.readText(body, "licenseNumber");
+    if (!licenseNumber) throw badRequest("licenseNumber is required");
+    const validFrom = H.readDate(body, "validFrom");
+    if (!validFrom) throw badRequest("validFrom is required");
+    const validTill = H.readDate(body, "validTill");
+    if (!validTill) throw badRequest("validTill is required");
+    if (validTill <= validFrom) throw badRequest("validTill must be after validFrom");
+    const licensePDF = H.pdfFromReq(req, "licensePDF");
+    if (!licensePDF) throw badRequest("licensePDF is required");
+    const flagAmountPDF = H.pdfFromReq(req, "flagAmountPDF");
+    if (Number(request.flagAmountEnabled) === 1 && !flagAmountPDF) throw badRequest("flagAmountPDF is required (flag amount approved)");
+
+    let license = await LicenseMaster.findOne({ mediaDetailId: request.mediaDetailId });
+    // renewal of a license in the system (licenseId) needs it; first / type 2 renewal must not have one
+    if (!request.licenseId && license) throw badRequest("License already issued for this face — use renewal (licenseId)");
+    if (request.licenseId && !license) throw badRequest("No license found for renewal");
+    const application = request.licenseApplicationId ? await LicenseApplication.findById(request.licenseApplicationId).lean() : null;
+
+    const now = nowIST();
+    const user = req.user;
+    let staleKeys = [];
+    if (license) {
+      // snapshot from the stored record (an old-flow license keeps all its fields in history)
+      const raw = (await LicenseMaster.collection.findOne({ _id: license._id })) || plain(license);
+      const snapshot = {};
+      Object.keys(raw).forEach((k) => {
+        if (!LICENSE_IDENTITY_KEYS.has(k)) snapshot[k] = raw[k];
+      });
+      LICENSE_KEYS.forEach((k) => {
+        if (snapshot[k] === undefined) snapshot[k] = null;
+      });
+      license.licenseHistory.push({
+        ...snapshot,
+        version: (raw.licenseHistory || []).length + 1,
+        licenseStatus: raw.licenseStatus ?? null,
+        movedToHistoryAt: now,
+        movedToHistoryBy: user?.userName || "",
+      });
+      license.renewalCount = (Number(raw.renewalCount) || 0) + 1;
+      // old-flow top-level fields (yearAmounts, bribeAmount, payment, …) now live in history only
+      staleKeys = Object.keys(raw).filter((k) => !LICENSE_IDENTITY_KEYS.has(k) && LicenseMaster.schema.pathType(k) === "adhocOrUndefined");
+    } else {
+      license = new LicenseMaster({
+        mediaId: request.mediaId,
+        mediaDetailId: request.mediaDetailId,
+        mediaCode: request.mediaCode,
+        mediaName: request.mediaName,
+        city: request.city,
+        renewalCount: 0,
+        licenseHistory: [],
+        createdAt: now,
+      });
+    }
+    const snap = application || plain(license);
+    Object.assign(license, {
+      licenseApplicationId: request.licenseApplicationId || null,
+      amountRequestId: request._id,
+      requestType: request.requestType,
+      applicationNumber: snap.applicationNumber || "",
+      propertyId: snap.propertyId || "",
+      lightingType: snap.lightingType || "",
+      length: snap.length || 0,
+      breadth: snap.breadth || 0,
+      width: snap.width || 0,
+      totalSqFt: snap.totalSqFt || 0,
+      licenseNumber,
+      paymentType,
+      ddPDF: paymentType === "DD" ? ddPDF : null,
+      validFrom,
+      licenseValidTill: validTill,
+      licenseStatus: licenseStatusOf(validTill),
+      licenseStatusUpdatedAt: now,
+      financialYearAmounts: plain({ x: request.financialYearAmounts }).x.map((y) => plain(y)),
+      licenseAmount: request.licenseAmount,
+      otherAmounts: plain({ x: request.otherAmounts }).x.map((p) => plain(p)),
+      otherAmount: request.otherAmount,
+      flagAmountEnabled: request.flagAmountEnabled,
+      flagAmount: request.flagAmount,
+      flagAmountPDF: Number(request.flagAmountEnabled) === 1 ? flagAmountPDF : null,
+      totalAmount: request.totalAmount,
+      licensePDF,
+      remark: H.readText(body, "remark") || "",
+      issuedBy: user?.userName || "",
+      issuedByUserId: userIdOf(user),
+      issuedAt: now,
+      updatedAt: now,
+    });
+    await license.save();
+    if (staleKeys.length) {
+      await LicenseMaster.collection.updateOne({ _id: license._id }, { $unset: Object.fromEntries(staleKeys.map((k) => [k, ""])) });
+    }
+
+    request.status = "Licensed";
+    request.flagAmountPDF = Number(request.flagAmountEnabled) === 1 ? flagAmountPDF : null;
+    request.issuedLicenseId = license._id;
+    request.issuedLicenseNumber = licenseNumber;
+    request.issuedBy = user?.userName || "";
+    request.licensedAt = now;
+    request.updatedBy = user?.userName || "";
+    request.updatedAt = now;
+    await request.save();
+
+    return successResponse(res, "License issued successfully", { ...toLicenseResponse(license), requestType: request.requestType }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+module.exports = {
+  saveLicenseApplication,
+  approveLicenseApplication,
+  saveLicenseApplicationReceipt,
+  saveLicenseAmountRequest,
+  approveLicenseAmountRequest,
+  issueLicense,
+  toApplicationResponse,
+  toAmountResponse,
+  toLicenseResponse,
+  APPLICATION_NEXT_ACTION,
+  AMOUNT_NEXT_ACTION,
+};

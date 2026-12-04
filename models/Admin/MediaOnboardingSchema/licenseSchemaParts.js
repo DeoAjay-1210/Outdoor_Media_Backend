@@ -1,0 +1,68 @@
+// ✅ NEW — sub-schemas shared by the license flow models
+// (LicenseApplication / LicenseAmountRequest / LicenseMaster)
+const mongoose = require("mongoose");
+
+const licenseFileSchema = new mongoose.Schema(
+  {
+    originalName: { type: String, default: null },
+    fileName: { type: String, default: null },
+    filePath: { type: String, default: null },
+    mimeType: { type: String, default: null },
+    size: { type: Number, default: null },
+    fileType: { type: String, default: null },
+    uploadedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
+// approval step: role 7 (License & EB Executive, auto Approved on submit) → role 3 (CMD)
+const approvalStepSchema = new mongoose.Schema(
+  {
+    role: { type: Number, required: true },
+    roleName: { type: String, default: "" },
+    status: { type: String, enum: ["Pending", "Approved", "Rejected"], default: "Pending" },
+    by: { type: String, default: "" },
+    byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    at: { type: Date, default: null },
+    remark: { type: String, default: "" },
+  },
+  { _id: false },
+);
+
+// action 1 Approved / 2 Rejected / 3 Resubmitted / 4 Edited
+const approvalHistorySchema = new mongoose.Schema(
+  {
+    action: { type: Number, enum: [1, 2, 3, 4], required: true },
+    actionLabel: { type: String, default: "" },
+    role: { type: Number, default: null },
+    by: { type: String, default: "" },
+    byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    at: { type: Date, default: null },
+    remark: { type: String, default: "" },
+    changedFields: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
+const yearAmountSchema = new mongoose.Schema(
+  {
+    year: { type: String, required: true }, // "2026-2027"
+    amount: { type: Number, default: 0 },
+  },
+  { _id: false },
+);
+
+const otherAmountSchema = new mongoose.Schema(
+  {
+    name: { type: String, trim: true, default: "" },
+    phoneNumber: { type: String, trim: true, default: "" },
+    amount: { type: Number, default: 0 },
+    distribution: {
+      type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 } }, { _id: false })],
+      default: [],
+    },
+  },
+  { _id: false },
+);
+
+module.exports = { licenseFileSchema, approvalStepSchema, approvalHistorySchema, yearAmountSchema, otherAmountSchema };

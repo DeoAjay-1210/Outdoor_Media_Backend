@@ -1,47 +1,45 @@
-// ✅ NEW — License Master (per media face): save + list; license requests (create / approve / list)
+// ✅ CHANGED — License flow (old license-request / license-master-save / license-master-list removed)
+//   1 license-application          2 license-application-approval   3 license-application-receipt
+//   4 license-amount-request       5 license-amount-approval        6 license-issue
+//   7 license-application-list     8 license-application-detail
 const express = require("express");
 const router = express.Router();
 const protect = require("../../../middleware/authMiddleware");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
-// ✅ NEW — license PDF (form-data key "licensePDF") → folder "licensePDF"; raw JSON still works
-// ✅ CHANGED — 5 MB limit for license PDFs (other uploaders keep their 3 MB default)
-const { upload, processFile } = createUploader("licensePDF", {}, { maxFileSizeMB: 5 });
-// ✅ NEW — license request quotation PDF (form-data key "quotationPDF") → folder "licenseQuotation"
-const quotationUploader = createUploader("licenseQuotation", {}, { maxFileSizeMB: 5 });
 const {
-  saveLicenseMaster,
-  listLicenseMaster,
-} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseMasterController");
+  saveLicenseApplication,
+  approveLicenseApplication,
+  saveLicenseApplicationReceipt,
+  saveLicenseAmountRequest,
+  approveLicenseAmountRequest,
+  issueLicense,
+} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowController");
 const {
-  createLicenseRequest,
-  approveLicenseRequest,
-  listLicenseRequests,
-} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseRequestController");
+  listLicenseApplications,
+  getLicenseApplicationDetail,
+} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowViewController");
 
-router.post(
-  "/license-master-save",
-  protect,
+// PDFs (5 MB): application documents → licenseApplication; others → own folders
+const { upload, processFile } = createUploader(
+  "licenseApplication",
+  { receiptPDF: "licenseReceipt", ddPDF: "licenseDD", flagAmountPDF: "licenseFlag", licensePDF: "licensePDF" },
+  { maxFileSizeMB: 5 },
+);
+const withFiles = [
   upload.any(),
   (req, res, next) => {
     req.processFile = processFile;
     next();
   },
-  saveLicenseMaster,
-);
-router.post("/license-master-list", protect, listLicenseMaster);
+];
 
-// ✅ NEW — license request: create (NEW / RENEWAL) → Executive → Manager → CMD approve
-router.post(
-  "/license-request",
-  protect,
-  quotationUploader.upload.any(),
-  (req, res, next) => {
-    req.processFile = quotationUploader.processFile;
-    next();
-  },
-  createLicenseRequest,
-);
-router.post("/license-request/approve", protect, approveLicenseRequest);
-router.post("/license-request-list", protect, listLicenseRequests);
+router.post("/license-application", protect, ...withFiles, saveLicenseApplication);
+router.post("/license-application-approval", protect, approveLicenseApplication);
+router.post("/license-application-receipt", protect, ...withFiles, saveLicenseApplicationReceipt);
+router.post("/license-amount-request", protect, ...withFiles, saveLicenseAmountRequest);
+router.post("/license-amount-approval", protect, approveLicenseAmountRequest);
+router.post("/license-issue", protect, ...withFiles, issueLicense);
+router.post("/license-application-list", protect, listLicenseApplications);
+router.post("/license-application-detail", protect, getLicenseApplicationDetail);
 
 module.exports = router;
