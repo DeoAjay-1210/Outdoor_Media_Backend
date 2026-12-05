@@ -21,6 +21,7 @@ const fcmRoutes = require("./routes/Admin/NotificationRoutes/FcmRoutes");
 const billingDateRevertRoutes = require("./routes/Admin/MediaOnboardingRoutes/BillingDateRevertRoutes");
 const rentRevisionRoutes = require("./routes/Admin/MediaOnboardingRoutes/RentRevisionRoutes"); // ✅ NEW — rent revision + arrears
 const licenseMasterRoutes = require("./routes/Admin/MediaOnboardingRoutes/LicenseMasterRoutes"); // ✅ NEW — license master (save / list)
+const ebMasterRoutes = require("./routes/Admin/EbMasterRoutes/EbMasterRoutes"); // ✅ NEW — EB Master
 const appUpdateRoutes = require("./routes/Admin/AppUpdateRoutes/AppUpdateRoutes");
 const gmailRoutes = require("./routes/Admin/GmailRoutes/GmailRoutes"); // Gmail UTR integration (read-only OAuth)
 const Media = require("./models/Admin/MediaOnboardingSchema/MediaOnboardingSchema")
@@ -151,6 +152,7 @@ app.use("/admin", fcmRoutes);
 app.use("/admin", billingDateRevertRoutes);
 app.use("/admin", rentRevisionRoutes); // ✅ NEW
 app.use("/admin", licenseMasterRoutes); // ✅ NEW — license master
+app.use("/admin", ebMasterRoutes); // ✅ NEW — EB Master
 app.use("/admin", appUpdateRoutes);
 app.use("/gmail", gmailRoutes);
 

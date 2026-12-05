@@ -1,0 +1,272 @@
+// ─────────────────────────────────────────────────────────────
+// ✅ NEW — EB Master views
+//  11  POST /admin/eb-connection-list     EB lines (filters + dashboard + ebStatusTypeCounts)
+//  12  POST /admin/eb-connection-detail   one line: everything + approval history + timeline + bill summary
+//  13  POST /admin/eb-bill-list           bills of all lines (filters + summary)
+// ─────────────────────────────────────────────────────────────
+const mongoose = require("mongoose");
+const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
+const { successResponse, errorResponse } = require("../../../utils/response");
+const H = require("../../../utils/licenseFlowHelpers");
+const E = require("./ebHelpers");
+const { toEbResponse, toBillResponse } = require("./EbMasterController");
+
+const { badRequest, notFound, isId, isSent, escapeRegex, round2 } = H;
+const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
+const oid = (v) => new mongoose.Types.ObjectId(String(v));
+const rupee = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
+const fmtIso = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+const readPage = (body) => {
+  const p = parseInt(body.pageNumber, 10);
+  const c = parseInt(body.count, 10);
+  return { pageNumber: p > 0 ? p : 1, count: c > 0 ? Math.min(c, 500) : 10 };
+};
+const paid = (b) => ["Approved", "Existing"].includes(b?.status);
+
+// ─────────────────────────────────────────────────────────────
+// 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType, withDetails
+// ─────────────────────────────────────────────────────────────
+const listEbConnections = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    const { pageNumber, count } = readPage(body);
+    const filter = {};
+    if (isSent(body.mediaId)) {
+      if (!isId(body.mediaId)) throw badRequest("mediaId is not valid");
+      filter.mediaId = oid(body.mediaId);
+    }
+    if (isSent(body.mediaDetailId)) {
+      if (!isId(body.mediaDetailId)) throw badRequest("mediaDetailId is not valid");
+      filter.mediaDetailIds = oid(body.mediaDetailId);
+    }
+    if (isSent(body.entryType)) {
+      const t = Number(body.entryType);
+      if (![1, 2].includes(t)) throw badRequest("entryType must be 1 (New) or 2 (Existing)");
+      filter.entryType = t;
+    }
+    let statusType = null;
+    if (isSent(body.ebStatusType)) {
+      statusType = Number(body.ebStatusType);
+      if (!E.EB_STATUS_TYPES[statusType]) throw badRequest("ebStatusType must be 1 to 8");
+    }
+    const search = String(body.search ?? "").trim();
+    if (search) {
+      const rx = new RegExp(escapeRegex(search), "i");
+      filter.$or = [
+        { "application.applicantName": rx },
+        { "application.applicationReferenceNo": rx },
+        { "connection.serviceConnectionNumber": rx },
+        { "connection.meterNumber": rx },
+        { "faces.mediaCode": rx },
+        { mediaName: rx },
+      ];
+    }
+    const withDetails = isSent(body.withDetails) && Number(body.withDetails) === 1;
+
+    const lines = await EbMaster.find(filter).lean();
+
+    // dashboard + counts: scope = search / mediaId / mediaDetailId / entryType (before ebStatusType + paging)
+    const dashboard = {
+      totalLines: lines.length,
+      activeLines: 0,
+      inProgressLines: 0,
+      pendingCmdApprovals: 0,
+      pendingBillApprovals: { rentalManager: 0, cmd: 0 },
+      totalSpend: 0,
+      totalSpendSplit: { applicationFee: 0, advance: 0, balance: 0, bills: 0 },
+    };
+    const ebStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+    const split = dashboard.totalSpendSplit;
+    lines.forEach((l) => {
+      const st = E.ebStatusTypeOf(l);
+      ebStatusTypeCounts[st] += 1;
+      if (l.lineStatus === "Active") dashboard.activeLines += 1;
+      else dashboard.inProgressLines += 1;
+      if ([l.application, l.advanceRequest, l.balanceRequest].some((b) => b?.status === "Pending")) dashboard.pendingCmdApprovals += 1;
+      (l.bills || []).forEach((b) => {
+        if (b.status === "Pending") dashboard.pendingBillApprovals[Number(b.approvalRole) === E.CMD_ROLE ? "cmd" : "rentalManager"] += 1;
+        if (b.status === "Approved") split.bills += Number(b.amount) || 0;
+      });
+      if (paid(l.application)) split.applicationFee += Number(l.application.applicationFee) || 0;
+      if (paid(l.advanceRequest)) split.advance += Number(l.advanceRequest.amount) || 0;
+      if (paid(l.balanceRequest)) split.balance += Number(l.balanceRequest.balanceAmount) || 0;
+    });
+    Object.keys(split).forEach((k) => (split[k] = round2(split[k])));
+    dashboard.totalSpend = round2(Object.values(split).reduce((a, b) => a + b, 0));
+
+    let rows = statusType ? lines.filter((l) => E.ebStatusTypeOf(l) === statusType) : lines;
+    rows = [...rows].sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    const totalCount = rows.length;
+    const list = rows.slice((pageNumber - 1) * count, pageNumber * count).map((l) => {
+      const st = E.ebStatusTypeOf(l);
+      const last = [...(l.bills || [])].sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate))[0];
+      const row = {
+        ebConnectionId: l._id,
+        entryType: l.entryType,
+        entryTypeName: E.ENTRY_TYPES[l.entryType] || "",
+        mediaId: l.mediaId,
+        mediaName: l.mediaName || "",
+        mediaCodes: (l.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", "),
+        faces: (l.faces || []).map((f) => ({ mediaDetailId: f.mediaDetailId, mediaCode: f.mediaCode || "", mediaName: f.mediaName || "" })),
+        applicantName: l.application?.applicantName || "",
+        applicationReferenceNo: l.application?.applicationReferenceNo || "",
+        serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
+        meterNumber: l.connection?.meterNumber || "",
+        lineStatus: l.lineStatus,
+        ebStatusType: st,
+        ebStatusTypeName: E.EB_STATUS_TYPES[st] || "",
+        nextAction: E.nextActionOf(l),
+        overall: E.overallOf(l),
+        lastBill: last ? { ebBillId: last._id, billFromDate: last.billFromDate, billToDate: last.billToDate, amount: last.amount, status: last.status } : null,
+        createdAt: l.createdAt || null,
+        updatedAt: l.updatedAt || null,
+      };
+      return withDetails ? { ...row, line: toEbResponse(l) } : row;
+    });
+
+    return successResponse(res, "EB lines fetched successfully", {
+      pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
+      dashboard,
+      ebStatusTypeCounts,
+      list,
+    }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// 12 — detail   body: ebConnectionId
+// ─────────────────────────────────────────────────────────────
+const HISTORY_TEXT = {
+  application: { 1: "Application approved by CMD", 2: "Application rejected by CMD", 3: "Application resubmitted", 4: "Application edited" },
+  advance: { 1: "Advance approved by CMD", 2: "Advance rejected by CMD", 3: "Advance resubmitted", 4: "Advance edited" },
+  balance: { 1: "Balance approved by CMD", 2: "Balance rejected by CMD", 3: "Balance resubmitted", 4: "Balance edited" },
+};
+const STAGE_KEYS = { application: "application", advance: "advanceRequest", balance: "balanceRequest" };
+
+function buildApprovalHistory(l) {
+  const out = [];
+  Object.entries(STAGE_KEYS).forEach(([stage, key]) => {
+    (l[key]?.approvalHistory || []).forEach((h) => out.push({ stage, ...h, actionName: h.actionLabel || E.ACTION_LABELS[h.action] || "" }));
+  });
+  return out.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
+}
+
+function buildEbTimeline(l) {
+  const t = [];
+  const a = l.application || {};
+  const ev = (title, at, by = "", remark = "") => t.push({ title, at: at || null, by: by || "", remark: remark || "" });
+  if (l.entryType === 2) {
+    ev("Existing EB line entered", a.createdAt || l.createdAt, a.createdBy || l.createdBy);
+    (a.approvalHistory || []).forEach((h) => ev(`Existing EB line edited${h.changedFields?.length ? ` (${h.changedFields.join(", ")})` : ""}`, h.at, h.by, h.remark));
+    return t.sort((x, y) => new Date(x.at || 0) - new Date(y.at || 0));
+  }
+  ev("Application submitted", a.createdAt, a.createdBy);
+  (a.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.application[h.action] || h.actionLabel, h.at, h.by, h.remark));
+  if (l.receipt?.uploadedAt) ev(`Receipt uploaded (${l.receipt.receiptNo || "-"}, ${rupee(l.receipt.receiptAmount)})`, l.receipt.uploadedAt, l.receipt.uploadedBy, l.receipt.remark);
+  const adv = l.advanceRequest;
+  if (adv) {
+    ev(`Advance requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);
+    (adv.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.advance[h.action] || h.actionLabel, h.at, h.by, h.remark));
+  }
+  const bal = l.balanceRequest;
+  if (bal) {
+    ev(`Balance requested — ${rupee(bal.balanceAmount)} (Total ${rupee(bal.totalAmount)})`, bal.requestedAt, bal.requestedBy, bal.remark);
+    (bal.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.balance[h.action] || h.actionLabel, h.at, h.by, h.remark));
+  }
+  if (l.connection?.activatedAt) ev(`Connection saved — SC No ${l.connection.serviceConnectionNumber}, line Active`, l.connection.activatedAt, l.connection.savedBy);
+  return t.sort((x, y) => new Date(x.at || 0) - new Date(y.at || 0));
+}
+
+const billSummaryOf = (bills) => {
+  const s = { totalBills: 0, approvedAmount: 0, pendingAmount: 0, rejectedCount: 0 };
+  (bills || []).forEach((b) => {
+    s.totalBills += 1;
+    if (b.status === "Approved") s.approvedAmount += Number(b.amount) || 0;
+    if (b.status === "Pending") s.pendingAmount += Number(b.amount) || 0;
+    if (b.status === "Rejected") s.rejectedCount += 1;
+  });
+  s.approvedAmount = round2(s.approvedAmount);
+  s.pendingAmount = round2(s.pendingAmount);
+  return s;
+};
+
+const getEbConnectionDetail = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    if (!isSent(body.ebConnectionId)) throw badRequest("ebConnectionId is required");
+    if (!isId(body.ebConnectionId)) throw badRequest("ebConnectionId is not valid");
+    const l = await EbMaster.findById(body.ebConnectionId).lean();
+    if (!l) throw notFound("EB line not found");
+    const bills = [...(l.bills || [])].sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate));
+    return successResponse(res, "EB line detail fetched successfully", {
+      ...toEbResponse(l),
+      bills: bills.map((b) => toBillResponse(b, l)),
+      billSummary: billSummaryOf(bills),
+      approvalHistory: buildApprovalHistory(l),
+      timeline: buildEbTimeline(l),
+    }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
+// 13 — bill list   body: pageNumber, count, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate
+// ─────────────────────────────────────────────────────────────
+const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
+const listEbBills = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    const { pageNumber, count } = readPage(body);
+    const filter = { "bills.0": { $exists: true } };
+    if (isSent(body.ebConnectionId)) {
+      if (!isId(body.ebConnectionId)) throw badRequest("ebConnectionId is not valid");
+      filter._id = oid(body.ebConnectionId);
+    }
+    if (isSent(body.mediaId)) {
+      if (!isId(body.mediaId)) throw badRequest("mediaId is not valid");
+      filter.mediaId = oid(body.mediaId);
+    }
+    const status = String(body.status ?? "").trim();
+    if (status && !BILL_STATUSES.includes(status)) throw badRequest(`status must be one of ${BILL_STATUSES.join(", ")}`);
+    let approvalRole = null;
+    if (isSent(body.approvalRole)) {
+      approvalRole = Number(body.approvalRole);
+      if (![2, 3].includes(approvalRole)) throw badRequest("approvalRole must be 2 (Rental Manager) or 3 (CMD)");
+    }
+    const fromDate = H.readDate(body, "fromDate");
+    const toDate = H.readDate(body, "toDate");
+    if (fromDate && toDate && toDate < fromDate) throw badRequest("toDate must be on or after fromDate");
+
+    const lines = await EbMaster.find(filter).lean();
+    let rows = [];
+    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(toBillResponse(b, l))));
+    if (status) rows = rows.filter((b) => b.status === status);
+    if (approvalRole) rows = rows.filter((b) => Number(b.approvalRole) === approvalRole);
+    // date range → bills whose period overlaps it
+    if (fromDate) rows = rows.filter((b) => new Date(b.billToDate) >= fromDate);
+    if (toDate) rows = rows.filter((b) => new Date(b.billFromDate) <= toDate);
+
+    const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0 };
+    rows.forEach((b) => {
+      summary.totalAmount += Number(b.amount) || 0;
+      if (b.status === "Pending") summary.pending += 1;
+      if (b.status === "Approved") summary.approved += 1;
+      if (b.status === "Rejected") summary.rejected += 1;
+    });
+    summary.totalAmount = round2(summary.totalAmount);
+    rows.sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    const totalCount = rows.length;
+    return successResponse(res, "EB bills fetched successfully", {
+      pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
+      summary,
+      list: rows.slice((pageNumber - 1) * count, pageNumber * count),
+    }, 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+module.exports = { listEbConnections, getEbConnectionDetail, listEbBills, buildEbTimeline, buildApprovalHistory, fmtIso };

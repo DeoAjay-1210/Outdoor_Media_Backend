@@ -1,0 +1,278 @@
+// ✅ NEW — pure helpers of the EB Master (no DB).
+// Generic readers (text / date / action / PDF / errors) are reused from the license flow helpers.
+const H = require("../../../utils/licenseFlowHelpers");
+
+const { badRequest, isSent, isId, round2, userIdOf, ROLE_NAMES, ACTION_LABELS } = H;
+
+const EB_ROLE = 7; // License & EB Executive
+const CMD_ROLE = 3;
+const RENTAL_MANAGER_ROLE = 2;
+const EB_BILL_CMD_LIMIT = 5000; // bill amount ≥ this → CMD, below → Rental Manager
+const ENTRY_TYPES = { 1: "New", 2: "Existing" };
+
+// application documents (form-data key → label); applicantPhoto is an image, the rest PDFs
+const EB_DOCUMENTS = {
+  saleDeedPDF: "Sale Deed",
+  consentLetterPDF: "Consent Letter From Owner",
+  applicantPhoto: "Applicant Photo",
+  applicantIdCopyPDF: "Copy of Applicant ID",
+  gstCertificatePDF: "GST Registration Certificate",
+};
+const IMAGE_KEYS = new Set(["applicantPhoto", "meterPhoto"]);
+
+const EB_STATUS_TYPES = {
+  1: "Application waiting for CMD approval",
+  2: "Application approved",
+  3: "Receipt uploaded",
+  4: "Advance waiting for CMD approval",
+  5: "Advance approved",
+  6: "Balance waiting for CMD approval",
+  7: "Balance approved",
+  8: "Active",
+};
+
+// ── files ────────────────────────────────────────────────────
+const isImageFile = (f) => f && (/^image\//.test(f.mimetype || "") || /\.(jpe?g|png|webp|gif)$/i.test(f.originalname || ""));
+const imageFromReq = (req, key) => {
+  const f = (req.files || []).find((x) => x.fieldname === key);
+  if (!f) return undefined;
+  if (!isImageFile(f)) throw badRequest(`${key} must be an image file`);
+  return typeof req.processFile === "function" ? req.processFile(f) : null;
+};
+/** uploaded file of a key (image for applicantPhoto / meterPhoto, PDF otherwise); not uploaded → undefined */
+const fileFromReq = (req, key) => (IMAGE_KEYS.has(key) ? imageFromReq(req, key) : H.pdfFromReq(req, key));
+
+// ── readers ──────────────────────────────────────────────────
+const readPhone = (v, label) => {
+  const p = String(v ?? "").trim();
+  if (!/^\d{10}$/.test(p)) throw badRequest(`${label} must be 10 digits`);
+  return p;
+};
+const readPositive = (v, label) => {
+  const n = Number(v);
+  if (!isSent(v) || !Number.isFinite(n) || n <= 0) throw badRequest(`${label} must be greater than 0`);
+  return round2(n);
+};
+
+/** entryType 1 New / 2 Existing; not sent → undefined */
+const readEntryType = (body) => {
+  if (!isSent(body?.entryType)) return undefined;
+  const t = Number(body.entryType);
+  if (![1, 2].includes(t)) throw badRequest("entryType must be 1 (New) or 2 (Existing)");
+  return t;
+};
+
+/** mediaDetailIds: array / JSON string / "id1,id2" → unique ids; not sent → undefined */
+const readFaceIds = (body) => {
+  const v = body?.mediaDetailIds;
+  if (v === undefined) return undefined;
+  let arr;
+  if (Array.isArray(v)) arr = v;
+  else {
+    const s = String(v ?? "").trim();
+    if (s.startsWith("[")) {
+      try {
+        arr = JSON.parse(s);
+      } catch {
+        throw badRequest("mediaDetailIds must be a JSON array");
+      }
+    } else arr = s.split(",");
+  }
+  if (!Array.isArray(arr)) throw badRequest("mediaDetailIds must be an array");
+  const ids = [...new Set(arr.map((x) => String(x ?? "").trim()).filter(Boolean))];
+  if (!ids.length) throw badRequest("Select at least one face (mediaDetailIds)");
+  ids.forEach((id) => {
+    if (!isId(id)) throw badRequest(`mediaDetailId ${id} is not valid`);
+  });
+  return ids;
+};
+
+/** phase 1 / 3; not sent → undefined */
+const readPhase = (body) => {
+  if (!isSent(body?.phase)) return undefined;
+  const p = Number(body.phase);
+  if (![1, 3].includes(p)) throw badRequest("phase must be 1 or 3");
+  return p;
+};
+
+/** advance { payeeName, payeePhone, amount } (object / JSON string); not sent → undefined */
+const readAdvance = (body) => {
+  const raw = H.readJson(body, "advance");
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw badRequest("advance must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\",\"amount\":10000}");
+  const payeeName = String(raw.payeeName ?? "").trim();
+  if (!payeeName) throw badRequest("payeeName is required");
+  return { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
+};
+
+/**
+ * balance: payee { payeeName, payeePhone } + items [{ name, amount }] (objects / JSON strings).
+ * Not sent (neither payee nor items) → undefined. total = Σ items, balance = total − advancePaid.
+ */
+const readBalance = (body, advancePaid = 0) => {
+  const payee = H.readJson(body, "payee");
+  const items = H.readJson(body, "items");
+  if (payee === undefined && items === undefined) return undefined;
+  if (!Array.isArray(items) || !items.length) throw badRequest("Add at least one item");
+  const seen = new Set();
+  const clean = items.map((it, i) => {
+    const name = String(it?.name ?? "").trim();
+    if (!name) throw badRequest(`Item ${i + 1}: name is required`);
+    const amount = Number(it?.amount);
+    if (!isSent(it?.amount) || !Number.isFinite(amount) || amount <= 0) throw badRequest(`Item ${i + 1}: amount must be greater than 0`);
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw badRequest(`Duplicate item name: ${name}`);
+    seen.add(key);
+    return { name, amount: round2(amount) };
+  });
+  if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
+  const payeeName = String(payee.payeeName ?? "").trim();
+  if (!payeeName) throw badRequest("payeeName is required");
+  const payeePhone = readPhone(payee.payeePhone, "payeePhone");
+  return { payeeName, payeePhone, items: clean, ...balanceTotals(clean, advancePaid) };
+};
+const balanceTotals = (items, advancePaid = 0) => {
+  const totalAmount = round2((items || []).reduce((s, it) => s + (Number(it.amount) || 0), 0));
+  const paid = round2(advancePaid);
+  if (totalAmount < paid) throw badRequest(`Total (${totalAmount}) cannot be less than advance paid (${paid})`);
+  return { totalAmount, advancePaid: paid, balanceAmount: round2(totalAmount - paid) };
+};
+
+const CONNECTION_KEYS = ["serviceConnectionNumber", "meterNumber", "accountHolderName", "bankName", "accountNumber", "ifsc"];
+/** connection fields sent (ifsc upper-cased + checked) */
+const readConnection = (body) => {
+  const out = {};
+  CONNECTION_KEYS.forEach((k) => {
+    const v = H.readText(body, k);
+    if (v !== undefined) out[k] = v;
+  });
+  if (out.ifsc) {
+    out.ifsc = out.ifsc.toUpperCase();
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(out.ifsc)) throw badRequest("ifsc is invalid");
+  }
+  return out;
+};
+const checkConnection = (c) => {
+  ["serviceConnectionNumber", "meterNumber", "bankName", "accountNumber", "ifsc"].forEach((k) => {
+    if (!c[k]) throw badRequest(`${k} is required`);
+  });
+};
+
+// ── approval ─────────────────────────────────────────────────
+/** steps on submit: role 7 Approved (submitter) → approver Pending */
+const submitSteps = (user, at, approverRole = CMD_ROLE) => [
+  { role: EB_ROLE, roleName: ROLE_NAMES[EB_ROLE], status: "Approved", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
+  { role: approverRole, roleName: ROLE_NAMES[approverRole], status: "Pending", by: "", byUserId: null, at: null, remark: "" },
+];
+const historyEntry = H.historyEntry;
+const touch = (block, user, at, paths) => {
+  block.updatedBy = user?.userName || "";
+  block.updatedAt = at;
+  if (typeof block.markModified === "function") paths.forEach((p) => block.markModified(p));
+};
+
+/** approver decision on a Pending block (in place). action 1 → Approved; 2 → Rejected (remark required) */
+const decide = (block, action, remark, user, at) => {
+  if (action === 2 && !remark) throw badRequest("remark is required to reject");
+  const steps = (block.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
+  const step = steps.find((s) => s.status === "Pending" && Number(s.role) !== EB_ROLE);
+  if (step) Object.assign(step, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || "", byUserId: userIdOf(user), at, remark: remark || "" });
+  block.approvalSteps = steps;
+  block.approvalHistory = [...(block.approvalHistory || []), historyEntry(action, user, at, remark)];
+  if (action === 1) {
+    block.status = "Approved";
+    block.approvedAt = at;
+    block.rejectReason = "";
+    block.rejectedAt = null;
+  } else {
+    block.status = "Rejected";
+    block.rejectReason = remark;
+    block.rejectedAt = at;
+    block.lastRejectReason = remark;
+  }
+  touch(block, user, at, ["approvalSteps", "approvalHistory"]);
+};
+
+/** edit of a Pending / Rejected block: Rejected → Pending + resubmitCount (history 3), Pending → history 4 */
+const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROLE) => {
+  const wasRejected = block.status === "Rejected";
+  if (wasRejected) {
+    block.resubmitCount = (Number(block.resubmitCount) || 0) + 1;
+    block.rejectReason = "";
+    block.rejectedAt = null;
+  }
+  block.status = "Pending";
+  block.approvedAt = null;
+  block.approvalSteps = submitSteps(user, at, approverRole);
+  block.approvalHistory = [...(block.approvalHistory || []), historyEntry(wasRejected ? 3 : 4, user, at, remark || "", changedFields)];
+  touch(block, user, at, ["approvalSteps", "approvalHistory"]);
+  return wasRejected;
+};
+
+/** fresh approval block fields (new request) */
+const newBlock = (user, at, approverRole = CMD_ROLE) => ({
+  status: "Pending",
+  approvalSteps: submitSteps(user, at, approverRole),
+  approvalHistory: [],
+  approvedAt: null,
+  rejectReason: "",
+  rejectedAt: null,
+  lastRejectReason: "",
+  resubmitCount: 0,
+  updatedBy: user?.userName || "",
+  updatedAt: at,
+});
+
+// ── status ───────────────────────────────────────────────────
+/** EB line → ebStatusType 1–8 */
+const ebStatusTypeOf = (d) => {
+  if (!d) return null;
+  if (d.lineStatus === "Active") return 8;
+  if (d.balanceRequest?.status) return d.balanceRequest.status === "Approved" ? 7 : 6;
+  if (d.advanceRequest?.status) return d.advanceRequest.status === "Approved" ? 5 : 4;
+  if (d.receipt?.uploadedAt) return 3;
+  if (d.application?.status === "Approved") return 2;
+  return 1;
+};
+const NEXT_ACTION = {
+  2: "Upload receipt",
+  3: "Send advance request",
+  5: "Send balance request",
+  7: "Save connection details",
+  8: "Add EB bill",
+};
+const nextActionOf = (d) => {
+  const t = ebStatusTypeOf(d);
+  if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : "Waiting for CMD approval (application)";
+  if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit advance" : "Waiting for CMD approval (advance)";
+  if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : "Waiting for CMD approval (balance)";
+  return NEXT_ACTION[t] || "";
+};
+
+/** application fee + advance + balance of a line */
+const overallOf = (d) => {
+  const fee = Number(d?.application?.applicationFee) || 0;
+  const advance = Number(d?.advanceRequest?.amount) || 0;
+  const total = Number(d?.balanceRequest?.totalAmount) || 0;
+  const balance = Number(d?.balanceRequest?.balanceAmount) || 0;
+  return {
+    applicationFee: round2(fee),
+    advanceAmount: round2(advance),
+    balanceAmount: round2(balance),
+    totalAmount: round2(total || advance),
+    grandTotal: round2(fee + (total || advance)),
+  };
+};
+
+// ── bill ─────────────────────────────────────────────────────
+const billApprovalRole = (amount) => (Number(amount) >= EB_BILL_CMD_LIMIT ? CMD_ROLE : RENTAL_MANAGER_ROLE);
+const DAY_MS = 86400000;
+const billDaysOf = (from, to) => Math.round((new Date(to) - new Date(from)) / DAY_MS) + 1;
+
+module.exports = {
+  EB_ROLE, CMD_ROLE, RENTAL_MANAGER_ROLE, EB_BILL_CMD_LIMIT, ENTRY_TYPES, EB_DOCUMENTS, EB_STATUS_TYPES, ROLE_NAMES, ACTION_LABELS,
+  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, balanceTotals,
+  CONNECTION_KEYS, readConnection, checkConnection,
+  submitSteps, decide, resubmit, newBlock,
+  ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf,
+};
