@@ -1331,26 +1331,82 @@ async function createOverdueRemarkNotification({ media, dueMonth, rentalDueId, m
 // READ more than CMD_NOTIFICATION_READ_RETENTION_MINUTES (default 1440 = 1 day; set in .env)
 // ago are deleted. UNREAD notifications (readBy empty — including rows made unread
 // again by a new approval / reminder / remark) are never deleted.
+// ✅ NEW — also: approval notifications older than CMD_NOTIFICATION_MAX_AGE_DAYS (default 5: today +
+// 4 days before, IST, by updatedAt) are deleted, read or unread. Only normalApproval / reminder rows
+// are deleted (overdue remarks and billing date revert notifications never), and CMD pending
+// approval notifications (bill not approved yet) are kept by both rules.
 // Run hourly from server.js. Only notification rows are removed — rental dues,
 // approvals and billing date revert requests are never touched.
 // ─────────────────────────────────────────────────────────────
+// ✅ NEW — CMD pending approval notifications are never deleted (read or unread, any age):
+//   normalApproval / reminder sent to CMD whose bill (rentalDue / arrearsDue) is not approved yet
+//   (approvalStatus ≠ 3 — same rule as the reminder), and billing date revert requests still
+//   Pending (revertStatus 1) for CMD. Returns the ids to keep.
+async function cmdPendingNotificationIds(rows) {
+  const keep = new Set();
+  const billRows = [];
+  rows.forEach((n) => {
+    const toCmd = n.targetRole === USER_ROLE.CMD || n.targetRole === null || n.targetRole === undefined;
+    if (!toCmd) return;
+    if (n.notificationType === NOTIFICATION_TYPE.BILLING_DATE_REVERT) {
+      if (Number(n.revertStatus) === 1) keep.add(String(n._id));
+      return;
+    }
+    if (n.notificationType === NOTIFICATION_TYPE.OVERDUE_REMARK) return; // read only — no approval
+    if (n.rentalDueId && n.mediaId) billRows.push(n); // normalApproval / reminder
+  });
+  if (!billRows.length) return keep;
+  const medias = await MediaOnboarding.find(
+    { _id: { $in: [...new Set(billRows.map((n) => String(n.mediaId)))] } },
+    "rentalDue._id rentalDue.approvalStatus arrearsDue._id arrearsDue.approvalStatus",
+  ).lean();
+  const statusByBill = new Map();
+  medias.forEach((m) => [...(m.rentalDue || []), ...(m.arrearsDue || [])].forEach((b) => b && b._id && statusByBill.set(String(b._id), Number(b.approvalStatus))));
+  billRows.forEach((n) => {
+    const st = statusByBill.get(String(n.rentalDueId));
+    if (st !== undefined && st !== 3) keep.add(String(n._id)); // bill still waiting for approval
+  });
+  return keep;
+}
+
+/** delete the rows matching filter, except CMD pending approval notifications */
+async function deleteExceptCmdPending(filter) {
+  const rows = await CmdNotification.find(filter, "_id targetRole notificationType revertStatus rentalDueId mediaId").lean();
+  if (!rows.length) return { deleted: 0, keptPending: 0 };
+  const keep = await cmdPendingNotificationIds(rows);
+  const ids = rows.filter((n) => !keep.has(String(n._id))).map((n) => n._id);
+  const result = ids.length ? await CmdNotification.deleteMany({ _id: { $in: ids } }) : { deletedCount: 0 };
+  return { deleted: result.deletedCount || 0, keptPending: keep.size };
+}
+
+// ✅ NEW — only approval notifications (normalApproval / reminder) are ever deleted;
+// overdue remarks and billing date revert notifications are never deleted
+const PURGEABLE_TYPES = { notificationType: { $nin: [NOTIFICATION_TYPE.OVERDUE_REMARK, NOTIFICATION_TYPE.BILLING_DATE_REVERT] } };
+
 async function purgeOldCmdNotifications() {
   const minutes = parseFloat(process.env.CMD_NOTIFICATION_READ_RETENTION_MINUTES || "1440") || 1440;
   // readAt is stored with nowIST(), so compare on the same clock
   const cutoff = new Date(nowIST().getTime() - minutes * 60 * 1000);
-  const result = await CmdNotification.deleteMany({
+  // ✅ CHANGED — same read rule, approval notifications only; CMD pending approval notifications are kept
+  const result = await deleteExceptCmdPending({
+    ...PURGEABLE_TYPES,
     targetRole: { $in: [USER_ROLE.RENTAL_EXECUTIVE, USER_ROLE.RENTAL_MANAGER, USER_ROLE.CMD, null] },
     "readBy.0": { $exists: true }, // read at least once
     readBy: { $not: { $elemMatch: { readAt: { $gte: cutoff } } } }, // every read is older than the cutoff
   });
-  // ✅ NEW — CMD's own copies of revert requests the CMD already approved /
-  // rejected (rows from before that removal existed); read or unread
-  const decided = await CmdNotification.deleteMany({
-    notificationType: NOTIFICATION_TYPE.BILLING_DATE_REVERT,
-    ...targetRoleFilter(USER_ROLE.CMD),
-    revertStatus: { $in: [2, 3] },
-  });
-  return { deleted: (result.deletedCount || 0) + (decided.deletedCount || 0) };
+  // ✅ NEW — only the last CMD_NOTIFICATION_MAX_AGE_DAYS (.env, default 5) days are kept, read or
+  // unread: today + the 4 days before (IST, by updatedAt). CMD pending approval notifications are kept.
+  const days = Math.max(parseInt(process.env.CMD_NOTIFICATION_MAX_AGE_DAYS || "5", 10) || 5, 1);
+  const now = nowIST();
+  const ageCutoff = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (days - 1)));
+  const aged = await deleteExceptCmdPending({ ...PURGEABLE_TYPES, updatedAt: { $lt: ageCutoff } });
+  // ✅ CHANGED — decided billing date revert notifications are no longer deleted
+  // (billing date revert notifications are never deleted)
+  return {
+    deleted: result.deleted + aged.deleted,
+    olderThanDaysDeleted: aged.deleted, // ✅ NEW
+    keptPending: Math.max(result.keptPending, aged.keptPending), // ✅ NEW
+  };
 }
 
 module.exports = {
