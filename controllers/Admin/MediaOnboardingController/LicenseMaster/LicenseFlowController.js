@@ -855,11 +855,9 @@ const issueLicense = async (req, res) => {
     if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
     const licenseNumber = H.readText(body, "licenseNumber");
     if (!licenseNumber) throw badRequest("licenseNumber is required");
-    const validFrom = H.readDate(body, "validFrom");
-    if (!validFrom) throw badRequest("validFrom is required");
+    // ✅ CHANGED — validFrom removed from license-issue (validTill only)
     const validTill = H.readDate(body, "validTill");
     if (!validTill) throw badRequest("validTill is required");
-    if (validTill <= validFrom) throw badRequest("validTill must be after validFrom");
     const licensePDF = H.pdfFromReq(req, "licensePDF");
     if (!licensePDF) throw badRequest("licensePDF is required");
     const flagAmountPDF = H.pdfFromReq(req, "flagAmountPDF");
@@ -921,7 +919,7 @@ const issueLicense = async (req, res) => {
       licenseNumber,
       paymentType,
       ddPDF: paymentType === "DD" ? ddPDF : null,
-      validFrom,
+      validFrom: null, // ✅ CHANGED — not taken at license issue any more
       licenseValidTill: validTill,
       licenseStatus: licenseStatusOf(validTill),
       licenseStatusUpdatedAt: now,

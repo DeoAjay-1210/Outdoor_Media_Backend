@@ -66,7 +66,7 @@ const amountBody = (extra = {}) => ({
   otherAmounts: JSON.stringify([{ name: "Ravi", phoneNumber: "9876543210", amount: 10000, distribution: [{ name: "A", amount: 6000 }, { name: "B", amount: 4000 }] }]),
   flagAmountEnabled: "1", flagAmount: "5000", ...extra,
 });
-const issueBody = (r, extra = {}) => ({ amountRequestId: String(r._id), paymentType: "DD", licenseNumber: "LIC/CHN/2026/123", validFrom: "2026-12-10", validTill: "2029-03-31", ...extra });
+const issueBody = (r, extra = {}) => ({ amountRequestId: String(r._id), paymentType: "DD", licenseNumber: "LIC/CHN/2026/123", validTill: "2029-03-31", ...extra });
 
 test("LT1 type 2 Renewal: saved without approval → amount request (Renewal) → issue creates the license; receipt not needed", async () => {
   let created = null;

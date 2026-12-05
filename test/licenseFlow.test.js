@@ -283,7 +283,7 @@ test("LF7 Step 4 edit of a Rejected request → resubmit; Step 5 CMD approve / r
 });
 
 // ── Step 6 ───────────────────────────────────────────────────
-const issueBody = (r, extra = {}) => ({ amountRequestId: String(r._id), paymentType: "DD", licenseNumber: "LIC/CHN/2026/123", validFrom: "2026-12-10", validTill: "2029-03-31", ...extra });
+const issueBody = (r, extra = {}) => ({ amountRequestId: String(r._id), paymentType: "DD", licenseNumber: "LIC/CHN/2026/123", validTill: "2029-03-31", ...extra });
 const issueFiles = [pdf("ddPDF"), pdf("licensePDF"), pdf("flagAmountPDF")];
 
 test("LF8 Step 6 first issue: License Master created, request Licensed, flag PDF saved", async () => {
@@ -353,7 +353,8 @@ test("LF10 Step 6 checks: approval, paymentType, DD PDF, License No, dates, Lice
     [approvedReq(), { paymentType: "Cash" }, issueFiles, /paymentType must be Online or DD/],
     [approvedReq(), {}, [pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
     [approvedReq(), { licenseNumber: "" }, issueFiles, /licenseNumber is required/],
-    [approvedReq(), { validTill: "2026-12-01" }, issueFiles, /validTill must be after validFrom/],
+    [approvedReq(), { validTill: "" }, issueFiles, /validTill is required/],
+    [approvedReq(), { validTill: "31-03-2029" }, issueFiles, /validTill must be a valid date/],
     [approvedReq(), {}, [pdf("ddPDF"), pdf("flagAmountPDF")], /licensePDF is required/],
     [approvedReq(), {}, [pdf("ddPDF"), pdf("licensePDF")], /flagAmountPDF is required \(flag amount approved\)/],
   ];
