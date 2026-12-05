@@ -3,6 +3,7 @@
 //   Step 7  POST /admin/license-application-list    one row per face (application / license), stage + nextAction
 //   Step 8  POST /admin/license-application-detail  application, amount requests, current license, history, timeline
 // ─────────────────────────────────────────────────────────────
+const mongoose = require("mongoose");
 const LicenseApplication = require("../../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
 const LicenseAmountRequest = require("../../../../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
@@ -15,6 +16,24 @@ const { badRequest, notFound, isId, isSent, escapeRegex } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
 const STAGES = ["application", "receipt", "amount", "issue", "licensed"];
 const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed"];
+// ✅ NEW — licenseStatusType (one number per step) for the list filter / tabs
+const LICENSE_STATUS_TYPES = {
+  1: "Application waiting for CMD approval", // application Pending (+ Rejected → edit & resubmit)
+  2: "Application approved by CMD", // receipt to upload
+  3: "Receipt uploaded", // amount request to send (+ type 2 Renewal Saved)
+  4: "License amount waiting for CMD approval", // amount Pending (+ Rejected → edit & resubmit)
+  5: "License amount approved by CMD", // license document to update
+  6: "License document updated", // Licensed (type 1 / 2 / 3, renewals)
+};
+/** stage + status → licenseStatusType 1–6 (null: nothing started) */
+function licenseStatusTypeOf({ stage, status }) {
+  if (stage === "application") return status ? 1 : null;
+  if (stage === "receipt") return 2;
+  if (stage === "amount") return ["Receipt Uploaded", "Saved"].includes(status) ? 3 : 4;
+  if (stage === "issue") return 5;
+  if (stage === "licensed") return 6;
+  return null;
+}
 const rupee = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
 
 /**
@@ -59,16 +78,33 @@ const listLicenseApplications = async (req, res) => {
     const stage = String(body.stage ?? "").trim().toLowerCase();
     if (stage && !STAGES.includes(stage)) throw badRequest(`stage must be one of ${STAGES.join(", ")}`);
     const status = String(body.status ?? "").trim();
+    let statusType = null;
+    if (isSent(body.licenseStatusType)) {
+      statusType = Number(body.licenseStatusType);
+      if (!LICENSE_STATUS_TYPES[statusType]) throw badRequest("licenseStatusType must be 1, 2, 3, 4, 5 or 6");
+    }
+    // ✅ NEW — licenseStatus: 1 Active / 2 Expiring Soon / 3 Expired (current license; faces without a license drop out)
+    let licenseStatus = null;
+    if (isSent(body.licenseStatus)) {
+      licenseStatus = Number(body.licenseStatus);
+      if (![1, 2, 3].includes(licenseStatus)) throw badRequest("licenseStatus must be 1 (Active), 2 (Expiring Soon) or 3 (Expired)");
+    }
     if (status && !STATUSES.includes(status)) throw badRequest(`status must be one of ${STATUSES.join(", ")}`);
     const search = String(body.search ?? "").trim();
     // ✅ NEW — withDetails (default 1): full application / amount requests / license per row (timeline → detail API only); 0 → summary row only
     const withDetails = !(isSent(body.withDetails) && Number(body.withDetails) === 0);
     const rx = search ? new RegExp(escapeRegex(search), "i") : null;
+    // ✅ NEW — mediaDetailId → only that face (with the other filters: AND)
+    const faceFilter = {};
+    if (isSent(body.mediaDetailId)) {
+      if (!isId(body.mediaDetailId)) throw badRequest("mediaDetailId is not valid");
+      faceFilter.mediaDetailId = new mongoose.Types.ObjectId(String(body.mediaDetailId));
+    }
 
     const [apps, licenses, requests] = await Promise.all([
-      LicenseApplication.find({}).lean(),
-      LicenseMaster.find({}).lean(),
-      LicenseAmountRequest.find({}).sort({ requestedAt: -1, _id: -1 }).lean(),
+      LicenseApplication.find(faceFilter).lean(),
+      LicenseMaster.find(faceFilter).lean(),
+      LicenseAmountRequest.find(faceFilter).sort({ requestedAt: -1, _id: -1 }).lean(),
     ]);
     const faces = new Map(); // mediaDetailId → { app, lic, req }
     const at = (id) => {
@@ -114,6 +150,8 @@ const listLicenseApplications = async (req, res) => {
             }
           : null,
         nextAction: st.nextAction,
+        licenseStatusType: licenseStatusTypeOf(st),
+        licenseStatusTypeName: LICENSE_STATUS_TYPES[licenseStatusTypeOf(st)] || "",
         updatedAt: latestDate(app?.updatedAt, lic?.updatedAt, latest?.updatedAt),
         _src: { app, lic, reqs }, // internal — removed before the response
       };
@@ -121,6 +159,41 @@ const listLicenseApplications = async (req, res) => {
     if (rx) {
       rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber].some((v) => v && rx.test(v)));
     }
+
+    // ✅ NEW — count per licenseStatusType (after search / mediaDetailId, before the stage / status / type filters)
+    const licenseStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+    rows.forEach((r) => {
+      if (r.licenseStatusType) licenseStatusTypeCounts[r.licenseStatusType] += 1;
+    });
+    // ✅ NEW — dashboard cards (same scope as licenseStatusTypeCounts: after search / mediaDetailId,
+    // not narrowed by licenseStatusType / stage / status / paging). Amounts: current licenses only.
+    const dashboard = {
+      totalLicenses: 0,
+      activeLicenses: 0,
+      expiringSoon: 0,
+      expiredLicenses: 0,
+      pendingAppApprovals: 0,
+      pendingLicenseApprovals: 0,
+      totalLicenseAmount: 0,
+      totalLicenseAmountSplit: { applicationAmount: 0, licenseAmount: 0, otherAmount: 0, flagAmount: 0 },
+    };
+    rows.forEach(({ _src: { app, lic, reqs } }) => {
+      if (app?.status === "Pending") dashboard.pendingAppApprovals += 1;
+      if ((reqs || []).some((x) => x.status === "Pending")) dashboard.pendingLicenseApprovals += 1;
+      if (!lic) return;
+      dashboard.totalLicenses += 1;
+      const ls = Number(lic.licenseStatus);
+      if (ls === 1) dashboard.activeLicenses += 1;
+      if (ls === 2) dashboard.expiringSoon += 1;
+      if (ls === 3) dashboard.expiredLicenses += 1;
+      const split = dashboard.totalLicenseAmountSplit;
+      split.applicationAmount += Number(app?.applicationAmount ?? lic.applicationAmount ?? 0) || 0;
+      split.licenseAmount += Number(lic.licenseAmount) || 0;
+      split.otherAmount += Number(lic.otherAmount) || 0;
+      split.flagAmount += Number(lic.flagAmountEnabled) === 1 ? Number(lic.flagAmount) || 0 : 0;
+    });
+    Object.keys(dashboard.totalLicenseAmountSplit).forEach((k) => (dashboard.totalLicenseAmountSplit[k] = H.round2(dashboard.totalLicenseAmountSplit[k])));
+    dashboard.totalLicenseAmount = H.round2(Object.values(dashboard.totalLicenseAmountSplit).reduce((a, b) => a + b, 0));
 
     const summary = {
       applicationPending: 0,
@@ -147,13 +220,17 @@ const listLicenseApplications = async (req, res) => {
       if (r.currentLicense?.licenseStatus === 3) summary.expired += 1;
     });
 
+    if (statusType) rows = rows.filter((r) => r.licenseStatusType === statusType);
+    if (licenseStatus) rows = rows.filter((r) => Number(r.currentLicense?.licenseStatus) === licenseStatus);
     if (stage) rows = rows.filter((r) => r.stage === stage);
     if (status) rows = rows.filter((r) => r.status === status);
     rows.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
     return successResponse(res, "License applications fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
+      dashboard,
       summary,
+      licenseStatusTypeCounts,
       list: rows.slice((pageNumber - 1) * count, pageNumber * count).map(({ _src, ...row }) =>
         withDetails
           ? {
@@ -230,6 +307,8 @@ const getLicenseApplicationDetail = async (req, res) => {
       stage: st.stage,
       status: st.status,
       nextAction: st.nextAction,
+      licenseStatusType: licenseStatusTypeOf(st), // ✅ NEW
+      licenseStatusTypeName: LICENSE_STATUS_TYPES[licenseStatusTypeOf(st)] || "",
       application: toApplicationResponse(appDoc),
       amountRequests: requests.map(toAmountResponse),
       currentLicense: lic ? { ...lic, licenseHistory: undefined } : null,
@@ -241,4 +320,4 @@ const getLicenseApplicationDetail = async (req, res) => {
   }
 };
 
-module.exports = { listLicenseApplications, getLicenseApplicationDetail, faceStage, buildTimeline };
+module.exports = { listLicenseApplications, getLicenseApplicationDetail, faceStage, buildTimeline, licenseStatusTypeOf, LICENSE_STATUS_TYPES };

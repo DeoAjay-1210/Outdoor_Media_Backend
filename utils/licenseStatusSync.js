@@ -3,10 +3,10 @@
 // cron (server.js, same pattern as agreementStatusSync): only changed licenses are written.
 const IST_OFFSET_MS = 330 * 60000;
 const nowIST = () => new Date(Date.now() + IST_OFFSET_MS);
-const EXPIRING_SOON_DAYS = 30;
+const EXPIRING_SOON_DAYS = 60; // ✅ CHANGED — was 30
 const LICENSE_STATUS_NAMES = { 1: "Active", 2: "Expiring Soon", 3: "Expired" };
 
-/** days left = validTill date − today (IST, date only): < 0 → 3, 0..30 → 2, > 30 → 1; no date → null */
+/** days left = validTill date − today (IST, date only): < 0 → 3, 0..60 → 2, > 60 → 1; no date → null */
 const licenseStatusOf = (validTill, today = nowIST()) => {
   if (!validTill) return null;
   const end = new Date(validTill);

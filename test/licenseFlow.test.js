@@ -408,6 +408,79 @@ test("LF11 faceStage + list summary / filters", async () => {
   assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["A2"]);
   res = await call(V.listLicenseApplications, { body: { search: "lic-9" } }, stubs);
   assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["OLD9"]);
+  // ✅ licenseStatusType: mapping, row fields, counts, filter, invalid
+  const T = (stage, status) => V.licenseStatusTypeOf({ stage, status });
+  assert.deepStrictEqual(
+    [T("application", "Pending"), T("application", "Rejected"), T("receipt", "Approved"), T("amount", "Receipt Uploaded"), T("amount", "Saved"),
+      T("amount", "Pending"), T("amount", "Rejected"), T("issue", "Approved"), T("licensed", "Licensed"), T("application", "")],
+    [1, 1, 2, 3, 3, 4, 4, 5, 6, null],
+  );
+  assert.strictEqual(d.list.find((r) => r.mediaCode === "A1").licenseStatusType, 1);
+  assert.strictEqual(d.list.find((r) => r.mediaCode === "A1").licenseStatusTypeName, "Application waiting for CMD approval");
+  assert.deepStrictEqual(d.licenseStatusTypeCounts, { 1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 1 });
+  res = await call(V.listLicenseApplications, { body: { licenseStatusType: "2" } }, stubs);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["A2"]);
+  assert.deepStrictEqual(res.body.data.licenseStatusTypeCounts, { 1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 1 }); // counts not narrowed by the type
+  res = await call(V.listLicenseApplications, { body: { licenseStatusType: 6 } }, stubs);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["OLD9"]);
+  res = await call(V.listLicenseApplications, { body: { licenseStatusType: 7 } }, stubs);
+  assert.strictEqual(res.code, 400);
+  assert.match(res.body.message, /licenseStatusType must be 1, 2, 3, 4, 5 or 6/);
+
+  // ✅ dashboard cards: licenses by status, pending approvals, amounts (+ application amount), not narrowed by the type filter
+  {
+    const fA = oid(); const fB = oid(); const fC = oid(); const fD = oid();
+    const dApps = [
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fA, mediaCode: "D1", status: "Existing", applicationAmount: 5000, updatedAt: new Date(1) },
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fB, mediaCode: "D2", status: "Pending", applicationAmount: 7000, updatedAt: new Date(2) },
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fC, mediaCode: "D3", status: "Receipt Uploaded", applicationAmount: 3000, updatedAt: new Date(3) },
+    ];
+    const dLics = [
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fA, mediaCode: "D1", licenseStatus: 1, licenseAmount: 54000, otherAmount: 10000, flagAmountEnabled: 1, flagAmount: 5000, updatedAt: new Date(4) },
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fD, mediaCode: "D4", licenseStatus: 2, licenseAmount: 20000, otherAmount: 0, flagAmountEnabled: 0, flagAmount: 999, applicationAmount: 2000, updatedAt: new Date(5) },
+    ];
+    const dReqs = [{ _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fC, mediaCode: "D3", requestType: "First", status: "Pending", totalAmount: 1, requestedAt: new Date(6) }];
+    const dStubs = [[LicenseApplication, "find", () => q(dApps)], [LicenseMaster, "find", () => q(dLics)], [LicenseAmountRequest, "find", () => q(dReqs)]];
+    const expected = {
+      totalLicenses: 2, activeLicenses: 1, expiringSoon: 1, expiredLicenses: 0, pendingAppApprovals: 1, pendingLicenseApprovals: 1,
+      totalLicenseAmount: 96000, totalLicenseAmountSplit: { applicationAmount: 7000, licenseAmount: 74000, otherAmount: 10000, flagAmount: 5000 },
+    };
+    let dr = await call(V.listLicenseApplications, { body: {} }, dStubs);
+    assert.deepStrictEqual(dr.body.data.dashboard, expected);
+    dr = await call(V.listLicenseApplications, { body: { licenseStatusType: 1, pageNumber: 9 } }, dStubs);
+    assert.deepStrictEqual(dr.body.data.dashboard, expected); // tab / page don't change the cards
+    // ✅ licenseStatus filter: 1 / 2 / 3 on the current license; cards unchanged; invalid → 400
+    dr = await call(V.listLicenseApplications, { body: { licenseStatus: 1 } }, dStubs);
+    assert.deepStrictEqual(dr.body.data.list.map((r) => r.mediaCode), ["D1"]);
+    assert.deepStrictEqual(dr.body.data.dashboard, expected);
+    dr = await call(V.listLicenseApplications, { body: { licenseStatus: "2" } }, dStubs);
+    assert.deepStrictEqual(dr.body.data.list.map((r) => r.mediaCode), ["D4"]);
+    dr = await call(V.listLicenseApplications, { body: { licenseStatus: 3 } }, dStubs);
+    assert.deepStrictEqual(dr.body.data.list, []);
+    dr = await call(V.listLicenseApplications, { body: { licenseStatus: 2, licenseStatusType: 6 } }, dStubs);
+    assert.deepStrictEqual(dr.body.data.list.map((r) => r.mediaCode), ["D4"]);
+    dr = await call(V.listLicenseApplications, { body: { licenseStatus: 4 } }, dStubs);
+    assert.strictEqual(dr.code, 400);
+    assert.match(dr.body.message, /licenseStatus must be 1 \(Active\), 2 \(Expiring Soon\) or 3 \(Expired\)/);
+    dr = await call(V.listLicenseApplications, { body: { search: "D4" } }, dStubs);
+    assert.strictEqual(dr.body.data.dashboard.totalLicenses, 1);
+    assert.strictEqual(dr.body.data.dashboard.totalLicenseAmount, 22000); // old license: its own applicationAmount
+  }
+
+  // ✅ mediaDetailId → filter passed to all 3 lookups; invalid → 400
+  const seen = [];
+  const capture = (rows) => (f) => { seen.push(f); return q(rows.filter((x) => !f.mediaDetailId || String(x.mediaDetailId) === String(f.mediaDetailId))); };
+  res = await call(V.listLicenseApplications, { body: { mediaDetailId: String(licFace) } }, [
+    [LicenseApplication, "find", capture(apps)], [LicenseMaster, "find", capture(licenses)], [LicenseAmountRequest, "find", capture([])],
+  ]);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["OLD9"]);
+  assert.strictEqual(res.body.data.pagination.totalCount, 1);
+  assert.strictEqual(res.body.data.summary.licensed, 1);
+  assert.strictEqual(res.body.data.summary.applicationPending, 0);
+  assert.ok(seen.length === 3 && seen.every((f) => String(f.mediaDetailId) === String(licFace)));
+  res = await call(V.listLicenseApplications, { body: { mediaDetailId: "abc" } }, stubs);
+  assert.strictEqual(res.code, 400);
+  assert.match(res.body.message, /mediaDetailId is not valid/);
   res = await call(V.listLicenseApplications, { body: { stage: "x" } }, stubs);
   assert.strictEqual(res.code, 400);
 });
