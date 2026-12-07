@@ -21,7 +21,25 @@ const readPage = (body) => {
   const c = parseInt(body.count, 10);
   return { pageNumber: p > 0 ? p : 1, count: c > 0 ? Math.min(c, 500) : 10 };
 };
-const paid = (b) => ["Approved", "Existing"].includes(b?.status);
+// list row summary of an advance / balance request (status + who requested / approved)
+const requestSummary = (r) => {
+  const step = (r.approvalSteps || []).find((s) => Number(s.role) === E.CMD_ROLE) || {};
+  return {
+    payeeName: r.payeeName || "",
+    payeePhone: r.payeePhone || "",
+    remark: r.remark || "",
+    status: r.status || "",
+    requestedBy: r.requestedBy || "",
+    requestedAt: r.requestedAt || null,
+    approvedBy: r.status === "Approved" ? step.by || "" : "",
+    approvedAt: r.approvedAt || null,
+    rejectReason: r.rejectReason || "",
+    lastRejectReason: r.lastRejectReason || "",
+    resubmitCount: r.resubmitCount || 0,
+  };
+};
+// ✅ CHANGED — dashboard spend counts Pending + Approved + Existing (Rejected left out)
+const paid = (b) => ["Pending", "Approved", "Existing"].includes(b?.status);
 
 // ─────────────────────────────────────────────────────────────
 // 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType, withDetails
@@ -85,7 +103,7 @@ const listEbConnections = async (req, res) => {
       if ([l.application, l.advanceRequest, l.balanceRequest].some((b) => b?.status === "Pending")) dashboard.pendingCmdApprovals += 1;
       (l.bills || []).forEach((b) => {
         if (b.status === "Pending") dashboard.pendingBillApprovals[Number(b.approvalRole) === E.CMD_ROLE ? "cmd" : "rentalManager"] += 1;
-        if (b.status === "Approved") split.bills += Number(b.amount) || 0;
+        if (paid(b)) split.bills += Number(b.amount) || 0;
       });
       if (paid(l.application)) split.applicationFee += Number(l.application.applicationFee) || 0;
       if (paid(l.advanceRequest)) split.advance += Number(l.advanceRequest.amount) || 0;
@@ -112,6 +130,29 @@ const listEbConnections = async (req, res) => {
         applicationReferenceNo: l.application?.applicationReferenceNo || "",
         serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
         meterNumber: l.connection?.meterNumber || "",
+        // ✅ NEW — receipt (Step 3) in the list row; null when not uploaded / Existing line
+        receipt: l.receipt
+          ? {
+              receiptNo: l.receipt.receiptNo || "",
+              receiptDate: l.receipt.receiptDate || null,
+              receiptAmount: l.receipt.receiptAmount || 0,
+              receiptPDF: H.plainFile(l.receipt.receiptPDF),
+              remark: l.receipt.remark || "",
+              uploadedBy: l.receipt.uploadedBy || "",
+              uploadedAt: l.receipt.uploadedAt || null,
+            }
+          : null,
+        // ✅ NEW — advance (Step 4–5) / balance (Step 6–7) in the list row; null when not requested
+        advanceRequest: l.advanceRequest ? { ...requestSummary(l.advanceRequest), amount: l.advanceRequest.amount || 0 } : null,
+        balanceRequest: l.balanceRequest
+          ? {
+              ...requestSummary(l.balanceRequest),
+              items: l.balanceRequest.items || [],
+              totalAmount: l.balanceRequest.totalAmount || 0,
+              advancePaid: l.balanceRequest.advancePaid || 0,
+              balanceAmount: l.balanceRequest.balanceAmount || 0,
+            }
+          : null,
         lineStatus: l.lineStatus,
         ebStatusType: st,
         ebStatusTypeName: E.EB_STATUS_TYPES[st] || "",

@@ -4,7 +4,7 @@
 //   stage "application" — POST /admin/eb-application-approval (documents as attachments)
 //   stage "advance"     — POST /admin/eb-advance-approval
 //   stage "balance"     — POST /admin/eb-balance-approval (overall summary)
-// Same rules as the license mail: to / cc → .env T0_EMail / CC_EMail; CMD_APPROVAL_MAIL on +
+// Same rules as the license mail: to / cc → .env LICENSE_EB_TO_EMAIL / LICENSE_EB_CC_EMAIL (not set → T0_EMail / CC_EMail); CMD_APPROVAL_MAIL on +
 // MAIL_MODE production → sent, otherwise skipped. URL: .env EB_CMD_MAIL_URL.
 // A mail failure never fails the approval.
 // ─────────────────────────────────────────────────────────────
@@ -12,11 +12,11 @@ const axios = require("axios");
 const { isCmdApprovalMailOn, CMD_APPROVAL_MAIL_OFF_MESSAGE } = require("../../../utils/cmdApprovalMailSwitch");
 const { fmtDate, fmtDateTime } = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
+const { recipientFields, licenseEbMailRecipients } = require("../../../utils/licenseEbMailRecipients");
 
 const EB_CMD_MAIL_TYPE = "ebcmdapproval";
 const DEFAULT_EB_CMD_MAIL_URL = "https://adinndigital.com/api/outdoormedia/ebCmdApproval.php";
 const STAGE_BLOCK = { application: "application", advance: "advanceRequest", balance: "balanceRequest" };
-const mailEmailList = (v) => String(v || "").split(",").map((e) => e.trim()).filter(Boolean);
 const plain = (d) => (d && d.toObject ? d.toObject() : d ? { ...d } : null);
 
 /** mail payload of an EB line at a stage */
@@ -82,8 +82,7 @@ function buildEbCmdMailPayload({ stage, line }) {
   };
   return {
     mailtype: EB_CMD_MAIL_TYPE,
-    to: mailEmailList(process.env.T0_EMail),
-    ...(mailEmailList(process.env.CC_EMail).length ? { cc: mailEmailList(process.env.CC_EMail) } : {}),
+    ...recipientFields(),
     data,
   };
 }
@@ -96,7 +95,7 @@ async function sendEbCmdMail(input) {
   if (mailMode !== "production") return { ...base, message: `Mail skipped (MAIL_MODE=${mailMode}) — not sent` };
   try {
     const mailPayload = buildEbCmdMailPayload(input);
-    if (!mailPayload.to.length) return { ...base, message: "Mail skipped (T0_EMail not set) — not sent" };
+    if (!mailPayload.to.length) return { ...base, message: `Mail skipped (${licenseEbMailRecipients().toKey} not set) — not sent` };
     const url = process.env.EB_CMD_MAIL_URL || DEFAULT_EB_CMD_MAIL_URL;
     const response = await axios.post(url, mailPayload, { headers: { "Content-Type": "application/json" } });
     const sent = !!(response.data && (response.data.status === "success" || response.data.success === true));

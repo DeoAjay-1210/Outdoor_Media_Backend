@@ -18,6 +18,7 @@ const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
 const { sendEbCmdMail } = require("./ebCmdMail");
+const { sendEbBillMail } = require("./ebBillMail");
 
 const { nowIST, badRequest, forbidden, notFound, isId, isSent, userIdOf } = H;
 
@@ -721,7 +722,14 @@ const approveEbBill = async (req, res) => {
     doc.updatedBy = req.user?.userName || "";
     doc.updatedAt = now;
     await doc.save();
-    return successResponse(res, action === 1 ? "EB bill approved" : "EB bill rejected", toBillResponse(bill, doc), 200);
+    // ✅ NEW — approved bill mail (Rental Manager < 5000 / CMD ≥ 5000); no mail on reject
+    const mail = action === 1 ? await sendEbBillMail({ line: doc, bill }) : null;
+    return successResponse(
+      res,
+      action === 1 ? "EB bill approved" : "EB bill rejected",
+      { ...toBillResponse(bill, doc), mailSent: !!mail?.sent, ...(mail ? { mail } : {}) },
+      200,
+    );
   } catch (error) {
     return fail(res, error);
   }
