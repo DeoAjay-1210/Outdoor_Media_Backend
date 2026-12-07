@@ -17,4 +17,9 @@ router.post("/report-analytics/agreements", protect, C.getAgreementAnalytics);
 router.post("/report-analytics/tds-status", protect, C.getTdsStatusAnalytics);
 router.post("/report-analytics/campaign", protect, C.getCampaignAnalytics); // per-bill campaign status; details:true for the popups
 
+// ✅ NEW — separate License report and EB report (roles 1-7)
+const LE = require("../../../controllers/Admin/ReportAnalyticsController/LicenseEbReportController");
+router.post("/report-analytics/license", protect, LE.getLicenseReport);
+router.post("/report-analytics/eb", protect, LE.getEbReport);
+
 module.exports = router;
