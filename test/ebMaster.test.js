@@ -3,6 +3,11 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const mongoose = require("mongoose");
+// ✅ NEW — never post to the real chat spaces from tests
+delete process.env.EB_CHAT_URL;
+delete process.env.LICENSE_CHAT_URL;
+delete process.env.CMD_URL;
+delete process.env.RENTAL_MANAGER_URL;
 const EbMaster = require("../models/Admin/EbMasterSchema/EbMasterSchema");
 const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const C = require("../controllers/Admin/EbMasterController/EbMasterController");

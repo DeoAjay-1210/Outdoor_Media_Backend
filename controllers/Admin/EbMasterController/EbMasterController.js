@@ -19,6 +19,7 @@ const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
 const { sendEbCmdMail } = require("./ebCmdMail");
 const { sendEbBillMail } = require("./ebBillMail");
+const { notifyEbChat } = require("./ebChat"); // ✅ NEW — Google Chat (EB space)
 
 const { nowIST, badRequest, forbidden, notFound, isId, isSent, userIdOf } = H;
 
@@ -319,6 +320,7 @@ const saveEbApplication = async (req, res) => {
       setBlock(doc, "application", app);
       stamp(doc, user, now);
       await doc.save();
+      if (resubmitted) notifyEbChat("application", { line: doc, resubmitted: true, changedFields });
       return successResponse(res, resubmitted ? "EB application resubmitted for CMD approval" : "EB application updated", { ...toEbResponse(doc), changedFields }, 200);
     }
 
@@ -379,6 +381,7 @@ const saveEbApplication = async (req, res) => {
         lineStatus: "In Progress",
         ebStatusType: 1,
       });
+      notifyEbChat("application", { line: doc });
       return successResponse(res, "EB application sent for CMD approval", toEbResponse(doc), 200);
     }
 
@@ -391,6 +394,7 @@ const saveEbApplication = async (req, res) => {
       lineStatus: "Active",
       ebStatusType: 8,
     });
+    notifyEbChat("existing", { line: doc });
     return successResponse(res, "Existing EB line saved", toEbResponse(doc), 200);
   } catch (error) {
     return fail(res, error);
@@ -421,6 +425,7 @@ const approveStage = (stage) => async (req, res) => {
     setBlock(doc, cfg.key, block);
     stamp(doc, req.user, now);
     await doc.save();
+    notifyEbChat(`${stage}Decision`, { line: doc, action });
     const mail = action === 1 ? await sendEbCmdMail({ stage, line: doc }) : null;
     return successResponse(
       res,
@@ -474,6 +479,7 @@ const saveEbReceipt = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 // Step 4 / 6 — advance / balance request (create / edit / resubmit)
 // ─────────────────────────────────────────────────────────────
+const CHAT_EVENT = { advanceRequest: "advance", balanceRequest: "balance" };
 const saveRequest = async (req, res, { key, label, ready, readValues }) => {
   requireEb(req);
   const body = req.body || {};
@@ -490,6 +496,7 @@ const saveRequest = async (req, res, { key, label, ready, readValues }) => {
     setBlock(doc, key, { ...values, remark: remark || "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, ...E.newBlock(user, now) });
     stamp(doc, user, now);
     await doc.save();
+    notifyEbChat(CHAT_EVENT[key], { line: doc });
     return successResponse(res, `${label} request sent for CMD approval`, toEbResponse(doc), 200);
   }
   if (current.status === "Approved") throw badRequest(`${label} already approved — cannot edit`);
@@ -507,6 +514,7 @@ const saveRequest = async (req, res, { key, label, ready, readValues }) => {
   setBlock(doc, key, current);
   stamp(doc, user, now);
   await doc.save();
+  if (resubmitted) notifyEbChat(CHAT_EVENT[key], { line: doc, resubmitted: true, changedFields });
   return successResponse(res, resubmitted ? `${label} request resubmitted for CMD approval` : `${label} request updated`, { ...toEbResponse(doc), changedFields }, 200);
 };
 
@@ -573,6 +581,7 @@ const saveEbConnection = async (req, res) => {
     doc.lineStatus = "Active";
     stamp(doc, req.user, now);
     await doc.save();
+    if (!old) notifyEbChat("active", { line: doc });
     return successResponse(res, old ? "EB connection updated" : "EB connection saved — line is Active", toEbResponse(doc), 200);
   } catch (error) {
     return fail(res, error);
@@ -658,6 +667,7 @@ const saveEbBill = async (req, res) => {
       doc.updatedBy = user?.userName || "";
       doc.updatedAt = now;
       await doc.save();
+      if (resubmitted) notifyEbChat("bill", { line: doc, bill, resubmitted: true, changedFields });
       return successResponse(res, resubmitted ? billSentMessage(bill.approvalRole, true) : "EB bill updated", { ...toBillResponse(bill, doc), changedFields }, 200);
     }
 
@@ -690,6 +700,7 @@ const saveEbBill = async (req, res) => {
     doc.updatedBy = user?.userName || "";
     doc.updatedAt = now;
     await doc.save();
+    notifyEbChat("bill", { line: doc, bill });
     return successResponse(res, billSentMessage(approvalRole, false), toBillResponse(bill, doc), 200);
   } catch (error) {
     return fail(res, error);
@@ -723,6 +734,7 @@ const approveEbBill = async (req, res) => {
     doc.updatedAt = now;
     await doc.save();
     // ✅ NEW — approved bill mail (Rental Manager < 5000 / CMD ≥ 5000); no mail on reject
+    notifyEbChat("billDecision", { line: doc, bill, action });
     const mail = action === 1 ? await sendEbBillMail({ line: doc, bill }) : null;
     return successResponse(
       res,

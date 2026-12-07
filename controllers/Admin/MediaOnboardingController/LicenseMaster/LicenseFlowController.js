@@ -16,6 +16,7 @@ const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/
 const { successResponse, errorResponse } = require("../../../../utils/response");
 const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
 const { sendLicenseCmdMail } = require("./licenseCmdMail");
+const { notifyLicenseChat } = require("./licenseChat"); // ✅ NEW — Google Chat (License space)
 const H = require("../../../../utils/licenseFlowHelpers");
 
 const { nowIST, round2, badRequest, forbidden, notFound, isId, isSent, userIdOf, LICENSE_EB_ROLE, CMD_ROLE, APPLICATION_DOCUMENTS } = H;
@@ -411,6 +412,7 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
     await license.save();
     request.issuedLicenseId = license._id;
     await request.save();
+    notifyLicenseChat("existing", { application: app, license });
     return successResponse(res, "Existing license saved", existingResponse(app, request, license), 200);
   } catch (e) {
     // nothing half-saved: remove what this call created
@@ -548,6 +550,7 @@ const saveLicenseApplication = async (req, res) => {
       }
       const resubmitted = H.applyResubmit(doc, user, now, fields.remark ?? "", changedFields);
       await doc.save();
+      if (resubmitted) notifyLicenseChat("application", { application: doc, resubmitted: true, changedFields });
       return successResponse(
         res,
         resubmitted ? "License application resubmitted for CMD approval" : "License application updated",
@@ -604,6 +607,7 @@ const saveLicenseApplication = async (req, res) => {
       if (e?.code === 11000) throw badRequest("Application already exists for this face — use renewal");
       throw e;
     }
+    notifyLicenseChat(type === 2 ? "renewalSaved" : "application", { application: doc });
     return successResponse(
       res,
       type === 2 ? "Renewal application saved" : "License application sent for CMD approval",
@@ -631,6 +635,7 @@ const approveLicenseApplication = async (req, res) => {
     if (doc.status !== "Pending") throw badRequest("Application is not pending CMD approval");
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();
+    notifyLicenseChat("applicationDecision", { application: doc, action });
     const mail = action === 1 ? await sendLicenseCmdMail({ stage: "application", application: doc }) : null;
     return successResponse(
       res,
@@ -727,6 +732,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       }
       const resubmitted = H.applyResubmit(doc, user, now, remark ?? "", changedFields);
       await doc.save();
+      if (resubmitted) notifyLicenseChat("amount", { request: doc, resubmitted: true, changedFields });
       return successResponse(
         res,
         resubmitted ? "License amount request resubmitted for CMD approval" : "License amount request updated",
@@ -795,6 +801,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       updatedBy: user?.userName || "",
       updatedAt: now,
     });
+    notifyLicenseChat("amount", { request: doc });
     return successResponse(res, "License amount request sent for CMD approval", toAmountResponse(doc), 200);
   } catch (error) {
     return fail(res, error);
@@ -817,6 +824,7 @@ const approveLicenseAmountRequest = async (req, res) => {
     if (doc.status !== "Pending") throw badRequest("Amount request is not pending CMD approval");
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();
+    notifyLicenseChat("amountDecision", { request: doc, action });
     let mail = null;
     if (action === 1) {
       const [application, license] = await Promise.all([
@@ -953,6 +961,7 @@ const issueLicense = async (req, res) => {
     request.updatedAt = now;
     await request.save();
 
+    notifyLicenseChat("issued", { license });
     return successResponse(res, "License issued successfully", { ...toLicenseResponse(license), requestType: request.requestType }, 200);
   } catch (error) {
     return fail(res, error);
