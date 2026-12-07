@@ -180,7 +180,7 @@ const computeLicenseReport = ({ media, licenses, applications, requests }, f, to
   pipelineRows.sort((a, b) => (b.daysWaiting ?? -1) - (a.daysWaiting ?? -1));
 
   // ── license cost: licenses (current + history) whose validity starts in the period ──
-  const buckets = monthBuckets(f, () => ({ licenses: 0, amount: 0 }));
+  const buckets = monthBuckets(f, () => ({ licenses: 0, amount: 0, licenseAmount: 0, otherAmount: 0, flagAmount: 0 }));
   const byCity = new Map();
   const cost = { licenses: 0, first: 0, renewal: 0, existing: 0, licenseAmount: 0, otherAmount: 0, flagAmount: 0, totalAmount: 0 };
   const costRows = [];
@@ -199,7 +199,14 @@ const computeLicenseReport = ({ media, licenses, applications, requests }, f, to
       cost.flagAmount += Number(v.flagAmountEnabled) === 1 ? num(v.flagAmount) : 0;
       cost.totalAmount += amount;
       const b = buckets.get(monthKey(from));
-      if (b) { b.licenses += 1; b.amount += amount; }
+      if (b) {
+        b.licenses += 1;
+        b.amount += amount;
+        // ✅ NEW — split of the month (stacked bar)
+        b.licenseAmount += num(v.licenseAmount);
+        b.otherAmount += num(v.otherAmount);
+        b.flagAmount += Number(v.flagAmountEnabled) === 1 ? num(v.flagAmount) : 0;
+      }
       const city = face.city || text(l.city) || "Unspecified";
       const c = byCity.get(city) || { city, licenses: 0, amount: 0 };
       c.licenses += 1;
@@ -230,7 +237,7 @@ const computeLicenseReport = ({ media, licenses, applications, requests }, f, to
     pipeline: { stages: [...stages.values()], rows: pipelineRows },
     cost: {
       summary: cost,
-      buckets: [...buckets].map(([key, v]) => ({ key, licenses: v.licenses, amount: r2(v.amount) })),
+      buckets: [...buckets].map(([key, v]) => ({ key, licenses: v.licenses, amount: r2(v.amount), licenseAmount: r2(v.licenseAmount), otherAmount: r2(v.otherAmount), flagAmount: r2(v.flagAmount) })),
       byCity: [...byCity.values()].map((c) => ({ ...c, amount: r2(c.amount) })).sort(sortByAmount),
       rows: costRows,
     },
@@ -328,7 +335,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
   const card = () => ({ bills: 0, amount: 0, units: 0 });
   const cards = { total: card(), approved: card(), pendingManager: card(), pendingCmd: card() };
   const addTo = (c, b) => { c.bills += 1; c.amount += num(b.amount); c.units += num(b.units); };
-  const buckets = monthBuckets(f, card);
+  const buckets = monthBuckets(f, () => ({ ...card(), approvedAmount: 0, pendingManagerAmount: 0, pendingCmdAmount: 0 }));
   const byCity = new Map();
   const bySite = new Map();
   const billRows = [];
@@ -353,7 +360,10 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
         amount: r2(b.amount),
       });
       const bk = buckets.get(monthKey(to));
-      if (bk) addTo(bk, b);
+      if (bk) {
+        addTo(bk, b);
+        bk[`${category}Amount`] += num(b.amount); // ✅ NEW — approved / pending split (stacked bar)
+      }
       const city = row.city || "Unspecified";
       const c = byCity.get(city) || { city, lines: new Set(), ...card() };
       c.lines.add(row.ebLineId);
@@ -434,7 +444,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
     bills: {
       cards: Object.fromEntries(Object.entries(cards).map(([k, c]) => [k, money(c)])),
       perUnit: perUnit(cards.total),
-      buckets: [...buckets].map(([key, c]) => ({ key, ...money(c) })),
+      buckets: [...buckets].map(([key, c]) => ({ key, ...money(c), approvedAmount: r2(c.approvedAmount), pendingManagerAmount: r2(c.pendingManagerAmount), pendingCmdAmount: r2(c.pendingCmdAmount) })),
       byCity: [...byCity.values()].map((c) => ({ ...money({ ...c, lines: c.lines.size }), perUnit: perUnit(c) })).sort(sortByAmount),
       topSites: sites.slice(0, TOP_SITES),
       sites,

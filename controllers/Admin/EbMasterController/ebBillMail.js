@@ -40,6 +40,10 @@ function buildEbBillMailPayload({ line, bill }) {
         serviceConnectionNumber: d.connection?.serviceConnectionNumber || "",
         meterNumber: d.connection?.meterNumber || "",
         accountHolderName: d.connection?.accountHolderName || d.application?.applicantName || "",
+        // ✅ NEW — bank details of the line (mail shows them under EB Connection)
+        bankName: d.connection?.bankName || "",
+        accountNumber: d.connection?.accountNumber || "",
+        ifsc: d.connection?.ifsc || "",
       },
       bill: {
         billFromDate: fmtDate(b.billFromDate),

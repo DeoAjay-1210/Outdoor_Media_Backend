@@ -277,7 +277,7 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
       mediaName: "Anna Nagar Site", city: "Chennai",
       faces: [{ mediaCode: "CHN-0012-A", mediaName: "Face A", mediaType: "Hoarding", location: "2nd Avenue", city: "Chennai", state: "TN" }],
       application: { applicantName: "Adinn" },
-      connection: { serviceConnectionNumber: "04-123", meterNumber: "M1", accountHolderName: "" },
+      connection: { serviceConnectionNumber: "04-123", meterNumber: "M1", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234" },
     };
     const bill = {
       billFromDate: new Date("2026-10-15"), billToDate: new Date("2026-12-02"), billDays: 49, units: 150, amount: 2500, remark: "",
@@ -297,6 +297,7 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
     assert.strictEqual(p.data.bill.meterPhoto, "https://cdn/meter.jpg");
     assert.strictEqual(p.data.bill.billFromDate, "15-10-2026");
     assert.strictEqual(p.data.connection.accountHolderName, "Adinn");
+    assert.deepStrictEqual([p.data.connection.bankName, p.data.connection.accountNumber, p.data.connection.ifsc], ["SBI", "1234567890", "SBIN0001234"]);
     assert.ok(!/cmd/i.test(JSON.stringify(p.data)), "no CMD wording for a Rental Manager bill");
     // not set → T0_EMail / CC_EMail
     delete process.env.LICENSE_EB_TO_EMAIL;
