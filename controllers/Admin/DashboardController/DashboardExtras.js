@@ -148,6 +148,9 @@ function computeRental(docs, range, filters, opts = {}) {
   const gdocs = applyGst(docs, filters.gst);
   const targetRole = filters.loginRole || null; // Login = Rental Master "View for" role
   let curMonth = null;
+  // ✅ NEW — opts.onApprovedRow (opt-in, Ledger Approved Bills report): called for every row the Approved card adds
+  // ({ kind: "bill" | "newBill" | "advance", media, face?, entry?/bill?, amount, billMonth }); totals are unchanged
+  const onApprovedRow = typeof opts.onApprovedRow === "function" ? opts.onApprovedRow : null;
   // ✅ NEW — pendingAtRoleOnly: a role's pending = dues waiting on that role
   // (Executive → Manager → CMD), same as landowner/site-filter roleType
   const faceFilter = (entry) =>
@@ -209,6 +212,7 @@ function computeRental(docs, range, filters, opts = {}) {
         addLandlords(LL.due, media);
         if (face) due.curFaces.add(String(media._id) + "_" + String(face._id)); // ✅ NEW — Due total faces
         if (state === "approved") { addLandlords(LL.approved, media); if (face) apr.cur.faces.add(String(media._id) + "_" + String(face._id)); } // ✅ CHANGED — + face key (approved total)
+        if (state === "approved" && onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: labelOf(year, month) }); // ✅ NEW
         // ✅ CHANGED — a current-month overdue face is no longer in the Overdue card (past months only)
         if (rolePending) { addLandlords(LL.pending, media); if (face) pend.curFaces.add(String(media._id) + "_" + String(face._id)); } // ✅ NEW — Pending card landlords (faces in pendingCount); ✅ CHANGED — + face key (pending total)
         const faceCount = (media.mediaDetails || []).filter((d) => num(d.status) === 1).length || 1;
@@ -234,7 +238,8 @@ function computeRental(docs, range, filters, opts = {}) {
     // ✅ NEW — past month bills approved inside this month (approval date of the bill)
     computeRentalDueStats(gdocs, {
       year, month, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, includeZeroAmountBills: true,
-      onPastApproved: ({ media, face, amount, cycleLabel, cycleSortKey }) => {
+      onPastApproved: ({ media, face, entry, amount, cycleLabel, cycleSortKey }) => {
+        if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: cycleLabel }); // ✅ NEW
         const key = String(media._id) + "_" + String(face._id);
         apr.past.faces.add(key);
         addLandlords(apr.past.ll, media);
@@ -287,6 +292,7 @@ function computeRental(docs, range, filters, opts = {}) {
           const at = new Date(b.ownerApprovalDate || b.createdAt || 0);
           if (Number.isNaN(at.getTime()) || at < from || at > to) return;
           const bucket = b.type === "advance" ? apr.advance : apr.newBill;
+          if (onApprovedRow) onApprovedRow({ kind: b.type === "advance" ? "advance" : "newBill", media, bill: b, amount: num(b.netPayable) + num(b.gstAmount), billMonth: b.dueMonth || "" }); // ✅ NEW
           // ✅ NEW — + by the bill's own month (New Bill month / advance month)
           const byMonth = b.type === "advance" ? apr.advanceMonths : apr.newBillMonths;
           const label = b.dueMonth || "";

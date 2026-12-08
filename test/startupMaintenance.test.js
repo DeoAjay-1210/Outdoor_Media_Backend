@@ -43,6 +43,7 @@ const bootServer = async (flag, purgeCron) => {
     "config/firebase": { initFirebase: noop },
     "utils/overdueScheduler": { startOverdueScheduler: noop },
     "utils/gmailUtrCron": { startGmailUtrCron: noop },
+    "utils/ledgerMonthlyReportMail": { startLedgerMonthlyReportCron: noop }, // ✅ NEW — own cron, tested in ledgerMonthlyReport.test.js
   };
   const routeStub = router();
 
