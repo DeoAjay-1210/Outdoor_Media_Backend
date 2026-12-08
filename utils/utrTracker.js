@@ -96,7 +96,7 @@ function replyFormat({ flow, word, single, hold, part, mode, name, paired }) {
   const label = ""; // no "Rent" word: "Name - UTR : X" is the Rent UTR, "Name - GST - UTR : X" the GST UTR
   if (mode === "Cash") {
     if (paired) return `AUTO - taken from the date of the mail that carries the Online Rent UTR (different date: ${lead}${bill}${label}Cash - Paid Date: 08-Nov-2026)`;
-    return `AUTO - no Cash line needed: Paid Date = date of Finance's "Approved through this bank" mail (different date: ${lead}${bill}${label}Cash - Paid Date: 08-Nov-2026)`;
+    return `AUTO - Paid Date from Finance's mail: "Cash <amount> given to ${name} (DD/MM/YYYY)"`;
   }
   return `${lead}${bill}${label}UTR : <UTR>`;
 }

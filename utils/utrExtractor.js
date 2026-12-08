@@ -164,4 +164,22 @@ function extractCashLines(text) {
   return out;
 }
 
-module.exports = { joinWrappedValues, extractUtrFromThread, extractBillNumbers, findCandidates, findUtrInLine, findRejectedUtrInLine, stripQuoted, extractCashLines };
+// ── CASH paid by hand: Finance writes who took the cash and when ──
+// "As per your mail approval Cash 2,00,000/-rs given to Mr.Muzzamil Mujibur Rahman (03/12/2026) for Anna Nagar Site Rental"
+// -> { name: "Muzzamil Mujibur Rahman", dates: [{ date: "2026-12-03", strict: true }], line }. The date in the brackets is
+// day-first (DD/MM/YYYY); a bracket without a real date gives dates: []. Mr. / Mrs. / Ms. / Dr. ... before the name is dropped.
+const CASH_GIVEN_TO = /\bcash\b[^\n]*?\bgiven\s+to\s+([^\n(]+?)\s*\(\s*([^)\n]*?)\s*\)/gi;
+const HONORIFIC = /^\s*(?:(?:mr|mrs|ms|miss|dr|smt|shri|sri|thiru|tmt|selvi|m\/s)\b\.?\s*)+/i;
+function extractCashGivenTo(text) {
+  const out = [];
+  for (const m of stripQuoted(text).matchAll(CASH_GIVEN_TO)) {
+    const name = m[1].replace(HONORIFIC, "").replace(/\s+/g, " ").trim();
+    if (!name) continue;
+    // reuse the labelled-date parser: the bracket holds only the date
+    const dates = extractExplicitPaymentDates(`Paid Date: ${m[2]}`).map((d) => ({ date: d.date, label: "given to", strict: true }));
+    out.push({ name, dates, line: m[0].replace(/\s+/g, " ").trim() });
+  }
+  return out;
+}
+
+module.exports = { joinWrappedValues, extractUtrFromThread, extractBillNumbers, findCandidates, findUtrInLine, findRejectedUtrInLine, stripQuoted, extractCashLines, extractCashGivenTo };

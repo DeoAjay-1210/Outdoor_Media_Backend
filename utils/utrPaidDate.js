@@ -81,6 +81,18 @@ function resolvePaidDate(info = {}, ctx = {}) {
   const sentDate = info.sentDate || null;
   const inWindow = (day) => day <= today && (!approvalDay || day >= approvalDay);
 
+  // a STRICT date (Cash "given to <name> (<date>)") is the only allowed source: when it is missing or not usable there is
+  // no Paid Date at all — never the mail's sent date
+  const strict = (info.explicitDates || []).some((e) => e && e.strict);
+  if (strict) {
+    const days = [...new Set((info.explicitDates || []).map((e) => e && e.date).filter(Boolean))];
+    if (days.length !== 1) return { date: null, source: null, sentDate, explicitDates: [], rejected: [], note: days.length ? "The 'given to' lines state different dates." : "No date in brackets after the landlord name ('given to <name> (DD/MM/YYYY)')." };
+    const day = days[0];
+    const reason = day > today ? "in_the_future" : sentDate && day > sentDate ? "after_email_sent_date" : approvalDay && day < approvalDay ? "before_approval_date" : null;
+    if (reason) return { date: null, source: null, sentDate, explicitDates: [], rejected: [{ date: day, reason }], note: "The date in the 'given to' line is not usable." };
+    return { date: day, source: "email_payment_date", sentDate, explicitDates: [day], rejected: [], note: "Cash given date stated in the email." };
+  }
+
   const rejected = [];
   const usable = [];
   for (const e of info.explicitDates || []) {
