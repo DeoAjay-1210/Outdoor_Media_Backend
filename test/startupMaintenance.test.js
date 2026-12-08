@@ -44,6 +44,7 @@ const bootServer = async (flag, purgeCron) => {
     "utils/overdueScheduler": { startOverdueScheduler: noop },
     "utils/gmailUtrCron": { startGmailUtrCron: noop },
     "utils/ledgerMonthlyReportMail": { startLedgerMonthlyReportCron: noop }, // ✅ NEW — own cron, tested in ledgerMonthlyReport.test.js
+    "utils/cmdApprovedUnpaidReportMail": { startCmdApprovedUnpaidReportCron: noop }, // ✅ NEW — own cron, tested in cmdApprovedUnpaidReport.test.js
   };
   const routeStub = router();
 

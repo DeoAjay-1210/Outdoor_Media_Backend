@@ -127,6 +127,7 @@ app.use("/admin", ledgerRoutes);
 app.use("/admin", RentalDue);
 app.use("/admin", RentalOOHExcelRoutes);
 app.use("/admin", require("./routes/Admin/MediaOnboardingRoutes/LedgerMonthlyReportRoutes")); // ✅ NEW — ledger payments Excel + monthly mail
+app.use("/admin", require("./routes/Admin/MediaOnboardingRoutes/CmdApprovedUnpaidReportRoutes")); // ✅ NEW — CMD approved, UTR pending Excel + monthly mail
 app.use("/admin", LandownerMasterRoutes);
 app.use("/admin", dashboardRoutes);
 app.use("/admin", reportAnalyticsRoutes);
@@ -142,6 +143,8 @@ app.use("/gmail", gmailRoutes);
 require("./utils/gmailUtrCron").startGmailUtrCron(cron, { skipMaintenance: SKIP_STARTUP_MAINTENANCE });
 // ✅ NEW — Ledger Payments Report mail: 1st of every month 09:00 IST, previous month (LEDGER_REPORT_CRON_ENABLED=false to disable)
 require("./utils/ledgerMonthlyReportMail").startLedgerMonthlyReportCron(cron);
+// ✅ NEW — CMD Approved – UTR Pending Report mail: 5th of every month 09:00 IST (CMD_UNPAID_REPORT_CRON_ENABLED=false to disable)
+require("./utils/cmdApprovedUnpaidReportMail").startCmdApprovedUnpaidReportCron(cron);
 // Auto-publish a new release/apk/app-release.apk for the in-app updater (APP_UPDATE_AUTO_PUBLISH=0 to disable)
 if (process.env.APP_UPDATE_AUTO_PUBLISH !== "0") require("./utils/apkAutoPublish").startApkAutoPublish();
 app.use('/gstdetails', gstDetailRoutes);
