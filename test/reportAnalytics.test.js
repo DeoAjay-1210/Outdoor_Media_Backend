@@ -197,7 +197,7 @@ test("October 2026 reconciliation: matches Rental Master (60,84,025) and splits 
   assert.equal(pay.summary.total, 254000); // amount paid
   assert.equal(pay.summary.toBePaid, 6084025);
   assert.equal(pay.summary.unpaid, 5830025);
-  assert.deepEqual(pay.summary.dueParts.hold, { toBePaid: 444830, unpaid: 444830, paid: 0 }); // ✅ CHANGED — + paid
+  assert.deepEqual(pay.summary.dueParts.hold, { toBePaid: 444830, unpaid: 444830, paid: 0 });
 });
 
 test("withGst classification: bill 0, bill 1 and no bill with expected GST are HOLD; bill 2 is DIRECT", () => {
@@ -287,7 +287,7 @@ test("period due: opening balances (rent + GST) are added once, by dueMonth, and
   const site = dsite("1", 10000, { start });
   const docs = deepFreeze([{ ...site, rentalPayment: { ...site.rentalPayment, ...rp } }]);
   const r = dueRange(docs, { fy: 2026 });
-  assert.deepEqual(r.due.parts.opening.rent, { toBePaid: 8000, unpaid: 5000, paid: 3000 }); // ✅ CHANGED — + paid
+  assert.deepEqual(r.due.parts.opening.rent, { toBePaid: 8000, unpaid: 5000, paid: 3000 });
   assert.deepEqual(r.due.parts.opening.gst, { toBePaid: 1000, unpaid: 700, paid: 300 });
   assert.equal(r.due.parts.rentDirect.toBePaid, 10000 + 8000); // October cycle + opening rent
   assert.equal(r.due.parts.hold.toBePaid, 1000);
@@ -1016,13 +1016,12 @@ const newBillFixture = () => {
       nb({ dueMonth: "October 2026", netPayable: 1000, rentPaid: 5000, gstAmount: 180, gstPaid: 900, withGst: 1, approvalStatus: 3 }),
       // Oct: GST-only bill, approved, held GST → GST Hold; never in rent
       nb({ dueMonth: "October 2026", netPayable: 0, gstAmount: 90, withGst: 1, approvalStatus: 3 }),
-      // Advance bills: counted once — Aug not approved (pending, no createdAt → its dueMonth); Dec raised in Oct
-      // (✅ CHANGED — counted in its creation month Oct), approved, direct GST
+      // Advance bills: counted once, in their billing month (dueMonth) — Aug not approved (pending), Dec raised in Oct
+      // for an upcoming month, approved, direct GST (counted up to the period end, not capped at today)
       nb({ type: "advance", dueMonth: "August 2026", netPayable: 9999, gstAmount: 999 }),
       nb({ type: "advance", dueMonth: "December 2026", netPayable: 4000, gstAmount: 720, withGst: 2, approvalStatus: 3,
         createdAt: "2026-10-05T00:00:00.000Z", adjustInMonth: "December 2026" }),
-      // excluded: stale bill, outside the FY, zero/null amounts. ✅ CHANGED — the future-month (Dec) New Bill is now
-      // counted (stored bills are bounded by the period end, like Payment analytics)
+      // excluded: stale bill, outside the FY, future-month New Bill, zero/null amounts
       nb({ dueMonth: "August 2026", netPayable: 7777, gstAmount: 777, mediaDetailId: "deleted-face" }),
       nb({ dueMonth: "January 2026", netPayable: 6666, gstAmount: 666 }),
       nb({ dueMonth: "December 2026", netPayable: 5555, gstAmount: 555 }),
@@ -1036,7 +1035,7 @@ const newBillFixture = () => {
 
 test("Rent Ledger: New + Advance Bill rent is added (GST excluded, stale/out-of-range skipped)", () => {
   const r = ledRent(newBillFixture(), { fy: 2026, details: true });
-  assert.equal(r.summary.due, 25554); // ✅ CHANGED — + Dec New Bill 5,555
+  assert.equal(r.summary.due, 25554);
   assert.equal(r.summary.paid.amount, 2000);
   assert.deepEqual(r.summary.parts.newBill, { due: 11555, paid: 2000, remaining: 9555 });
   assert.deepEqual(r.summary.parts.advanceBill, { due: 13999, paid: 0, remaining: 13999 });
@@ -1051,18 +1050,19 @@ test("Rent Ledger: New + Advance Bill rent is added (GST excluded, stale/out-of-
   assert.deepEqual(bucket(r, "2026-08").parts.newBill, { due: 3000, paid: 1000, remaining: 2000 });
   assert.deepEqual(bucket(r, "2026-08").parts.advanceBill, { due: 9999, paid: 0, remaining: 9999 });
   assert.deepEqual(bucket(r, "2026-10").parts.newBill, { due: 1000, paid: 1000, remaining: 0 });
-  // ✅ CHANGED — Dec: the future-month New Bill (bounded by the period end); the Dec Advance sits in its Oct creation month
+  // New Bills are counted up to the period end (Dec New Bill is in the FY); an Advance Bill is placed by its createdAt (Oct)
   assert.equal(bucket(r, "2026-12").due, 5555);
   assert.equal(bucket(r, "2026-12").parts.newBill.due, 5555);
+  assert.equal(bucket(r, "2026-12").parts.advanceBill.due, 0);
   assert.equal(bucket(r, "2026-10").parts.advanceBill.due, 4000);
   assert.equal(r.meta.advanceBillsCounted, 2);
   const adv = r.records.filter((x) => x.kind === "advanceBill");
   assert.deepEqual(adv.map((x) => [x.bucket, x.remainingAs, x.createdOn, x.adjustInMonth]), [
     ["2026-08", "pending", null, null],
-    ["2026-10", "ledger", "2026-10-05", "December 2026"], // ✅ CHANGED — creation month
+    ["2026-10", "ledger", "2026-10-05", "December 2026"],
   ]);
   assert.equal(r.buckets.reduce((x, b) => x + b.due, 0), r.summary.due);
-  assert.equal(r.meta.newBillsCounted, 4); // ✅ CHANGED — + Dec New Bill
+  assert.equal(r.meta.newBillsCounted, 4);
   assert.equal(r.meta.newBillsWithoutDate, 1);
   const rows = r.records.filter((x) => x.kind === "newBill");
   assert.equal(rows.length, 4);
@@ -1071,7 +1071,7 @@ test("Rent Ledger: New + Advance Bill rent is added (GST excluded, stale/out-of-
 
 test("GST Ledger: New + Advance Bill GST is added (rent excluded), direct by effective withGst, held otherwise", () => {
   const r = ledGst(newBillFixture(), { fy: 2026, details: true });
-  assert.equal(r.summary.due, 3444); // ✅ CHANGED — + Dec New Bill GST 555
+  assert.equal(r.summary.due, 3444);
   assert.equal(r.summary.paid.amount, 180);
   assert.deepEqual(r.summary.parts.newBill, { due: 1725, paid: 180, remaining: 1545 });
   assert.deepEqual(r.summary.parts.advanceBill, { due: 1719, paid: 0, remaining: 1719 });
@@ -1084,10 +1084,10 @@ test("GST Ledger: New + Advance Bill GST is added (rent excluded), direct by eff
   assert.equal(r.meta.advanceBillsCounted, 2);
   assert.deepEqual(r.records.filter((x) => x.kind === "advanceBill").map((x) => [x.bucket, x.gstType, x.remainingAs]), [
     ["2026-08", "hold", "pending"],
-    ["2026-10", "direct", "ledger"], // ✅ CHANGED — creation month
+    ["2026-10", "direct", "ledger"],
   ]);
   assert.equal(r.buckets.reduce((x, b) => x + b.due, 0), r.summary.due);
-  assert.equal(r.meta.newBillsCounted, 5); // ✅ CHANGED — + Dec New Bill
+  assert.equal(r.meta.newBillsCounted, 5);
   assert.equal(r.meta.newBillsWithoutDate, 1);
   const rows = r.records.filter((x) => x.kind === "newBill");
   assert.deepEqual(rows.map((x) => [x.bucket, x.gstType, x.remainingAs]), [
@@ -1864,16 +1864,19 @@ test("Outstanding — Bill Generated (New Bills): approved arrears bill + pendin
   ];
   const f = RA.parseFilters({ startDate: "2026-01-01", endDate: "2026-12-31", details: true }, NOW).filters;
   const out = RA.computeOutstanding(deepFreeze(docs), f, { ...LIB, pendingRevisions }, NOW);
+  // Bill Generated = rent cycles (6 × 11,800, May–Oct) + New Bills; the New Bill part must be 9,720 (RV3 not counted twice)
+  const newBills = (o) => (o.billRecords || []).filter((x) => x.billKind === "newBill");
+  const sumOf = (rows) => rows.reduce((a, x) => a + x.total, 0);
+  const nb = newBills(out);
+  assert.equal(nb.length, 3);
+  assert.equal(sumOf(nb), 9720);
+  assert.equal(sumOf(nb.filter((x) => x.approved)), 2000);
+  assert.equal(sumOf(nb.filter((x) => x.pending)), 7720);
   const s0 = out.approvals.summary;
-  // ✅ CHANGED — Bill Generated now counts every bill (monthly cycle bills too), so the New Bill part is checked as the
-  // difference with / without the revisions: the 2 pending revisions add 3,000 + 4,000 + 720 = 7,720; the approved
-  // revision (RV3) is already the arrears bill and is not added again
-  const s1 = RA.computeOutstanding(deepFreeze(docs), f, LIB, NOW).approvals.summary;
-  assert.equal(s0.generated.amount - s1.generated.amount, 7720);
-  assert.equal(s0.generated.bills - s1.generated.bills, 2);
-  assert.equal(s0.pending.amount - s1.pending.amount, 7720);
-  assert.equal(s0.approved.amount, 2000);
-  assert.equal(s1.approved.amount, 2000);
+  assert.equal(s0.generated.amount, 70800 + 9720);
+  assert.equal(s0.generated.bills, 6 + 3);
+  // without the pending revisions only the approved New Bill remains (the old, wrong 2,000)
+  assert.equal(sumOf(newBills(RA.computeOutstanding(deepFreeze(docs), f, LIB, NOW))), 2000);
 });
 
 
@@ -2210,8 +2213,7 @@ const handlers = ["getFilterOptions", "getPaymentAnalytics", "getMediaAnalytics"
 
 test("roles outside 1-6 (including 7, missing, garbage) get 403 on every endpoint", async () => {
   for (const name of handlers) {
-    // ✅ CHANGED — 7 (License & EB Executive) is allowed on getRentAnalytics only (test/userTypeLicenseEbAccess.test.js)
-    for (const userType of name === "getRentAnalytics" ? [8, 0, undefined, "x", null] : [7, 0, undefined, "x", null]) {
+    for (const userType of [7, 0, undefined, "x", null]) {
       const res = fakeRes();
       await C[name]({ user: { userType }, body: {} }, res);
       assert.equal(res.statusCode, 403, `${name} userType=${userType}`);
