@@ -282,7 +282,8 @@ function createUtrProcessor(deps = {}) {
       .filter((r) => r && String(r[field] || "").trim() === item.billNumber && Number(r.approvalStatus) === 3 && r.mailSent === true)
       .map((row) => ({ media, row }));
     if (!entries.length) return { media, current: null };
-    const current = evaluateGroup(item.billNumber, entries, getHelpers());
+    // ✅ FIXED — same clock as the run (deps.now in tests; Date.now() in production, as before)
+    const current = evaluateGroup(item.billNumber, entries, getHelpers(), deps.now ? deps.now() : Date.now());
     if (!current) return { media, current: null };
     // read-only cross-check against the bill-number registry; the rentalDue rows (dueMonth) stay the source of truth
     const registryProblem = await registryCheck(item.billNumber, media, entries.map((e) => e.row));
