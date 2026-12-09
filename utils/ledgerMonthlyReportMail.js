@@ -18,7 +18,9 @@ const DEFAULT_URL = "https://adinndigital.com/api/outdoormedia/ledgerMonthlyRepo
 
 const emailList = (v) => [...new Set(String(v || "").split(",").map((e) => e.trim()).filter(Boolean))];
 const pad = (n) => String(n).padStart(2, "0");
-const stamp = (d) => `${pad(d.getUTCDate())}-${pad(d.getUTCMonth() + 1)}-${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// ✅ CHANGED — month in words: 08-December-2026 15:11
+const stamp = (d) => `${pad(d.getUTCDate())}-${MONTH_NAMES[d.getUTCMonth()]}-${d.getUTCFullYear()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 
 /** build the Approved Bills report of one month (default: previous month) and mail it */
 async function sendLedgerMonthlyReport({ monthKey = null, env = process.env, now = nowIST(), deps = {} } = {}) {
