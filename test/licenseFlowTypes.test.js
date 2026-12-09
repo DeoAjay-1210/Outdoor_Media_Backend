@@ -166,6 +166,11 @@ test("LT2 type 3 Existing create: application + Licensed request + License Maste
   assert.ok(license && String(request.issuedLicenseId) === String(license._id));
   assert.strictEqual(d.license.licenseStatus, 1);
 
+  // ✅ validFrom is optional — not sent → saved with validFrom null
+  res = await call(C.saveLicenseApplication, { body: existingBody({ validFrom: undefined }), files: existingFiles }, stubs);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.strictEqual(res.body.data.license.validFrom, null);
+
   const bad = [
     [{ licenseNumber: "" }, existingFiles, /licenseNumber is required \(applicationType 3\)/],
     [{ financialYearAmounts: undefined }, existingFiles, /financialYearAmounts is required \(applicationType 3\)/],

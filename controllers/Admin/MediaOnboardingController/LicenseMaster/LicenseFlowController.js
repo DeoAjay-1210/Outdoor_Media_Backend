@@ -292,9 +292,9 @@ const readExistingLicenseFields = (req) => {
 /** final checks of a type 3 license (after create / edit values are merged) */
 const checkExistingLicense = (lic, flagAmountEnabled) => {
   if (!lic.licenseNumber) throw badRequest("licenseNumber is required (applicationType 3)");
-  if (!lic.validFrom) throw badRequest("validFrom is required (applicationType 3)");
+  // ✅ CHANGED — validFrom is optional (not sent → null); checked against validTill only when sent
   if (!lic.licenseValidTill) throw badRequest("validTill is required (applicationType 3)");
-  if (new Date(lic.licenseValidTill) <= new Date(lic.validFrom)) throw badRequest("validTill must be after validFrom");
+  if (lic.validFrom && new Date(lic.licenseValidTill) <= new Date(lic.validFrom)) throw badRequest("validTill must be after validFrom");
   if (!H.plainFile(lic.licensePDF)) throw badRequest("licensePDF is required (applicationType 3)");
   if (lic.paymentType === "DD" && !H.plainFile(lic.ddPDF)) throw badRequest("ddPDF is required for DD");
   if (Number(flagAmountEnabled) === 1 && !H.plainFile(lic.flagAmountPDF)) throw badRequest("flagAmountPDF is required when flagAmountEnabled is 1");
