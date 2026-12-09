@@ -1805,17 +1805,20 @@ test("M22. several landlords: a Cash-ONLY landlord needs a Cash line; a UTR line
   assert.equal(utr.calls.saver.length, 0);
 });
 
-test("M23. several landlords: a Cash-only landlord needs NO Cash line when 'Approved through this bank' mail exists - its date is the Paid Date (an explicit Cash line wins)", async () => {
-  const two = `Suresh - UTR: ${U.S}\nMurali - UTR: ${U.M}`;
-  const bank = [{ messageId: "B1", from: "Finance <f@x.com>", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09" }];
-  const ok = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { approvedBank: bank }) });
+test("M23. several landlords: a Cash-only landlord is paid by 'Cash ... given to <name> (DD/MM/YYYY)' - that date is the Paid Date (an explicit Cash line wins; the bank-approved mail is not used)", async () => {
+  const { extractCashGivenTo } = require("../utils/utrExtractor");
+  const two = `Suresh - UTR: ${U.S}
+Murali - UTR: ${U.M}`;
+  const given = (text) => [{ messageId: "G1", from: "Finance <f@x.com>", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09", lines: extractCashGivenTo(text) }];
+  const ok = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("As per your mail approval Cash 2,00,000/-rs given to Mrs.K. JAMUNA (08/11/2026) for Site Rental") }) });
   assert.equal(one(ok.r).status, "found_and_saved");
-  assert.deepEqual(sorted(ok.calls), ["oJ|Cash||2026-11-09", "oM|Online|" + U.M + "|2026-11-09", "oS|Online|" + U.S + "|2026-11-09"]);
-  const typed = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { approvedBank: bank, cashReplies: [cashLn("C1", "Jamuna - Cash - Paid Date: 08-Nov-2026")] }) });
+  assert.deepEqual(sorted(ok.calls), ["oJ|Cash||2026-11-08", "oM|Online|" + U.M + "|2026-11-09", "oS|Online|" + U.S + "|2026-11-09"]);
+  const typed = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Jamuna (06/11/2026)"), cashReplies: [cashLn("C1", "Jamuna - Cash - Paid Date: 08-Nov-2026")] }) });
   assert.deepEqual(sorted(typed.calls)[0], "oJ|Cash||2026-11-08");
-  const split = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { approvedBank: [...bank, { ...bank[0], messageId: "B2", sentDate: "2026-11-10", sentAt: "2026-11-10T08:00:00.000Z" }] }) });
-  assert.equal(one(split.r).status, "found_and_saved"); // two mails on different days: the LAST one (10-Nov) is used
-  assert.ok(sorted(split.calls).includes("oJ|Cash||2026-11-10"));
+  const bank = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { approvedBank: [{ messageId: "B1", from: "F", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09" }] }) });
+  assert.ok(!sorted(bank.calls).some((c) => c.startsWith("oJ|Cash")));
+  const other = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Suresh (08/11/2026)") }) });
+  assert.ok(!sorted(other.calls).some((c) => c.startsWith("oJ|Cash")));
 });
 
 test("M24. ONE landlord with Cash + Online rent (no GST): his UTR saves the Online part, the Cash part takes the mail date; a nameless 'UTR : X' line is his", async () => {
