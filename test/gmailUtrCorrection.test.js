@@ -64,7 +64,7 @@ const reply = (n, text, hh, from) => msg("m" + n, text, `2026-11-08T${hh}:00:00.
 const getPath = (o, path) => path.split(".").reduce((x, k) => (x === undefined || x === null ? undefined : x[k]), o);
 const setPath = (o, path, v) => { const ks = path.split("."); const last = ks.pop(); const t = ks.reduce((x, k) => x[k], o); t[last] = v; };
 
-const setup = ({ doc = rentalSite(), thread, bill = BILL, logs = [], saveOn = true, corrOn = true, flow = "rental" } = {}) => {
+const setup = ({ doc = rentalSite(), thread, bill = BILL, logs = [], saveOn = true, corrOn = true, cashOn = false, flow = "rental" } = {}) => {
   const db = new Map([[doc._id, clone(doc)]]);
   const logRows = logs.map((l) => ({ ...l }));
   let logSeq = 0;
@@ -84,7 +84,7 @@ const setup = ({ doc = rentalSite(), thread, bill = BILL, logs = [], saveOn = tr
         const m = db.get(filter._id);
         if (calls.race) calls.race(m); // a concurrent writer between our read and our write
         const guards = Object.entries(filter).filter(([k]) => k !== "_id");
-        if (!guards.every(([k, v]) => getPath(m, k) === v)) return { modifiedCount: 0 };
+        if (!guards.every(([k, v]) => { const x = getPath(m, k); return x instanceof Date && v instanceof Date ? x.getTime() === v.getTime() : x === v; })) return { modifiedCount: 0 };
         Object.entries(upd.$set).forEach(([k, v]) => setPath(m, k, v));
         return { modifiedCount: 1 };
       },
@@ -93,13 +93,13 @@ const setup = ({ doc = rentalSite(), thread, bill = BILL, logs = [], saveOn = tr
     Log: {
       create: async (e) => { logRows.push({ ...e, createdAt: new Date(NOW + ++logSeq) }); },
       findOne: (q) => ({ sort: () => ({ lean: async () => null }), lean: async () => logRows.find((r) => match(r, q)) || null }),
-      find: (q) => ({ sort: () => ({ select: () => ({ lean: async () => logRows.filter((r) => match(r, q)) }), lean: async () => [] }) }),
+      find: (q) => ({ sort: () => ({ select: () => ({ lean: async () => logRows.filter((r) => match(r, q)), limit: () => ({ lean: async () => logRows.filter((r) => match(r, q)) }) }), lean: async () => logRows.filter((r) => match(r, q)) }) }),
     },
     Counter: { findOneAndUpdate: () => ({ lean: async () => ({ seq: 1 }) }), create: async () => {}, updateOne: async () => {} },
     helpers: { isOwnerModePaidForCycle: () => false },
     getPending: async () => ({ bills: [], scope: "all months", totalPending: 0 }),
     correctionCheck: true,
-    saveEnabled: () => saveOn, correctionSaveEnabled: () => corrOn,
+    saveEnabled: () => saveOn, correctionSaveEnabled: () => corrOn, cashSaveEnabled: () => cashOn,
     lookupThread: async () => { calls.lookups += 1; return { status: "ok", threadId: "T1", messages: thread, approval: thread.find((m) => m.id === "mA") || null }; },
     now: () => NOW, logger: { log() {}, error() {} },
   });
