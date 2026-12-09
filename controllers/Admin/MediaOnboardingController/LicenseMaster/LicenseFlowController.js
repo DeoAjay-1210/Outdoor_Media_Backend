@@ -7,6 +7,8 @@
 //   Step 5  POST /admin/license-amount-approval       CMD         action 1 approve (→ mail) / 2 reject
 //   Step 6  POST /admin/license-issue                 userType 7  Online / DD, License No, License PDF → License Master
 // One application per face; every later license is a renewal (Step 4 with licenseId).
+// ✅ NEW — or a Renewal Application (applicationType 4): Step 1 with licenseId → same Steps 2–6 as a
+// new license; Step 6 renews that License Master (old license → licenseHistory, renewalCount + 1).
 // No GST, no ledger entry.
 // ─────────────────────────────────────────────────────────────
 const LicenseApplication = require("../../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
@@ -56,6 +58,8 @@ const toApplicationResponse = (doc) => {
     applicationAmount: a.applicationAmount,
     applicationType: a.applicationType,
     applicationTypeName: H.APPLICATION_TYPES[a.applicationType] || "",
+    licenseId: a.licenseId || null, // ✅ NEW — type 4: license being renewed
+    cycle: a.cycle || 1, // ✅ NEW
     propertyId: a.propertyId,
     lightingType: a.lightingType,
     length: a.length,
@@ -230,7 +234,7 @@ const readApplicationFields = (req) => {
 const readApplicationType = (body) => {
   if (!isSent(body.applicationType)) return undefined;
   const t = Number(body.applicationType);
-  if (![1, 2, 3].includes(t)) throw badRequest("applicationType must be 1 (New), 2 (Renewal) or 3 (Existing)");
+  if (![1, 2, 3, 4].includes(t)) throw badRequest("applicationType must be 1 (New), 2 (Renewal), 3 (Existing) or 4 (Renewal Application)"); // ✅ CHANGED — + 4
   return t;
 };
 
@@ -559,6 +563,11 @@ const saveLicenseApplication = async (req, res) => {
       );
     }
 
+    // ── ✅ NEW — create a Renewal Application (type 4): licenseId sent ──
+    if (isSent(body.licenseId) || applicationType === 4) {
+      return await createRenewalApplication(req, res, { body, fields, documents, user, now });
+    }
+
     // ── create ──
     const type = applicationType || 1;
     const { mediaId, mediaDetailId } = body;
@@ -617,6 +626,91 @@ const saveLicenseApplication = async (req, res) => {
   } catch (error) {
     return fail(res, error);
   }
+};
+
+// ─────────────────────────────────────────────────────────────
+// ✅ NEW — Step 1, type 4 Renewal Application: POST /admin/license-application with licenseId.
+// Allowed any time (no expiry window). Documents are optional and only new uploads are kept (nothing is copied);
+// propertyId / lightingType / length / breadth / width default to the current license.
+// ─────────────────────────────────────────────────────────────
+const RENEWAL_LICENSE_DEFAULTS = ["propertyId", "lightingType", "length", "breadth", "width"];
+
+/** a type 4 application of this face that has not been licensed yet (one open renewal per face) */
+const openRenewalApplication = async (mediaDetailId) => {
+  const apps = await LicenseApplication.find({ mediaDetailId, applicationType: 4 }, "_id status").lean();
+  for (const a of apps) {
+    const licensed = await LicenseAmountRequest.exists({ licenseApplicationId: a._id, status: "Licensed" });
+    if (!licensed) return a;
+  }
+  return null;
+};
+
+const createRenewalApplication = async (req, res, { body, fields, documents, user, now }) => {
+  if (!isSent(body.licenseId)) throw badRequest("licenseId is required for a renewal application");
+  if (!isId(body.licenseId)) throw badRequest("licenseId is not valid");
+  const license = await LicenseMaster.findById(body.licenseId).lean();
+  if (!license) throw notFound("License not found");
+  if ((isSent(body.mediaDetailId) && String(body.mediaDetailId) !== String(license.mediaDetailId)) ||
+      (isSent(body.mediaId) && String(body.mediaId) !== String(license.mediaId))) {
+    throw badRequest("mediaId / mediaDetailId do not match this license");
+  }
+  if (!fields.applicationNumber) throw badRequest("applicationNumber is required");
+  if (!isSent(body.applicationAmount)) throw badRequest("applicationAmount is required");
+  if (!fields.propertyOwners) throw badRequest("propertyOwners: at least one name is required");
+  if (!fields.noOfYears) throw badRequest("noOfYears must be 1, 2 or 3");
+  // ✅ CHANGED — documents are optional (same as a New application); not uploaded → null
+
+  const open = await openRenewalApplication(license.mediaDetailId);
+  if (open) throw badRequest(`A renewal application is already open for this face (${open.status}) — edit it with licenseApplicationId`);
+  const openRequest = await LicenseAmountRequest.findOne({ mediaDetailId: license.mediaDetailId, status: { $in: OPEN_REQUEST_STATUSES } }, "status").lean();
+  if (openRequest) throw badRequest(`An amount request is already open for this face (${openRequest.status})`);
+
+  const defaults = {};
+  RENEWAL_LICENSE_DEFAULTS.forEach((k) => {
+    if (fields[k] === undefined && license[k] !== undefined && license[k] !== null) defaults[k] = license[k];
+  });
+  const all = { ...defaults, ...fields };
+  const documentsFull = {};
+  Object.keys(APPLICATION_DOCUMENTS).forEach((k) => (documentsFull[k] = documents[k] || null));
+
+  let doc;
+  try {
+    doc = await LicenseApplication.create({
+      mediaId: license.mediaId,
+      mediaDetailId: license.mediaDetailId,
+      mediaCode: license.mediaCode || "",
+      mediaName: license.mediaName || "",
+      city: license.city || "",
+      applicationType: 4,
+      licenseId: license._id,
+      cycle: (Number(license.renewalCount) || 0) + 2,
+      ...all,
+      totalSqFt: sqFt(all.length, all.breadth),
+      documents: documentsFull,
+      status: "Pending",
+      approvalSteps: H.submittedSteps(user, now),
+      approvalHistory: [],
+      createdBy: user?.userName || "",
+      createdByUserId: userIdOf(user),
+      createdAt: now,
+      updatedBy: user?.userName || "",
+      updatedAt: now,
+    });
+  } catch (e) {
+    // the old unique index on mediaDetailId is still in the database
+    if (e?.code === 11000) throw badRequest("Renewal application cannot be saved yet — the database index on mediaDetailId must be updated (run the license renewal index migration)");
+    throw e;
+  }
+  notifyLicenseChat("application", { application: doc });
+  return successResponse(res, "Renewal application sent for CMD approval", {
+    ...toApplicationResponse(doc),
+    renewalOf: {
+      licenseNumber: license.licenseNumber || "",
+      validFrom: license.validFrom || null,
+      licenseValidTill: license.licenseValidTill || null,
+      renewalCount: license.renewalCount || 0,
+    },
+  }, 200);
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -764,13 +858,19 @@ const saveLicenseAmountRequest = async (req, res) => {
       if (!app) throw notFound("License application not found");
       const appType = Number(app.applicationType) || 1;
       if (appType === 3) throw badRequest("Existing license — use renewal (licenseId)");
-      if (appType === 1 && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet");
+      if ([1, 4].includes(appType) && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet"); // ✅ CHANGED — + type 4
       const license = await LicenseMaster.findOne({ mediaDetailId: app.mediaDetailId }, "_id").lean();
-      if (license) throw badRequest("License already issued for this face — use renewal (licenseId)");
-      requestType = appType === 2 ? "Renewal" : "First"; // type 2: renewal without a license in the system
+      if (appType === 4) {
+        // ✅ NEW — Renewal Application: renews the license it was raised for
+        if (!license || String(license._id) !== String(app.licenseId)) throw badRequest("No license found for renewal");
+        if (await LicenseAmountRequest.exists({ licenseApplicationId: app._id, status: "Licensed" })) {
+          throw badRequest("This renewal application is already licensed");
+        }
+      } else if (license) throw badRequest("License already issued for this face — use renewal (licenseId)");
+      requestType = appType === 1 ? "First" : "Renewal"; // type 2: renewal without a license in the system; ✅ type 4: renewal application
       base = {
         licenseApplicationId: app._id,
-        licenseId: null,
+        licenseId: appType === 4 ? license._id : null,
         mediaId: app.mediaId,
         mediaDetailId: app.mediaDetailId,
         mediaCode: app.mediaCode,

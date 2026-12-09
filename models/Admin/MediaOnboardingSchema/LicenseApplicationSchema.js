@@ -1,20 +1,25 @@
 // ✅ NEW — License Application (Step 1–3): one per media face.
 // type 1: Pending (CMD) → Approved / Rejected → Receipt Uploaded; type 2: Saved; type 3: Existing.
 // Next licenses = renewal (LicenseAmountRequest).
+// ✅ NEW — type 4 Renewal Application: a later application for a face that already has a license
+// (licenseId), with the same CMD approval → receipt → amount → issue as type 1. A face can now
+// have several applications (one per license cycle), so mediaDetailId is no longer unique.
 const mongoose = require("mongoose");
 const { licenseFileSchema, approvalStepSchema, approvalHistorySchema } = require("./licenseSchemaParts");
 
 const LicenseApplicationSchema = new mongoose.Schema(
   {
     mediaId: { type: mongoose.Schema.Types.ObjectId, ref: "MediaOnboarding", required: true, index: true },
-    mediaDetailId: { type: mongoose.Schema.Types.ObjectId, required: true, unique: true },
+    mediaDetailId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true }, // ✅ CHANGED — was unique (type 4 renewals)
+    licenseId: { type: mongoose.Schema.Types.ObjectId, ref: "LicenseMaster", default: null, index: true }, // ✅ NEW — type 4: license being renewed
+    cycle: { type: Number, default: 1 }, // ✅ NEW — license cycle of this application (1 = first; type 4 = renewalCount + 2)
     mediaCode: { type: String, trim: true, default: "" },
     mediaName: { type: String, trim: true, default: "" },
     city: { type: String, trim: true, default: "" },
 
     applicationNumber: { type: String, trim: true, default: "" },
     applicationAmount: { type: Number, default: 0 },
-    applicationType: { type: Number, enum: [1, 2, 3], default: 1 }, // 1 New / 2 Renewal (no application approval) / 3 Existing (no approval)
+    applicationType: { type: Number, enum: [1, 2, 3, 4], default: 1 }, // 1 New / 2 Renewal (no application approval) / 3 Existing (no approval) / ✅ 4 Renewal Application (with approval)
     propertyId: { type: String, trim: true, default: "" },
     lightingType: { type: String, trim: true, default: "" },
     length: { type: Number, default: 0 },

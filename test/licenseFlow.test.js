@@ -37,9 +37,9 @@ const withStubs = async (stubs, fn) => {
   stubs.forEach(([obj, key, v]) => { obj[key] = v; });
   try { return await fn(); } finally { saved.forEach(([obj, key, v]) => { obj[key] = v; }); }
 };
-const call = async (fn, { body = {}, files = [], user = EXEC } = {}, stubs = []) => {
+const call = async (fn, { body = {}, files = [], user = EXEC, params = {} } = {}, stubs = []) => {
   const res = mockRes();
-  await withStubs(stubs, () => fn({ body, files, user, processFile }, res));
+  await withStubs(stubs, () => fn({ body, files, user, params, processFile }, res));
   return res;
 };
 
@@ -397,18 +397,13 @@ test("LF11 faceStage + list summary / filters", async () => {
   assert.strictEqual(d.summary.licensed, 1);
   assert.strictEqual(d.summary.expired, 1);
   assert.strictEqual(d.list[0].nextAction, "Renew");
-  // ✅ withDetails (default 1): full blocks per row; 0 → summary row only
+  // ✅ basic rows only — full data only in the detail API (withDetails is ignored)
   const a2 = d.list.find((r) => r.mediaCode === "A2");
-  assert.strictEqual(a2.application.licenseApplicationId, apps[1]._id);
-  assert.deepStrictEqual(a2.amountRequests, []);
-  assert.strictEqual(a2.license, null);
-  assert.strictEqual(a2.timeline, undefined); // timeline only in the detail API
-  assert.strictEqual(d.list[0].license.licenseNumber, "LIC-9");
-  assert.strictEqual(d.list[0].application, null);
-  assert.strictEqual(a2._src, undefined);
-  res = await call(V.listLicenseApplications, { body: { withDetails: 0 } }, stubs);
+  assert.strictEqual(a2.licenseApplicationId, apps[1]._id);
+  for (const k of ["application", "amountRequests", "license", "timeline", "_src"]) assert.strictEqual(a2[k], undefined, k);
+  assert.strictEqual(d.list[0].currentLicense.licenseNumber, "LIC-9");
+  res = await call(V.listLicenseApplications, { body: { withDetails: 1 } }, stubs);
   assert.strictEqual(res.body.data.list[0].application, undefined);
-  assert.strictEqual(res.body.data.list[0].timeline, undefined);
   assert.strictEqual(res.body.data.list[0]._src, undefined);
   res = await call(V.listLicenseApplications, { body: { stage: "receipt" } }, stubs);
   assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaCode), ["A2"]);
@@ -499,6 +494,7 @@ test("LF12 detail: application + requests + timeline in order", async () => {
     approvalHistory: [{ action: 1, actionLabel: "Approved", by: "CMD", at: new Date("2026-12-07T15:00:00Z") }] });
   const res = await call(V.getLicenseApplicationDetail, { body: { licenseApplicationId: String(app._id) } }, [
     [LicenseApplication, "findById", () => q(app)],
+    [LicenseApplication, "find", () => q([app])], // ✅ detail now reads every application of the face
     [LicenseMaster, "findOne", () => q(null)],
     [LicenseAmountRequest, "find", () => q([r])],
   ]);
@@ -512,6 +508,49 @@ test("LF12 detail: application + requests + timeline in order", async () => {
   ]);
   const bad = await call(V.getLicenseApplicationDetail, { body: {} });
   assert.strictEqual(bad.code, 400);
+});
+
+test("LF12b GET detail/:id — licenseApplicationId / licenseId / mediaDetailId, full data + face header, errors", async () => {
+  const app = pendingApp({ status: "Receipt Uploaded", createdAt: new Date("2026-12-04T10:00:00Z") });
+  const r = approvedReq({ status: "Licensed", requestedAt: new Date("2026-12-07T10:00:00Z") });
+  const lic = { _id: oid(), mediaId: app.mediaId, mediaDetailId: app.mediaDetailId, licenseNumber: "LIC-1", licenseStatus: 1, licenseHistory: [] };
+  const seen = [];
+  const rest = [
+    [LicenseApplication, "find", (f) => { seen.push(String(f.mediaDetailId)); return q([app]); }],
+    [LicenseMaster, "findOne", () => q(lic)],
+    [LicenseAmountRequest, "find", () => q([r])],
+  ];
+  // 1. licenseApplicationId
+  let res = await call(V.getLicenseApplicationDetailById, { params: { id: String(app._id) } }, [[LicenseApplication, "findById", () => q(app)], ...rest]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  let d = res.body.data;
+  assert.strictEqual(String(d.licenseApplicationId), String(app._id));
+  assert.strictEqual(String(d.licenseId), String(lic._id));
+  assert.strictEqual(String(d.mediaDetailId), String(app.mediaDetailId));
+  assert.strictEqual(d.application.applicationNumber, "APP/2026/001");
+  assert.strictEqual(d.applications.length, 1);
+  assert.strictEqual(d.amountRequests.length, 1);
+  assert.strictEqual(d.currentLicense.licenseNumber, "LIC-1");
+  assert.ok(Array.isArray(d.timeline) && d.timeline.length);
+  // 2. licenseId → its face
+  res = await call(V.getLicenseApplicationDetailById, { params: { id: String(lic._id) } },
+    [[LicenseApplication, "findById", () => q(null)], [LicenseMaster, "findById", () => q(lic)], ...rest]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  // 3. mediaDetailId
+  res = await call(V.getLicenseApplicationDetailById, { params: { id: String(app.mediaDetailId) } },
+    [[LicenseApplication, "findById", () => q(null)], [LicenseMaster, "findById", () => q(null)], ...rest]);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
+  assert.deepStrictEqual(seen, [String(app.mediaDetailId), String(app.mediaDetailId), String(app.mediaDetailId)]);
+  // errors
+  res = await call(V.getLicenseApplicationDetailById, { params: { id: "abc" } });
+  assert.strictEqual(res.code, 400);
+  assert.match(res.body.message, /id is not valid/);
+  res = await call(V.getLicenseApplicationDetailById, { params: { id: String(oid()) } }, [
+    [LicenseApplication, "findById", () => q(null)], [LicenseMaster, "findById", () => q(null)],
+    [LicenseApplication, "find", () => q([])], [LicenseMaster, "findOne", () => q(null)], [LicenseAmountRequest, "find", () => q([])],
+  ]);
+  assert.strictEqual(res.code, 404);
+  assert.match(res.body.message, /No license application found for this id/);
 });
 
 test("LF13 CMD mail payload: application stage (doc links) / amount stage (totals only, no distribution)", async () => {

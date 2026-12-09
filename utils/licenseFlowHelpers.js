@@ -17,7 +17,7 @@ const LICENSE_EB_ROLE = 7;
 const CMD_ROLE = 3;
 const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin", 7: "License & EB Executive" };
 const ACTION_LABELS = { 1: "Approved", 2: "Rejected", 3: "Resubmitted", 4: "Edited" };
-const APPLICATION_TYPES = { 1: "New", 2: "Renewal", 3: "Existing" };
+const APPLICATION_TYPES = { 1: "New", 2: "Renewal", 3: "Existing", 4: "Renewal Application" }; // ✅ CHANGED — + 4
 
 // the 5 optional application documents (form-data key → label)
 const APPLICATION_DOCUMENTS = {

@@ -174,7 +174,7 @@ test("LT2 type 3 Existing create: application + Licensed request + License Maste
     [{}, [pdf("licensePDF"), pdf("ddPDF")], /flagAmountPDF is required when flagAmountEnabled is 1/],
     [{ validTill: "2024-01-01" }, existingFiles, /validTill must be after validFrom/],
     [{ paymentType: "Cash" }, existingFiles, /paymentType must be Online or DD/],
-    [{ applicationType: "4" }, existingFiles, /applicationType must be 1 \(New\), 2 \(Renewal\) or 3 \(Existing\)/],
+    [{ applicationType: "5" }, existingFiles, /applicationType must be 1 \(New\), 2 \(Renewal\), 3 \(Existing\) or 4 \(Renewal Application\)/], // ✅ 4 is now the Renewal Application
   ];
   for (const [extra, files, rx] of bad) {
     res = await call(C.saveLicenseApplication, { body: existingBody(extra), files }, stubs);
