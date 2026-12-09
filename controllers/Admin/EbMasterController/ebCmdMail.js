@@ -57,7 +57,7 @@ function buildEbCmdMailPayload({ stage, line }) {
               .filter((x) => x.url)
           : [],
     },
-    receipt: d.receipt ? { receiptNo: d.receipt.receiptNo || "", receiptDate: fmtDate(d.receipt.receiptDate), receiptAmount: Number(d.receipt.receiptAmount || 0) } : null,
+    receipt: d.receipt ? { receiptNo: d.receipt.receiptNo || "", receiptDate: fmtDate(d.receipt.receiptDate), receiptAmount: E.receiptAmountOf(d) } : null,
     advance: ["advance", "balance"].includes(stage) && adv ? { payeeName: adv.payeeName || "", payeePhone: adv.payeePhone || "", amount: Number(adv.amount || 0) } : null,
     balance:
       stage === "balance" && bal

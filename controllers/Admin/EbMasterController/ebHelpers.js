@@ -223,6 +223,9 @@ const newBlock = (user, at, approverRole = CMD_ROLE) => ({
   updatedAt: at,
 });
 
+// ✅ NEW — receipt amount = the CMD-approved application fee (receiptAmount no longer entered; older 0 → fee)
+const receiptAmountOf = (d) => Number(d?.receipt?.receiptAmount) || Number(d?.application?.applicationFee) || 0;
+
 // ── status ───────────────────────────────────────────────────
 /** EB line → ebStatusType 1–8 */
 const ebStatusTypeOf = (d) => {
@@ -274,5 +277,5 @@ module.exports = {
   fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, balanceTotals,
   CONNECTION_KEYS, readConnection, checkConnection,
   submitSteps, decide, resubmit, newBlock,
-  ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf,
+  ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
 };

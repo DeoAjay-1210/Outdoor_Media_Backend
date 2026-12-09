@@ -135,7 +135,7 @@ const listEbConnections = async (req, res) => {
           ? {
               receiptNo: l.receipt.receiptNo || "",
               receiptDate: l.receipt.receiptDate || null,
-              receiptAmount: l.receipt.receiptAmount || 0,
+              receiptAmount: E.receiptAmountOf(l), // ✅ CHANGED — approved application fee
               receiptPDF: H.plainFile(l.receipt.receiptPDF),
               remark: l.receipt.remark || "",
               uploadedBy: l.receipt.uploadedBy || "",
@@ -205,7 +205,7 @@ function buildEbTimeline(l) {
   }
   ev("Application submitted", a.createdAt, a.createdBy);
   (a.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.application[h.action] || h.actionLabel, h.at, h.by, h.remark));
-  if (l.receipt?.uploadedAt) ev(`Receipt uploaded (${l.receipt.receiptNo || "-"}, ${rupee(l.receipt.receiptAmount)})`, l.receipt.uploadedAt, l.receipt.uploadedBy, l.receipt.remark);
+  if (l.receipt?.uploadedAt) ev(`Receipt uploaded (${l.receipt.receiptNo || "-"}, ${rupee(E.receiptAmountOf(l))})`, l.receipt.uploadedAt, l.receipt.uploadedBy, l.receipt.remark);
   const adv = l.advanceRequest;
   if (adv) {
     ev(`Advance requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);

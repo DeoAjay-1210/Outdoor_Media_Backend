@@ -124,7 +124,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       createdBy: a.createdBy || "",
       createdAt: a.createdAt || null,
     },
-    receipt: d.receipt ? { ...d.receipt, receiptPDF: H.plainFile(d.receipt.receiptPDF) } : null,
+    receipt: d.receipt ? { ...d.receipt, receiptAmount: E.receiptAmountOf(d), receiptPDF: H.plainFile(d.receipt.receiptPDF) } : null, // ✅ CHANGED — amount = approved fee
     advanceRequest: d.advanceRequest ? { ...requestView(d.advanceRequest), amount: d.advanceRequest.amount || 0 } : null,
     balanceRequest: d.balanceRequest
       ? {
@@ -461,7 +461,8 @@ const saveEbReceipt = async (req, res) => {
     setBlock(doc, "receipt", {
       receiptNo: H.readText(body, "receiptNo") ?? old?.receiptNo ?? "",
       receiptDate,
-      receiptAmount: H.readAmount(body, "receiptAmount") ?? old?.receiptAmount ?? 0,
+      // ✅ CHANGED — not sent → the approved application fee
+      receiptAmount: H.readAmount(body, "receiptAmount") ?? (Number(old?.receiptAmount) || Number(doc.application?.applicationFee) || 0),
       receiptPDF,
       remark: H.readText(body, "remark") ?? old?.remark ?? "",
       uploadedBy: req.user?.userName || "",

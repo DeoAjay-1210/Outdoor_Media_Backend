@@ -135,6 +135,12 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
 
   // Step 3
   err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } }), 400, /Receipt not uploaded yet/);
+  // ✅ receiptAmount not sent → the approved application fee (1800); timeline shows it
+  res = await call(C.saveEbReceipt, { ebConnectionId: id, receiptNo: "R-55021", receiptDate: "2026-12-06" }, { files: [file("receiptPDF", "r.pdf")] });
+  ok(res);
+  assert.strictEqual(res.body.data.receipt.receiptAmount, 1800);
+  const det = (await call(V.getEbConnectionDetail, { ebConnectionId: id })).body.data;
+  assert.ok(det.timeline.some((t) => /Receipt uploaded \(R-55021, ₹1,800\)/.test(t.title || t.action || "")), JSON.stringify(det.timeline));
   res = await call(C.saveEbReceipt, { ebConnectionId: id, receiptNo: "R-55021", receiptDate: "2026-12-06", receiptAmount: "1800" }, { files: [file("receiptPDF", "r.pdf")] });
   ok(res);
   assert.strictEqual(res.body.data.ebStatusType, 3);
