@@ -56,8 +56,11 @@ const stubs = () => [
   [EbMaster, "create", async (o) => { const d = asDoc({ _id: oid(), ...o }); store.push(d); return d; }],
   [EbMaster, "findById", (id) => q(store.find((d) => String(d._id) === String(id)) || null)],
   [EbMaster, "findOne", (f) => q(store.find((d) => (d.bills || []).some((b) => String(b._id) === String(f["bills._id"]))) || null)],
-  [EbMaster, "find", () => q(store.map((d) => d.toObject()))],
+  [EbMaster, "find", (f = {}) => q(store.map((d) => d.toObject()).filter((d) => matchesOr(d, f.$or)))],
 ];
+// ✅ the search filter: { $or: [{ "a.b": /rx/ }, ...] } — dotted paths, arrays flattened
+const valuesAt = (o, path) => path.split(".").reduce((vals, k) => vals.flatMap((v) => (v == null ? [] : Array.isArray(v[k]) ? v[k] : [v[k]])), [o]);
+const matchesOr = (d, or) => !or || or.some((c) => Object.entries(c).some(([p, rx]) => valuesAt(d, p).some((v) => v != null && rx.test(String(v)))));
 const call = async (fn, body, { user = EXEC, files = [] } = {}) => {
   const res = mockRes();
   await withStubs(stubs(), () => fn({ body, files, user, processFile }, res));
@@ -259,6 +262,13 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.strictEqual(res.body.data.list[0].advanceRequest, null);
   res = await call(V.listEbConnections, { ebStatusType: 1 });
   assert.strictEqual(res.body.data.list.length, 0);
+  // several statuses: "1,8" / [1, 8] → the status-8 line; bad value → 400
+  res = await call(V.listEbConnections, { ebStatusType: "1,8" });
+  assert.strictEqual(res.body.data.list.length, 1);
+  res = await call(V.listEbConnections, { ebStatusType: [1, 8], pageNumber: 1, count: 10 });
+  assert.strictEqual(res.body.data.list.length, 1);
+  assert.strictEqual(res.body.data.pagination.totalCount, 1);
+  err(await call(V.listEbConnections, { ebStatusType: "1,9" }), 400, /ebStatusType must be 1 to 8/);
 
   res = await call(V.getEbConnectionDetail, { ebConnectionId: id });
   ok(res);
@@ -272,6 +282,23 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.strictEqual(res.body.data.list[0].serviceConnectionNumber, "04-999");
   res = await call(V.listEbBills, { fromDate: "2026-11-01", toDate: "2026-11-30" });
   assert.strictEqual(res.body.data.summary.totalBills, 1);
+  // ✅ approver summary: Rental Manager → its pending + approved bills with amounts; CMD → none here
+  res = await call(V.listEbBills, { approvalRole: 2, count: 1 });
+  ok(res);
+  const rm = res.body.data.summary;
+  assert.deepStrictEqual(
+    { pending: rm.pending, pendingAmount: rm.pendingAmount, approved: rm.approved, approvedAmount: rm.approvedAmount },
+    { pending: 1, pendingAmount: 4800, approved: 1, approvedAmount: 2500 },
+  );
+  res = await call(V.listEbBills, { approvalRole: 3 });
+  assert.strictEqual(res.body.data.summary.totalBills, 0);
+  assert.strictEqual(res.body.data.summary.approvedAmount, 0);
+  // ✅ search (SC No. / meter / site / media code / applicant / ref No. of the line)
+  res = await call(V.listEbBills, { search: "04-999" });
+  ok(res);
+  assert.ok(res.body.data.list.length >= 1 && res.body.data.list.every((b) => b.serviceConnectionNumber === "04-999"));
+  res = await call(V.listEbBills, { search: "no-such-line-xyz" });
+  assert.strictEqual(res.body.data.list.length, 0);
 });
 
 test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, License & EB to / cc", () => {

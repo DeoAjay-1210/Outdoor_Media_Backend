@@ -42,7 +42,7 @@ const requestSummary = (r) => {
 const paid = (b) => ["Pending", "Approved", "Existing"].includes(b?.status);
 
 // ─────────────────────────────────────────────────────────────
-// 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType, withDetails
+// 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType (one or "4,6"), withDetails
 // ─────────────────────────────────────────────────────────────
 const listEbConnections = async (req, res) => {
   try {
@@ -62,10 +62,11 @@ const listEbConnections = async (req, res) => {
       if (![1, 2].includes(t)) throw badRequest("entryType must be 1 (New) or 2 (Existing)");
       filter.entryType = t;
     }
-    let statusType = null;
+    // ✅ CHANGED — one status (4) or several: "4,6" / [4, 6]
+    let statusTypes = null;
     if (isSent(body.ebStatusType)) {
-      statusType = Number(body.ebStatusType);
-      if (!E.EB_STATUS_TYPES[statusType]) throw badRequest("ebStatusType must be 1 to 8");
+      statusTypes = String(body.ebStatusType).split(",").map((s) => Number(s.trim()));
+      if (statusTypes.some((t) => !E.EB_STATUS_TYPES[t])) throw badRequest("ebStatusType must be 1 to 8");
     }
     const search = String(body.search ?? "").trim();
     if (search) {
@@ -112,7 +113,7 @@ const listEbConnections = async (req, res) => {
     Object.keys(split).forEach((k) => (split[k] = round2(split[k])));
     dashboard.totalSpend = round2(Object.values(split).reduce((a, b) => a + b, 0));
 
-    let rows = statusType ? lines.filter((l) => E.ebStatusTypeOf(l) === statusType) : lines;
+    let rows = statusTypes ? lines.filter((l) => statusTypes.includes(E.ebStatusTypeOf(l))) : lines;
     rows = [...rows].sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
     const list = rows.slice((pageNumber - 1) * count, pageNumber * count).map((l) => {
@@ -254,7 +255,7 @@ const getEbConnectionDetail = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 13 — bill list   body: pageNumber, count, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate
+// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate
 // ─────────────────────────────────────────────────────────────
 const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
 const listEbBills = async (req, res) => {
@@ -269,6 +270,19 @@ const listEbBills = async (req, res) => {
     if (isSent(body.mediaId)) {
       if (!isId(body.mediaId)) throw badRequest("mediaId is not valid");
       filter.mediaId = oid(body.mediaId);
+    }
+    // ✅ NEW — search: site name / media code / SC No. / meter No. / applicant / ref No. of the line
+    const search = String(body.search ?? "").trim();
+    if (search) {
+      const rx = new RegExp(escapeRegex(search), "i");
+      filter.$or = [
+        { "application.applicantName": rx },
+        { "application.applicationReferenceNo": rx },
+        { "connection.serviceConnectionNumber": rx },
+        { "connection.meterNumber": rx },
+        { "faces.mediaCode": rx },
+        { mediaName: rx },
+      ];
     }
     const status = String(body.status ?? "").trim();
     if (status && !BILL_STATUSES.includes(status)) throw badRequest(`status must be one of ${BILL_STATUSES.join(", ")}`);
@@ -290,14 +304,23 @@ const listEbBills = async (req, res) => {
     if (fromDate) rows = rows.filter((b) => new Date(b.billToDate) >= fromDate);
     if (toDate) rows = rows.filter((b) => new Date(b.billFromDate) <= toDate);
 
-    const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0 };
+    // ✅ CHANGED — + pendingAmount / approvedAmount (with approvalRole 2 / 3 = that approver's pending + approved bills)
+    const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0, pendingAmount: 0, approvedAmount: 0 };
     rows.forEach((b) => {
       summary.totalAmount += Number(b.amount) || 0;
-      if (b.status === "Pending") summary.pending += 1;
-      if (b.status === "Approved") summary.approved += 1;
+      if (b.status === "Pending") {
+        summary.pending += 1;
+        summary.pendingAmount += Number(b.amount) || 0;
+      }
+      if (b.status === "Approved") {
+        summary.approved += 1;
+        summary.approvedAmount += Number(b.amount) || 0;
+      }
       if (b.status === "Rejected") summary.rejected += 1;
     });
     summary.totalAmount = round2(summary.totalAmount);
+    summary.pendingAmount = round2(summary.pendingAmount);
+    summary.approvedAmount = round2(summary.approvedAmount);
     rows.sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
     const totalCount = rows.length;
     return successResponse(res, "EB bills fetched successfully", {
