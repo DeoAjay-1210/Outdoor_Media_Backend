@@ -3,7 +3,7 @@
 // mailtype "licensecmdapproval"). Sent when the CMD APPROVES:
 //   stage "application" — POST /admin/license-application-approval (action 1)
 //   stage "amount"      — POST /admin/license-amount-approval (action 1)
-// ✅ CHANGED — to / cc → .env LICENSE_EB_TO_EMAIL / LICENSE_EB_CC_EMAIL (not set → T0_EMail / CC_EMail); CMD_APPROVAL_MAIL on +
+// ✅ CHANGED — to / cc → .env LICENSE_TO_EMAIL / LICENSE_CC_EMAIL (not set → T0_EMail / CC_EMail); CMD_APPROVAL_MAIL on +
 // MAIL_MODE production → sent, otherwise skipped. URL: .env LICENSE_CMD_MAIL_URL.
 // Other Amount → total only (no per-person distribution in the mail).
 // A mail failure never fails the approval.
@@ -97,7 +97,7 @@ async function buildLicenseCmdMailPayload({ stage, application = null, request =
   };
   return {
     mailtype: LICENSE_CMD_MAIL_TYPE,
-    ...recipientFields(), // ✅ CHANGED — License & EB to / cc (LICENSE_EB_TO_EMAIL / LICENSE_EB_CC_EMAIL)
+    ...recipientFields("license"), // ✅ CHANGED — License to / cc (LICENSE_TO_EMAIL / LICENSE_CC_EMAIL)
     data,
   };
 }
@@ -110,7 +110,7 @@ async function sendLicenseCmdMail(input) {
   if (mailMode !== "production") return { ...base, message: `Mail skipped (MAIL_MODE=${mailMode}) — not sent` };
   try {
     const mailPayload = await buildLicenseCmdMailPayload(input);
-    if (!mailPayload.to.length) return { ...base, message: `Mail skipped (${licenseEbMailRecipients().toKey} not set) — not sent` };
+    if (!mailPayload.to.length) return { ...base, message: `Mail skipped (${licenseEbMailRecipients("license").toKey} not set) — not sent` };
     const url = process.env.LICENSE_CMD_MAIL_URL || DEFAULT_LICENSE_CMD_MAIL_URL;
     const response = await axios.post(url, mailPayload, { headers: { "Content-Type": "application/json" } });
     const sent = !!(response.data && (response.data.status === "success" || response.data.success === true));

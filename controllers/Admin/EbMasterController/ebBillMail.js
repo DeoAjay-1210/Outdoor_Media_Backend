@@ -4,7 +4,7 @@
 //   amount < 5000 → approved by Rental Manager, ≥ 5000 → approved by CMD.
 // No CMD wording / CMD header image in this mail (approver role name only).
 // Meter photo goes as the attachment.
-// Rules: to / cc → .env LICENSE_EB_TO_EMAIL / LICENSE_EB_CC_EMAIL (not set → T0_EMail / CC_EMail);
+// Rules: to / cc → .env EB_TO_EMAIL / EB_CC_EMAIL (not set → T0_EMail / CC_EMail);
 // CMD_APPROVAL_MAIL on + MAIL_MODE production → sent, otherwise skipped. URL: .env EB_BILL_MAIL_URL.
 // A mail failure never fails the approval.
 // ─────────────────────────────────────────────────────────────
@@ -27,13 +27,14 @@ function buildEbBillMailPayload({ line, bill }) {
   const approverStep = (b.approvalSteps || []).find((s) => Number(s.role) === Number(b.approvalRole)) || {};
   return {
     mailtype: EB_BILL_MAIL_TYPE,
-    ...recipientFields(),
+    ...recipientFields("eb"),
     data: {
       site: {
         mediaName: d.mediaName || first.mediaName || "",
         mediaCodes: faces.map((f) => f.mediaCode).filter(Boolean).join(", "),
         city: d.city || first.city || "",
-        fullAddress: [first.location, first.district, first.city, first.state].filter(Boolean).join(", "),
+        // ✅ CHANGED — the address entered in the application (e.g. "arapalayam"); not entered → the face address
+        fullAddress: String(d.application?.address || "").trim() || [first.location, first.district, first.city, first.state].filter(Boolean).join(", "),
         faces,
       },
       connection: {
@@ -68,7 +69,7 @@ async function sendEbBillMail(input) {
   if (mailMode !== "production") return { ...base, message: `Mail skipped (MAIL_MODE=${mailMode}) — not sent` };
   try {
     const mailPayload = buildEbBillMailPayload(input);
-    if (!mailPayload.to.length) return { ...base, message: `Mail skipped (${licenseEbMailRecipients().toKey} not set) — not sent` };
+    if (!mailPayload.to.length) return { ...base, message: `Mail skipped (${licenseEbMailRecipients("eb").toKey} not set) — not sent` };
     const url = process.env.EB_BILL_MAIL_URL || DEFAULT_EB_BILL_MAIL_URL;
     const response = await axios.post(url, mailPayload, { headers: { "Content-Type": "application/json" } });
     const sent = !!(response.data && (response.data.status === "success" || response.data.success === true));

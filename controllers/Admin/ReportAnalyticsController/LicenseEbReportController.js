@@ -18,7 +18,7 @@ const REPORT_ROLES = [1, 2, 3, 4, 5, 6, 7];
 const allowed = (req) => REPORT_ROLES.includes(Number(req.user?.userType));
 const nowIST = () => new Date(Date.now() + 330 * 60000);
 
-const FACES = "mediaDetails._id mediaDetails.mediaCode mediaDetails.mediaName mediaDetails.mediaType mediaDetails.city mediaDetails.status";
+const FACES = "mediaDetails._id mediaDetails.mediaCode mediaDetails.mediaName mediaDetails.mediaType mediaDetails.city mediaDetails.status mediaDetails.location mediaDetails.state mediaDetails.width mediaDetails.height mediaDetails.totalSqFt mediaDetails.frontView.filePath"; // ✅ + location / state / size / front view (Combined Sites popup)
 const LICENSE_VERSION = "requestType licenseNumber paymentType validFrom licenseValidTill licenseAmount otherAmount flagAmountEnabled flagAmount totalAmount issuedAt";
 const SELECT = {
   license: `mediaId mediaDetailId mediaCode mediaName city licenseStatus renewalCount ${LICENSE_VERSION} ${LICENSE_VERSION.split(" ").map((k) => `licenseHistory.${k}`).join(" ")}`,

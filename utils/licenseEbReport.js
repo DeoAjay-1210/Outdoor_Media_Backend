@@ -65,6 +65,13 @@ const faceIndex = (mediaDocs, f) => {
         mediaType: text(fc.mediaType).replace(/\s+/g, " "),
         city: text(fc.city),
         active: num(fc.status) === 1,
+        // ✅ NEW — only the Combined Sites popup reads these (faceRow leaves them out)
+        location: text(fc.location),
+        state: text(fc.state),
+        width: num(fc.width),
+        height: num(fc.height),
+        totalSqFt: num(fc.totalSqFt) || num(fc.width) * num(fc.height),
+        frontView: text(fc.frontView?.filePath),
       });
     }
   }
@@ -299,20 +306,54 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
   // ── coverage (selected faces) ──
   const activeFaces = new Map(); // face → its active lines' service connection numbers
   const progressFaces = new Set();
+  // ✅ NEW — the line that decides a face's category (its first active line, else its first in-progress line)
+  const activeLineOf = new Map();
+  const progressLineOf = new Map();
   for (const { d, faces } of picked) {
     for (const face of faces) {
-      if (d.lineStatus !== "Active") { progressFaces.add(face.mediaDetailId); continue; }
+      if (d.lineStatus !== "Active") {
+        progressFaces.add(face.mediaDetailId);
+        if (!progressLineOf.has(face.mediaDetailId)) progressLineOf.set(face.mediaDetailId, idOf(d._id));
+        continue;
+      }
       const scs = activeFaces.get(face.mediaDetailId) || [];
       if (text(d.connection?.serviceConnectionNumber)) scs.push(text(d.connection.serviceConnectionNumber));
       activeFaces.set(face.mediaDetailId, scs);
+      if (!activeLineOf.has(face.mediaDetailId)) activeLineOf.set(face.mediaDetailId, idOf(d._id));
     }
   }
-  const coverage = { totalFaces: 0, withEb: 0, inProgress: 0, noEb: 0, rows: [] };
+  // ✅ CHANGED — the faces of ONE EB line are ONE site ("Combined Sites (N)"): one row, counted once.
+  // Faces without a line stay one site each (as before).
+  const groups = new Map(); // key → { category, faces }
   for (const face of selected.values()) {
-    coverage.totalFaces += 1;
-    const category = activeFaces.has(face.mediaDetailId) ? "withEb" : progressFaces.has(face.mediaDetailId) ? "inProgress" : "noEb";
+    const id = face.mediaDetailId;
+    const category = activeFaces.has(id) ? "withEb" : progressFaces.has(id) ? "inProgress" : "noEb";
+    const key = category === "withEb" ? `line:${activeLineOf.get(id)}` : category === "inProgress" ? `line:${progressLineOf.get(id)}` : `face:${id}`;
+    if (!groups.has(key)) groups.set(key, { category, faces: [] });
+    groups.get(key).faces.push(face);
+  }
+  const uniq = (vals) => [...new Set(vals.filter(Boolean))];
+  const coverage = { totalFaces: 0, withEb: 0, inProgress: 0, noEb: 0, rows: [] };
+  for (const { category, faces } of groups.values()) {
+    coverage.totalFaces += 1; // sites (a combined site counts once)
     coverage[category] += 1;
-    coverage.rows.push({ ...faceRow(face), category, serviceConnectionNumbers: activeFaces.get(face.mediaDetailId) || [] });
+    const first = faces[0];
+    const scs = uniq(faces.flatMap((x) => activeFaces.get(x.mediaDetailId) || []));
+    if (faces.length === 1) {
+      coverage.rows.push({ ...faceRow(first), category, serviceConnectionNumbers: scs });
+      continue;
+    }
+    coverage.rows.push({
+      ...faceRow(first),
+      mediaCode: faces.map((x) => x.mediaCode).filter(Boolean).join(", "),
+      mediaName: `Combined Sites (${faces.length})`,
+      mediaType: uniq(faces.map((x) => x.mediaType)).join(", "),
+      city: uniq(faces.map((x) => x.city)).join(", "),
+      category,
+      serviceConnectionNumbers: scs,
+      // the faces of the combined site (+ location / state / size / front view for the popup)
+      sites: faces.map((x) => ({ ...faceRow(x), location: x.location, state: x.state, width: x.width, height: x.height, totalSqFt: x.totalSqFt, frontView: x.frontView })),
+    });
   }
   coverage.rows.sort((a, b) => a.mediaName.localeCompare(b.mediaName));
   const lineCounts = {

@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────
 const mongoose = require("mongoose");
 const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
+const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema"); // ✅ NEW — face size / front view
 const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
@@ -38,6 +39,49 @@ const requestSummary = (r) => {
     resubmitCount: r.resubmitCount || 0,
   };
 };
+// ✅ NEW — faces of the given lines for the "Combined Sites Details" popup: the stored face + size / front view
+// from the site (MediaOnboarding.mediaDetails). One query for all lines; the site lookup failing → stored face only.
+// Returns Map(lineId → [face]).
+const facesOfLines = async (lines) => {
+  const mediaIds = [...new Set(lines.map((l) => String(l.mediaId || "")).filter((id) => mongoose.isValidObjectId(id)))];
+  const byDetail = new Map();
+  if (mediaIds.length) {
+    try {
+      const medias = await MediaOnboarding.find({ _id: { $in: mediaIds } }).select("mediaDetails").lean();
+      (medias || []).forEach((m) => (m.mediaDetails || []).forEach((d) => byDetail.set(String(d._id), d)));
+    } catch (_) {
+      /* stored face only */
+    }
+  }
+  const out = new Map();
+  lines.forEach((l) => {
+    out.set(String(l._id), (l.faces || []).map((fc) => {
+      const d = byDetail.get(String(fc.mediaDetailId)) || {};
+      return {
+        mediaDetailId: fc.mediaDetailId,
+        mediaCode: fc.mediaCode || d.mediaCode || "",
+        mediaName: fc.mediaName || d.mediaName || "",
+        mediaType: fc.mediaType || d.mediaType || "",
+        location: fc.location || d.location || "",
+        city: fc.city || d.city || "",
+        state: fc.state || d.state || "",
+        width: Number(d.width) || 0,
+        height: Number(d.height) || 0,
+        totalSqFt: Number(d.totalSqFt) || (Number(d.width) || 0) * (Number(d.height) || 0),
+        frontView: d.frontView?.filePath || "",
+      };
+    }));
+  });
+  return out;
+};
+
+// ✅ NEW — bill rows + faces of their line (Combined Sites Details popup)
+const withBillFaces = async (pageRows, lines) => {
+  const ids = new Set(pageRows.map((b) => String(b.ebConnectionId)));
+  const facesById = await facesOfLines(lines.filter((l) => ids.has(String(l._id))));
+  return pageRows.map((b) => ({ ...b, faces: facesById.get(String(b.ebConnectionId)) || [] }));
+};
+
 // ✅ CHANGED — dashboard spend counts Pending + Approved + Existing (Rejected left out)
 const paid = (b) => ["Pending", "Approved", "Existing"].includes(b?.status);
 
@@ -116,7 +160,9 @@ const listEbConnections = async (req, res) => {
     let rows = statusTypes ? lines.filter((l) => statusTypes.includes(E.ebStatusTypeOf(l))) : lines;
     rows = [...rows].sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
-    const list = rows.slice((pageNumber - 1) * count, pageNumber * count).map((l) => {
+    const pageRows = rows.slice((pageNumber - 1) * count, pageNumber * count);
+    const facesById = await facesOfLines(pageRows); // ✅ NEW
+    const list = pageRows.map((l) => {
       const st = E.ebStatusTypeOf(l);
       const last = [...(l.bills || [])].sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate))[0];
       const row = {
@@ -126,7 +172,7 @@ const listEbConnections = async (req, res) => {
         mediaId: l.mediaId,
         mediaName: l.mediaName || "",
         mediaCodes: (l.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", "),
-        faces: (l.faces || []).map((f) => ({ mediaDetailId: f.mediaDetailId, mediaCode: f.mediaCode || "", mediaName: f.mediaName || "" })),
+        faces: facesById.get(String(l._id)) || [], // ✅ CHANGED — + type / location / city / state / size / front view
         applicantName: l.application?.applicantName || "",
         applicationReferenceNo: l.application?.applicationReferenceNo || "",
         serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
@@ -242,8 +288,10 @@ const getEbConnectionDetail = async (req, res) => {
     const l = await EbMaster.findById(body.ebConnectionId).lean();
     if (!l) throw notFound("EB line not found");
     const bills = [...(l.bills || [])].sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate));
+    const facesById = await facesOfLines([l]); // ✅ NEW
     return successResponse(res, "EB line detail fetched successfully", {
       ...toEbResponse(l),
+      faces: facesById.get(String(l._id)) || [], // ✅ CHANGED — + size / front view
       bills: bills.map((b) => toBillResponse(b, l)),
       billSummary: billSummaryOf(bills),
       approvalHistory: buildApprovalHistory(l),
@@ -326,7 +374,7 @@ const listEbBills = async (req, res) => {
     return successResponse(res, "EB bills fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
       summary,
-      list: rows.slice((pageNumber - 1) * count, pageNumber * count),
+      list: await withBillFaces(rows.slice((pageNumber - 1) * count, pageNumber * count), lines), // ✅ CHANGED — + faces
     }, 200);
   } catch (error) {
     return fail(res, error);

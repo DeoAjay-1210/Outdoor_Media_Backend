@@ -24,10 +24,10 @@ const LEDGER_LIB = {
 
 // Roles 1-4 (Rental Executive, Rental Manager, CMD, Other/view-only).
 // Deliberately stricter than the dashboard's helper, which also admits role 5.
-const ALLOWED_ROLES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 5 Accounts, 6 Admin
+const ALLOWED_ROLES = [1, 2, 3, 4, 5, 6, 7]; // ✅ CHANGED — + 5 Accounts, 6 Admin; ✅ + 7 License & EB Executive (every user type)
 const allowedRole = (req) => ALLOWED_ROLES.includes(Number(req.user?.userType));
 // ✅ NEW — /report-analytics/overview only: every role (1-5)
-const OVERVIEW_ROLES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 6 Admin
+const OVERVIEW_ROLES = [1, 2, 3, 4, 5, 6, 7]; // ✅ CHANGED — + 6 Admin, + 7
 // ✅ NEW — License & EB Executive (7): only /report-analytics/overview and /report-analytics/rent
 const LICENSE_EB_ROLE = 7;
 const overviewAllowedRole = (req) => OVERVIEW_ROLES.includes(Number(req.user?.userType)) || Number(req.user?.userType) === LICENSE_EB_ROLE; // ✅ CHANGED — + 7

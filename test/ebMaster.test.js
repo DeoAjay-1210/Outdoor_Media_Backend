@@ -42,7 +42,7 @@ const media = {
   _id: MEDIA_ID,
   mediaName: "Anna Nagar Site",
   mediaDetails: [
-    { _id: F1, mediaCode: "CHN-0012-A", mediaName: "Face A", city: "Chennai", location: "Anna Nagar", state: "TN" },
+    { _id: F1, mediaCode: "CHN-0012-A", mediaName: "Face A", city: "Chennai", location: "Anna Nagar", state: "TN", width: 40, height: 20, totalSqFt: 800, frontView: { filePath: "https://cdn/f1.jpg" } },
     { _id: F2, mediaCode: "CHN-0012-B", mediaName: "Face B", city: "Chennai" },
     { _id: F3, mediaCode: "CHN-0012-C", mediaName: "Face C", city: "Chennai" },
   ],
@@ -53,6 +53,7 @@ let store;
 const asDoc = (o) => Object.assign(o, { async save() { return this; }, markModified() {}, toObject() { const { save, markModified, toObject, ...rest } = this; return JSON.parse(JSON.stringify(rest), (k, v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? new Date(v) : v)); } });
 const stubs = () => [
   [MediaOnboarding, "findById", () => q(media)],
+  [MediaOnboarding, "find", () => q([media])], // ✅ NEW — face size / front view
   [EbMaster, "create", async (o) => { const d = asDoc({ _id: oid(), ...o }); store.push(d); return d; }],
   [EbMaster, "findById", (id) => q(store.find((d) => String(d._id) === String(id)) || null)],
   [EbMaster, "findOne", (f) => q(store.find((d) => (d.bills || []).some((b) => String(b._id) === String(f["bills._id"]))) || null)],
@@ -151,6 +152,13 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   // receipt shows in the list row
   const lr = (await call(V.listEbConnections, { ebStatusType: 3 })).body.data.list.find((r) => String(r.ebConnectionId) === id);
   assert.deepStrictEqual([lr.receipt.receiptNo, lr.receipt.receiptAmount, lr.receipt.receiptPDF.originalName], ["R-55021", 1800, "r.pdf"]);
+  // ✅ NEW — faces carry size / front view of the site face (Combined Sites Details popup): list, detail, bill list
+  const f1 = (faces) => faces.find((x) => x.mediaCode === "CHN-0012-A");
+  assert.strictEqual(lr.faces.length, 2);
+  assert.deepStrictEqual([f1(lr.faces).width, f1(lr.faces).height, f1(lr.faces).totalSqFt, f1(lr.faces).frontView, f1(lr.faces).mediaName], [40, 20, 800, "https://cdn/f1.jpg", "Face A"]);
+  assert.deepStrictEqual([f1(det.faces).width, f1(det.faces).frontView], [40, "https://cdn/f1.jpg"]);
+  const f2 = lr.faces.find((x) => x.mediaCode === "CHN-0012-B");
+  assert.deepStrictEqual([f2.width, f2.frontView], [0, ""]);
 
   // Step 4 / 5
   res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } });
@@ -199,6 +207,11 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   const pa = buildEbCmdMailPayload({ stage: "application", line: store.find((d) => String(d._id) === id) });
   assert.strictEqual(pa.data.application.documents.length, 5);
   assert.strictEqual(pa.data.site.mediaCodes, "CHN-0012-A, CHN-0012-B");
+  // ✅ NEW — Site Information address = the application address (not the face location)
+  assert.strictEqual(pa.data.site.fullAddress, "12, Anna Salai");
+  const noAddr = { ...store.find((d) => String(d._id) === id).toObject() };
+  noAddr.application = { ...noAddr.application, address: "" };
+  assert.strictEqual(buildEbCmdMailPayload({ stage: "application", line: noAddr }).data.site.fullAddress, "Anna Nagar, Chennai, TN");
 });
 
 test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) + list / detail / bill list", async () => {
@@ -282,6 +295,7 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   res = await call(V.listEbBills, { approvalRole: 2, status: "Pending" });
   ok(res);
   assert.strictEqual(res.body.data.list.length, 1);
+  assert.ok(res.body.data.list[0].faces.length >= 1 && res.body.data.list[0].faces.every((x) => x.mediaCode && "width" in x && "frontView" in x)); // ✅ NEW
   assert.strictEqual(res.body.data.list[0].serviceConnectionNumber, "04-999");
   res = await call(V.listEbBills, { fromDate: "2026-11-01", toDate: "2026-11-30" });
   assert.strictEqual(res.body.data.summary.totalBills, 1);
@@ -306,7 +320,7 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
 
 test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, License & EB to / cc", () => {
   const { buildEbBillMailPayload } = require("../controllers/Admin/EbMasterController/ebBillMail");
-  const keys = ["LICENSE_EB_TO_EMAIL", "LICENSE_EB_CC_EMAIL", "T0_EMail", "CC_EMail"];
+  const keys = ["EB_TO_EMAIL", "EB_CC_EMAIL", "LICENSE_TO_EMAIL", "LICENSE_CC_EMAIL", "T0_EMail", "CC_EMail"];
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   try {
     const line = {
@@ -321,8 +335,9 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
       approvalSteps: [{ role: 7, status: "Approved" }, { role: 2, status: "Approved", remark: "ok" }],
     };
     // own License & EB keys
-    process.env.LICENSE_EB_TO_EMAIL = "a@x.com, b@x.com";
-    process.env.LICENSE_EB_CC_EMAIL = "";
+    process.env.EB_TO_EMAIL = "a@x.com, b@x.com";
+    process.env.EB_CC_EMAIL = "";
+    process.env.LICENSE_TO_EMAIL = "lic@x.com"; // license key must not leak into the EB mail
     process.env.T0_EMail = "old@x.com";
     let p = buildEbBillMailPayload({ line, bill });
     assert.strictEqual(p.mailtype, "ebbillapproval");
@@ -331,12 +346,14 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
     assert.strictEqual(p.data.approvedByRole, "Rental Manager");
     assert.strictEqual(p.data.approvalRemark, "ok");
     assert.strictEqual(p.data.bill.meterPhoto, "https://cdn/meter.jpg");
+    assert.strictEqual(p.data.site.fullAddress, "2nd Avenue, Chennai, TN"); // ✅ no application address → face address
+    assert.strictEqual(buildEbBillMailPayload({ line: { ...line, application: { applicantName: "Adinn", address: " arapalayam " } }, bill }).data.site.fullAddress, "arapalayam"); // ✅ NEW
     assert.strictEqual(p.data.bill.billFromDate, "15-10-2026");
     assert.strictEqual(p.data.connection.accountHolderName, "Adinn");
     assert.deepStrictEqual([p.data.connection.bankName, p.data.connection.accountNumber, p.data.connection.ifsc], ["SBI", "1234567890", "SBIN0001234"]);
     assert.ok(!/cmd/i.test(JSON.stringify(p.data)), "no CMD wording for a Rental Manager bill");
     // not set → T0_EMail / CC_EMail
-    delete process.env.LICENSE_EB_TO_EMAIL;
+    delete process.env.EB_TO_EMAIL;
     process.env.CC_EMail = "cc@x.com";
     p = buildEbBillMailPayload({ line, bill: { ...bill, approvalRole: 3 } });
     assert.deepStrictEqual([p.to, p.cc], [["old@x.com"], ["cc@x.com"]]);

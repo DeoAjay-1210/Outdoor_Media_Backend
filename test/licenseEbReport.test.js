@@ -10,7 +10,7 @@ const f = { fy: 2026, start: D("2026-04-01"), end: new Date(Date.UTC(2027, 2, 31
 
 const media = [
   { _id: "m1", mediaDetails: [
-    { _id: "f1", mediaCode: "C1", mediaName: "Site One", mediaType: "Hoarding", city: "Coimbatore", status: 1 },
+    { _id: "f1", mediaCode: "C1", mediaName: "Site One", mediaType: "Hoarding", city: "Coimbatore", status: 1, location: "Gandhipuram", state: "TN", width: 40, height: 20, frontView: { filePath: "https://cdn/f1.jpg" } },
     { _id: "f2", mediaCode: "C2", mediaName: "Site One B", mediaType: "Hoarding", city: "Coimbatore", status: 1 },
   ] },
   { _id: "m2", mediaDetails: [
@@ -76,8 +76,11 @@ test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, mis
   ];
   const r = computeEbReport({ media, lines }, f, today);
   const { rows: covRows, ...cov } = r.coverage;
-  assert.deepStrictEqual(cov, { totalFaces: 4, withEb: 2, inProgress: 2, noEb: 0 });
-  assert.deepStrictEqual(covRows.map((x) => [x.mediaCode, x.category, x.serviceConnectionNumbers]), [["C1", "withEb", ["SC-1"]], ["C2", "withEb", ["SC-1"]], ["M1", "inProgress", []], ["M2", "inProgress", []]]);
+  assert.deepStrictEqual(cov, { totalFaces: 3, withEb: 1, inProgress: 2, noEb: 0 }); // ✅ CHANGED — f1 + f2 (one EB line) = one combined site
+  assert.deepStrictEqual(covRows.map((x) => [x.mediaName, x.mediaCode, x.category, x.serviceConnectionNumbers]), [["Combined Sites (2)", "C1, C2", "withEb", ["SC-1"]], ["Site Two", "M1", "inProgress", []], ["Site Two B", "M2", "inProgress", []]]);
+  assert.deepStrictEqual(covRows[0].sites.map((x) => x.mediaCode), ["C1", "C2"]);
+  assert.deepStrictEqual(covRows[0].sites[0], { mediaId: "m1", mediaDetailId: "f1", mediaType: "Hoarding", mediaCode: "C1", mediaName: "Site One", city: "Coimbatore", location: "Gandhipuram", state: "TN", width: 40, height: 20, totalSqFt: 800, frontView: "https://cdn/f1.jpg" });
+  assert.strictEqual(covRows[1].location, undefined); // single-site rows unchanged
   const { rows: lineRows, ...lineCounts } = r.lines;
   assert.deepStrictEqual(lineCounts, { total: 3, active: 1, inProgress: 2, existing: 1 });
   assert.deepStrictEqual(lineRows.map((x) => [x.mediaName, x.lineStatus, x.entryType, x.bills]), [["Rejected line", "In Progress", "New", 0], ["Site One", "Active", "Existing", 3], ["Site Two", "In Progress", "New", 0]]);
