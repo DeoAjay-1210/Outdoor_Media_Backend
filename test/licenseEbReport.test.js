@@ -83,14 +83,16 @@ test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, mis
   assert.strictEqual(covRows[1].location, undefined); // single-site rows unchanged
   const { rows: lineRows, ...lineCounts } = r.lines;
   assert.deepStrictEqual(lineCounts, { total: 3, active: 1, inProgress: 2, existing: 1 });
-  assert.deepStrictEqual(lineRows.map((x) => [x.mediaName, x.lineStatus, x.entryType, x.bills]), [["Rejected line", "In Progress", "New", 0], ["Site One", "Active", "Existing", 3], ["Site Two", "In Progress", "New", 0]]);
+  assert.deepStrictEqual(lineRows.map((x) => [x.mediaName, x.lineStatus, x.entryType, x.bills]), [["Combined Sites (2)", "Active", "Existing", 3], ["Rejected line", "In Progress", "New", 0], ["Site Two", "In Progress", "New", 0]]); // ✅ CHANGED — E1 feeds 2 sites
+  assert.deepStrictEqual(lineRows[0].sites.map((x) => [x.mediaCode, x.mediaName, x.location]), [["C1", "Site One", "Gandhipuram"], ["C2", "Site One B", ""]]); // ✅ NEW
+  assert.strictEqual(lineRows[2].sites, undefined); // single site: no list
   assert.deepStrictEqual(r.bills.rows.map((x) => [x.billToDate, x.category, x.approver, x.amount]), [["2026-10-31", "pendingManager", "Rental Manager", 2000], ["2026-09-30", "pendingCmd", "CMD", 6000], ["2026-08-31", "approved", "Rental Manager", 2500]]);
   assert.deepStrictEqual(r.bills.cards.total, { bills: 3, amount: 10500, units: 490 });
   assert.deepStrictEqual(r.bills.cards.approved, { bills: 1, amount: 2500, units: 100 });
   assert.deepStrictEqual(r.bills.cards.pendingCmd, { bills: 1, amount: 6000, units: 300 });
   assert.deepStrictEqual(r.bills.cards.pendingManager, { bills: 1, amount: 2000, units: 90 });
   assert.strictEqual(r.bills.perUnit, 21.43);
-  assert.deepStrictEqual(r.bills.topSites.map((s) => [s.mediaName, s.amount, s.mediaCodes]), [["Site One", 10500, ["C1", "C2"]]]);
+  assert.deepStrictEqual(r.bills.topSites.map((s) => [s.mediaName, s.amount, s.mediaCodes]), [["Combined Sites (2)", 10500, ["C1", "C2"]]]);
   assert.deepStrictEqual(r.missingBills.rows.map((x) => [x.serviceConnectionNumber, x.lastBillTo, x.daysSince]), [["SC-1", "2026-10-31", 37]]);
   assert.deepStrictEqual(r.newConnections.stages.filter((s) => s.lines).map((s) => [s.type, s.lines]), [[4, 1]]); // rejected line left out
   assert.deepStrictEqual(r.newConnections.cost, { lines: 1, applicationFee: 1500, advanceAmount: 0, balanceAmount: 0, grandTotal: 1500 });

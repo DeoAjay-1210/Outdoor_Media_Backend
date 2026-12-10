@@ -282,12 +282,17 @@ const ebStageOf = (d) => {
 };
 
 const lineCodes = (d) => [...new Set((d.faces || []).map((fc) => text(fc.mediaCode)).filter(Boolean))];
+// ✅ NEW — one face of a combined site, for the Combined Sites popup (+ location / state / size / front view)
+const siteInfo = (x) => ({ ...faceRow(x), location: x.location, state: x.state, width: x.width, height: x.height, totalSqFt: x.totalSqFt, frontView: x.frontView });
+
 const lineRow = (d, faces) => {
   const first = faces[0] || {};
+  const combined = faces.length > 1; // ✅ NEW — a line feeding two or more sites: "Combined Sites (N)" + its sites
   return {
     ebLineId: idOf(d._id),
     mediaId: idOf(d.mediaId),
-    mediaName: text(d.mediaName) || first.mediaName || text(d.faces?.[0]?.mediaName),
+    mediaName: combined ? `Combined Sites (${faces.length})` : text(d.mediaName) || first.mediaName || text(d.faces?.[0]?.mediaName),
+    ...(combined ? { sites: faces.map(siteInfo) } : {}),
     mediaCodes: lineCodes(d).length ? lineCodes(d) : faces.map((x) => x.mediaCode).filter(Boolean),
     city: first.city || text(d.city),
     serviceConnectionNumber: text(d.connection?.serviceConnectionNumber),
@@ -352,7 +357,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
       category,
       serviceConnectionNumbers: scs,
       // the faces of the combined site (+ location / state / size / front view for the popup)
-      sites: faces.map((x) => ({ ...faceRow(x), location: x.location, state: x.state, width: x.width, height: x.height, totalSqFt: x.totalSqFt, frontView: x.frontView })),
+      sites: faces.map(siteInfo),
     });
   }
   coverage.rows.sort((a, b) => a.mediaName.localeCompare(b.mediaName));
