@@ -11,6 +11,7 @@
  * Status: Saved | Waiting for UTR | Needs review.   UTR column: the saved UTR, "Cash" for a saved Cash payment, "-" while open.
  */
 const { evaluateGroup, billField, isValidBill } = require("./pendingUtrBills");
+const { expectedCashLine } = require("./cashFormat");
 const { evaluateArrearsGroup } = require("./pendingArrearsUtrBills");
 const { storedPayments } = require("./utrCorrection");
 const { effectiveWithGst } = require("./rentRevisionArrears");
@@ -36,6 +37,7 @@ const istDayStart = (ymd) => Date.parse(`${ymd}T00:00:00+05:30`);
 
 /** What an error / review code of the Gmail run log means, in plain English. */
 const MESSAGES = {
+  cash_format_wrong: "The Cash mail is not in the correct format",
   utr_not_found: "No UTR in the reply yet (no reply received, or the reply has no UTR line)",
   bill_not_found: "No Gmail mail found for this Bill Number",
   multiple_review_required: "More than one Gmail conversation for this Bill Number - manual review",
@@ -309,7 +311,7 @@ async function buildUtrTracker(opts = {}, deps = {}) {
     const Log = deps.Log || require("../models/Admin/GmailUtrLogSchema");
     const nos = [...new Set(out.map((r) => r.billNumber))];
     if (nos.length) {
-      const logs = await Log.find({ billNumber: { $in: nos }, dryRun: false }).sort({ createdAt: -1 }).select("billNumber status reason createdAt replyLines").lean();
+      const logs = await Log.find({ billNumber: { $in: nos }, dryRun: false }).sort({ createdAt: -1 }).select("billNumber status reason createdAt replyLines cashProblems").lean();
       logs.forEach((l) => latest.has(l.billNumber) || latest.set(l.billNumber, l));
     }
   } catch (_) { /* a missing log never breaks the report */ }
@@ -320,6 +322,7 @@ async function buildUtrTracker(opts = {}, deps = {}) {
     let status = "Saved";
     let code = "";
     let format = "-";
+    let wrong = [];
     if (r._open) {
       const blockedBill = !r._eligible;
       const logReview = log && REVIEW_STATUSES.has(log.status);
@@ -331,11 +334,12 @@ async function buildUtrTracker(opts = {}, deps = {}) {
         format = replyFormat({ flow: r.flow, word: r._word, single: r._single, hold: r._hold, part: r._part, mode: r.paymentMode, name: r.landlordName, paired: r._paired, siteCode: r.siteCode });
       }
       if (!code && !log) code = "not_checked_yet";
+      if (r.paymentMode === "Cash" && !r._paired && log && log.reason === code) wrong = [...new Set((log.cashProblems || []).flatMap((w) => w.problems || []))];
     }
     const line = r._open ? format : savedLine(r);
     return {
       ...r, status, code,
-      errorText: r._open ? (code === "not_checked_yet" ? "Not checked in Gmail yet" : explain(code)) : "",
+      errorText: r._open ? (code === "not_checked_yet" ? "Not checked in Gmail yet" : explain(code) + (wrong.length ? `: ${wrong.join("; ")}` : "")) : "",
       line: line === "-" || line.startsWith("AUTO") ? "" : line, // the Cash part of a Cash + Online landlord is automatic: no line to write
       example: r._open ? exampleOf(format, r._part) : "",
     };
@@ -387,7 +391,15 @@ async function buildUtrTracker(opts = {}, deps = {}) {
       "Error": soft ? `Waiting for the ${waitingFor} UTR - the reply used a landlord name that is not on this bill` : uniq(open.map((p) => p.errorText)).join("\n"),
       // a bill that needs review: show what Finance ACTUALLY replied (e.g. "Dhoni - UTR : …"), not the format that was expected
       "Reply Format (exact)": status === "Needs review" && (latest.get(billNumber) || {}).replyLines && latest.get(billNumber).replyLines.length ? latest.get(billNumber).replyLines.join("\n") : uniq(list.map((p) => p.line)).join("\n"),
-      "Reply Example": uniq(open.map((p) => p.example)).join("\n"),
+      "Reply Example": (() => {
+        const cash = open.filter((p) => p.paymentMode === "Cash" && !p._paired && String(p.line || "") === "");
+        const others = uniq(open.map((p) => p.example));
+        if (!cash.length) return others.join("\n");
+        const codes = uniq(cash.flatMap((p) => String(p.siteCode).split(", ")));
+        const names = uniq(cash.flatMap((p) => String(p.siteName).split(" | ")));
+        const line = expectedCashLine({ amount: cash.reduce((t, p) => t + num(p.amount), 0), names: uniq(cash.map((p) => p.landlordName)), sites: codes.map((c, i) => ({ code: c, name: names[i] || names[0] })) });
+        return [...others, line].join("\n");
+      })(),
       "Error Code": soft ? "" : uniq(open.map((p) => p.code).filter((c) => c !== "not_checked_yet")).join(", "),
       _monthKey: first.monthKey, _monthMs: monthDate(first.monthKey), _approvedMs: first.approvedMs || 0,
     });

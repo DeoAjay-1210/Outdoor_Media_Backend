@@ -258,3 +258,13 @@ test("T23. export from / to = BILL month: a November request lists November bill
   const aoa = XLSX.utils.sheet_to_json(XLSX.read(trackerWorkbook({ ...nov, rows: [] }), { type: "buffer" }).Sheets["UTR Tracker"], { header: 1, defval: "" });
   assert.equal(aoa[1][0], "Bill Month: November 2026");
 });
+
+test("T20. a Cash mail in a wrong format: Needs review, the Error says what is wrong, the Example is the correct line with the Site Code", async () => {
+  const cashO = (id, name) => owner(id, name, { paymentCategory: 1, onlineAmount: 0, cashAmount: 5000 });
+  const log = { billNumber: BILL, status: "ambiguous_mapping", reason: "cash_format_wrong", createdAt: new Date("2026-11-10T04:00:00Z"), replyLines: ["Cash 10,000 paid to A and B (10/11/2026)"], cashProblems: [{ line: "x", problems: ['The words "given to" are missing'] }] };
+  const r = (await run([media({ landOwners: [cashO("o1", "Landlord1"), cashO("o2", "Landlord2")] })], [log])).rows[0];
+  assert.equal(r["Status"], "Needs review");
+  assert.match(r["Error"], /not in the correct format: The words "given to" are missing/);
+  assert.equal(r["Reply Format (exact)"], "Cash 10,000 paid to A and B (10/11/2026)");
+  assert.equal(r["Reply Example"], "Cash 10,000/- given to Landlord1, Landlord2 (DD/MM/YYYY) for Kasi Theatre (ADINCHN0188)");
+});

@@ -92,8 +92,9 @@ test("C5. 'Reply like this' lines follow the bill: several landlords, GST hold, 
     "JESURAJA S - UTR : <UTR number>",
     "JESURAJA S - GST - UTR : <UTR number>", // GST hold, GST landlord
     "RAVI P - UTR : <UTR number>", // Cash + Online → UTR line only
+    "Cash <amount>/- given to MURUGAN K (DD/MM/YYYY) for <site name> (<SITE CODE>)", // Cash-only → the Cash line
   ]);
-  assert.ok(r.notes.some((n) => n.includes("MURUGAN K (Cash): no line needed") && n.includes("MURUGAN K - Cash - Paid Date")));
+  assert.ok(!r.notes.some((n) => n.includes("MURUGAN K")));
   assert.ok(r.notes.some((n) => n.includes("RAVI P: Cash part is automatic")));
   // no GST hold → no GST line
   assert.deepEqual(expectedReplyLines({ landOwners: [owners[0]] }, [{ withGst: 2, gstAmount: 9000 }]).replyLines, ["JESURAJA S - UTR : <UTR number>"]);
@@ -241,4 +242,10 @@ test("C9. old errors: a failed post is reported with its reason", async () => {
   assert.equal(r.failed, 1);
   assert.equal(r.bills[0].status, "failed");
   assert.equal(r.bills[0].error, "404");
+});
+
+test("C6. wrong Cash mail format: what is wrong and the correct line with the Site Code are posted", () => {
+  const text = buildUtrErrorMessage(log({ reason: "cash_format_wrong", replyLines: ["Cash 50,000 paid to Jesuraja (09/12/2026)"], cashProblems: [{ line: "x", problems: ['The words "given to" are missing'] }] }), { ...media, landOwners: [{ name: "JESURAJA S", paymentCategory: 1 }] });
+  for (const part of ["The Cash mail is not in the correct format", "What is wrong", 'The words "given to" are missing', "Cash 50,000/- given to JESURAJA S (DD/MM/YYYY) for Anna Nagar 2nd Avenue (ADINCHN0045)", "You wrote"]) assert.ok(text.includes(part), "missing: " + part);
+  assert.ok(!text.includes("UTR number"));
 });

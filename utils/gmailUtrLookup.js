@@ -11,6 +11,7 @@ const { extractUtrFromThread, extractBillNumbers, findCandidates, stripQuoted, e
 const { extractExplicitPaymentDates, istDay } = require("./utrPaidDate");
 const { scopeThreadToBill } = require("./gmailReplyLink");
 const { collectBankRows } = require("./bankNarration");
+const { cashAttempts } = require("./cashFormat");
 const { extractLandlordUtrLines, extractRejectedUtrLines, parseApprovalMailLandlords, splitNameKind, classifyPaymentLabel, matchLandlord } = require("./landlordUtrParser");
 
 const BILL_NUMBER_FORMAT = /^[A-Za-z0-9][A-Za-z0-9\-\/]{5,39}$/;
@@ -76,8 +77,8 @@ const lookupLandlordUtrs = async (billNumber, maxResults = 10) => {
   // Cash handed over: "Cash <amount> given to <landlord> (<DD/MM/YYYY>)" (never read from the approval mail itself)
   const cashGivenTo = th.messages
     .filter((m) => m !== approval && !/Owner Name/i.test(stripQuoted(m.bodyText)))
-    .map((m) => ({ messageId: m.id, from: m.from, sentAt: m.sentAt || m.date, sentDate: istDay(m.sentAt || m.date), ...(m.explicitBill ? { billExplicit: true } : {}), lines: extractCashGivenTo(m.bodyText) }))
-    .filter((r) => r.lines.length > 0);
+    .map((m) => ({ messageId: m.id, from: m.from, sentAt: m.sentAt || m.date, sentDate: istDay(m.sentAt || m.date), ...(m.explicitBill ? { billExplicit: true } : {}), lines: extractCashGivenTo(m.bodyText), attempts: cashAttempts(m.bodyText) }))
+    .filter((r) => r.lines.length > 0 || r.attempts.length > 0);
   return {
     message: replies.length ? "Landlord UTR lines found (read-only, no database update)" : "Bill Number found, but no landlord UTR line in any reply",
     data: { ...common, threadId: th.id, extractionStatus: replies.length ? "found" : "utr_not_found", cashReplies, cashGivenTo, ...(replyLink && replyLink.commonUtrBills ? { commonUtrBills: replyLink.commonUtrBills } : {}), bankRows: bankRowsOf(bankMessages || th.messages, approval), ...(replyLink ? { replyLink } : {}), approvalMailLandlords: approval ? parseApprovalMailLandlords(approval.bodyText) : [], replies },
