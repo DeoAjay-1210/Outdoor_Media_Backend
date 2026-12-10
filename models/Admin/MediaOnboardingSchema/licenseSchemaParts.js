@@ -15,12 +15,12 @@ const licenseFileSchema = new mongoose.Schema(
   { _id: false },
 );
 
-// approval step: role 7 (License & EB Executive, auto Approved on submit) → role 3 (CMD)
+// approval step: role 7 (License & EB Executive, ✅ CHANGED — "Created" on submit; old records "Approved") → role 3 (CMD)
 const approvalStepSchema = new mongoose.Schema(
   {
     role: { type: Number, required: true },
     roleName: { type: String, default: "" },
-    status: { type: String, enum: ["Pending", "Approved", "Rejected"], default: "Pending" },
+    status: { type: String, enum: ["Pending", "Created", "Approved", "Rejected"], default: "Pending" }, // ✅ CHANGED — + Created
     by: { type: String, default: "" },
     byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
     at: { type: Date, default: null },

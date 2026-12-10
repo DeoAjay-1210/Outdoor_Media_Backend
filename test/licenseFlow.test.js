@@ -113,7 +113,12 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
   assert.deepStrictEqual(d.propertyOwners, [{ name: "Kumar" }, { name: "Selvi" }]);
   assert.strictEqual(d.documents.topoSketchPDF.originalName, "topoSketchPDF.pdf");
   assert.strictEqual(d.documents.noObjectionPDF, null); // optional
-  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[7, "Approved"], [3, "Pending"]]);
+  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[7, "Created"], [3, "Pending"]]); // ✅ submitter: Created, only CMD approves
+  // ✅ old records stored the submitter step as Approved → responses read Created; CMD step untouched
+  assert.deepStrictEqual(
+    H.presentSteps([{ role: 7, status: "Approved" }, { role: 3, status: "Approved" }]).map((s) => s.status),
+    ["Created", "Approved"],
+  );
   assert.strictEqual(d.nextAction, "Waiting for CMD approval (application)");
   assert.strictEqual(created.mediaCode, "ADINMDU050");
 
@@ -453,6 +458,8 @@ test("LF11 faceStage + list summary / filters", async () => {
     const expected = {
       totalLicenses: 2, activeLicenses: 1, expiringSoon: 1, expiredLicenses: 0, pendingAppApprovals: 1, pendingLicenseApprovals: 1,
       totalLicenseAmount: 96000, totalLicenseAmountSplit: { applicationAmount: 7000, licenseAmount: 74000, otherAmount: 10000, flagAmount: 5000 },
+      totalRecords: 4, approvedApplications: 1, rejectedApplications: 0, approvedLicenseRequests: 0, rejectedLicenseRequests: 0,
+      readyToIssue: 0, pendingLicenseAmount: 1, pendingApplicationAmount: 7000,
     };
     let dr = await call(V.listLicenseApplications, { body: {} }, dStubs);
     assert.deepStrictEqual(dr.body.data.dashboard, expected);
@@ -474,6 +481,50 @@ test("LF11 faceStage + list summary / filters", async () => {
     dr = await call(V.listLicenseApplications, { body: { search: "D4" } }, dStubs);
     assert.strictEqual(dr.body.data.dashboard.totalLicenses, 1);
     assert.strictEqual(dr.body.data.dashboard.totalLicenseAmount, 22000); // old license: its own applicationAmount
+  }
+
+  // ✅ CMD tabs (pendingApproval) + attribute filters + tab counts + dynamic filter options
+  {
+    const fA = oid(); const fB = oid(); const fC = oid();
+    const cApps = [
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fA, mediaCode: "C1", city: "Chennai", status: "Pending", applicationType: 1, createdAt: new Date("2026-05-01"), updatedAt: new Date(1) },
+      { _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fB, mediaCode: "C2", city: "Coimbatore", status: "Receipt Uploaded", applicationType: 4, createdAt: new Date("2025-05-01"), updatedAt: new Date(2) },
+    ];
+    const cReqs = [{ _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fB, requestType: "First", status: "Pending", totalAmount: 500, financialYearAmounts: [{ year: "2027-2028", amount: 500 }], requestedAt: new Date(3) }];
+    const cLics = [{ _id: oid(), mediaId: MEDIA_ID, mediaDetailId: fC, mediaCode: "C3", city: "Chennai", licenseStatus: 1, licenseAmount: 10, updatedAt: new Date(4) }];
+    lookupFaces = [{ mediaDetails: [
+      { _id: fA, mediaType: "Hoarding", state: "Tamil Nadu" },
+      { _id: fB, mediaType: "Unipole", state: "Tamil Nadu" },
+      { _id: fC, mediaType: "Hoarding", state: "Kerala" },
+    ] }];
+    const cStubs = [[LicenseApplication, "find", () => q(cApps)], [LicenseMaster, "find", () => q(cLics)], [LicenseAmountRequest, "find", () => q(cReqs)]];
+    const codes = async (body) => (await call(V.listLicenseApplications, { body }, cStubs)).body.data.list.map((r) => r.mediaCode || r.mediaDetailId);
+    let cr = await call(V.listLicenseApplications, { body: {} }, cStubs);
+    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 3, pendingApplication: 1, pendingAmount: 1 });
+    assert.deepStrictEqual(cr.body.data.filterOptions.cities, ["Chennai", "Coimbatore"]);
+    assert.deepStrictEqual(cr.body.data.filterOptions.states, ["Kerala", "Tamil Nadu"]);
+    assert.deepStrictEqual(cr.body.data.filterOptions.mediaTypes, ["Hoarding", "Unipole"]);
+    assert.deepStrictEqual(cr.body.data.filterOptions.financialYears, ["2025-2026", "2026-2027", "2027-2028"]);
+    assert.strictEqual(cr.body.data.dashboard.pendingLicenseAmount, 500);
+    const c2 = cr.body.data.list.find((r) => r.mediaCode === "C2");
+    assert.strictEqual(c2.state, "Tamil Nadu");
+    assert.strictEqual(c2.applicationTypeName, "Renewal Application");
+    assert.strictEqual(c2.pendingAmountApproval, true);
+    assert.deepStrictEqual(await codes({ pendingApproval: "application" }), ["C1"]);
+    assert.deepStrictEqual(await codes({ pendingApproval: "amount" }), ["C2"]);
+    assert.deepStrictEqual(await codes({ city: "chennai" }), ["C3", "C1"]);
+    assert.deepStrictEqual(await codes({ state: "Kerala" }), ["C3"]);
+    assert.deepStrictEqual(await codes({ mediaType: "Unipole" }), ["C2"]);
+    assert.deepStrictEqual(await codes({ type: "Hoarding", city: "Chennai", applicationType: 1 }), ["C1"]);
+    assert.deepStrictEqual(await codes({ financialYear: "2027-2028" }), ["C2"]);
+    assert.deepStrictEqual(await codes({ financialYear: "2026-2027" }), ["C1"]);
+    cr = await call(V.listLicenseApplications, { body: { city: "Chennai", pendingApproval: "application" } }, cStubs);
+    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 2, pendingApplication: 1, pendingAmount: 0 }); // filters narrow the badges, the tab does not
+    cr = await call(V.listLicenseApplications, { body: { pendingApproval: "x" } }, cStubs);
+    assert.strictEqual(cr.code, 400);
+    cr = await call(V.listLicenseApplications, { body: { applicationType: 9 } }, cStubs);
+    assert.strictEqual(cr.code, 400);
+    lookupFaces = null;
   }
 
   // ✅ mediaDetailId → filter passed to all 3 lookups; invalid → 400

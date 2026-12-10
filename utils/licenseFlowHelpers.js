@@ -199,11 +199,21 @@ const amountTotals = ({ financialYearAmounts = [], otherAmounts = [], flagAmount
 };
 
 // ── approval ─────────────────────────────────────────────────
-/** steps on submit: role 7 Approved (submitter), CMD Pending */
+/** steps on submit: role 7 Created (submitter — only the CMD approves), CMD Pending */
 const submittedSteps = (user, at) => [
-  { role: LICENSE_EB_ROLE, roleName: ROLE_NAMES[LICENSE_EB_ROLE], status: "Approved", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
+  { role: LICENSE_EB_ROLE, roleName: ROLE_NAMES[LICENSE_EB_ROLE], status: "Created", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
   { role: CMD_ROLE, roleName: ROLE_NAMES[CMD_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "" },
 ];
+/**
+ * ✅ NEW — approval steps for a response: the submitter (non-CMD) step reads "Created"
+ * (records saved before the change stored "Approved"); the CMD step is unchanged.
+ */
+const presentSteps = (steps) =>
+  (steps || []).map((s) => {
+    const o = s && s.toObject ? s.toObject() : { ...s };
+    if (Number(o.role) !== CMD_ROLE && o.status === "Approved") o.status = "Created";
+    return o;
+  });
 const historyEntry = (action, user, at, remark = "", changedFields) => ({
   action,
   actionLabel: ACTION_LABELS[action],
@@ -282,5 +292,5 @@ module.exports = {
   LICENSE_EB_ROLE, CMD_ROLE, ROLE_NAMES, ACTION_LABELS, APPLICATION_TYPES, APPLICATION_DOCUMENTS,
   readAmount, readText, readJson, readDate, readAction, pdfFromReq, plainFile,
   readPropertyOwners, readFinancialYearAmounts, toYearObject, readOtherAmounts, readFlag, amountTotals,
-  submittedSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
+  submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
 };

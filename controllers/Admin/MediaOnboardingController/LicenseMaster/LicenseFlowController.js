@@ -70,7 +70,7 @@ const toApplicationResponse = (doc) => {
     noOfYears: a.noOfYears,
     documents,
     status: a.status,
-    approvalSteps: a.approvalSteps || [],
+    approvalSteps: H.presentSteps(a.approvalSteps), // ✅ CHANGED — submitter step reads Created
     approvalHistory: a.approvalHistory || [],
     cmdApprovedAt: a.cmdApprovedAt || null,
     rejectReason: a.rejectReason || "",
@@ -116,7 +116,7 @@ const toAmountResponse = (doc) => {
     flagAmountPDF: fileOrNull(r.flagAmountPDF),
     totalAmount: r.totalAmount,
     status: r.status,
-    approvalSteps: r.approvalSteps || [],
+    approvalSteps: H.presentSteps(r.approvalSteps), // ✅ CHANGED — submitter step reads Created
     approvalHistory: r.approvalHistory || [],
     cmdApprovedAt: r.cmdApprovedAt || null,
     rejectReason: r.rejectReason || "",

@@ -21,10 +21,11 @@ const fail = (res, error) => errorResponse(res, error.message, null, error.statu
 const lookups = {
   mediaFaces: (faceIds) =>
     MediaOnboarding.find({ "mediaDetails._id": { $in: faceIds } })
-      .select("mediaDetails._id mediaDetails.mediaType")
+      .select("mediaDetails._id mediaDetails.mediaType mediaDetails.state")
       .lean(),
 };
-const mediaTypesOf = async (faceIds) => {
+// ✅ CHANGED — mediaDetailId → { mediaType, state } of the face (one query; failed lookup → empty map)
+const faceInfoOf = async (faceIds) => {
   const ids = [...new Set(faceIds.map((id) => String(id || "")).filter((id) => isId(id)))];
   const out = new Map();
   if (!ids.length) return out;
@@ -32,14 +33,42 @@ const mediaTypesOf = async (faceIds) => {
     const want = new Set(ids);
     (await lookups.mediaFaces(ids.map((id) => new mongoose.Types.ObjectId(id)))).forEach((m) =>
       (m.mediaDetails || []).forEach((d) => {
-        if (want.has(String(d._id))) out.set(String(d._id), String(d.mediaType || "").trim());
+        if (want.has(String(d._id))) {
+          out.set(String(d._id), { mediaType: String(d.mediaType || "").trim(), state: String(d.state || "").trim() });
+        }
       }),
     );
   } catch (_) {
-    /* mediaType stays "" */
+    /* mediaType / state stay "" */
   }
   return out;
 };
+const mediaTypesOf = async (faceIds) => {
+  const info = await faceInfoOf(faceIds);
+  return new Map([...info].map(([k, v]) => [k, v.mediaType]));
+};
+
+// ✅ NEW — financial year ("2026-2027") of a date (April → March)
+const fyOfDate = (d) => {
+  const t = d ? new Date(d) : null;
+  if (!t || Number.isNaN(t.getTime())) return "";
+  const y = t.getMonth() >= 3 ? t.getFullYear() : t.getFullYear() - 1;
+  return `${y}-${y + 1}`;
+};
+// ✅ NEW — every financial year a face touches: license / amount request FY amounts + application created year
+const faceYears = ({ app, lic, reqs }) => {
+  const ys = new Set();
+  (lic?.financialYearAmounts || []).forEach((r) => r?.year && ys.add(String(r.year)));
+  (reqs || []).forEach((q) => (q.financialYearAmounts || []).forEach((r) => r?.year && ys.add(String(r.year))));
+  const created = fyOfDate(app?.createdAt);
+  if (created) ys.add(created);
+  return ys;
+};
+// ✅ NEW — CMD tab filter: application → application waiting for CMD; amount → amount request waiting for CMD
+const PENDING_APPROVALS = ["application", "amount"];
+const APPLICATION_TYPE_NAMES = { 1: "New", 2: "Renewal", 3: "Existing", 4: "Renewal Application" };
+const lc = (v) => String(v ?? "").trim().toLowerCase();
+const sortedUnique = (vals) => [...new Set(vals.map((v) => String(v || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 const STAGES = ["application", "receipt", "amount", "issue", "licensed"];
 const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed"];
 // ✅ NEW — licenseStatusType (one number per step) for the list filter / tabs
@@ -126,6 +155,18 @@ const listLicenseApplications = async (req, res) => {
     }
     if (status && !STATUSES.includes(status)) throw badRequest(`status must be one of ${STATUSES.join(", ")}`);
     const search = String(body.search ?? "").trim();
+    // ✅ NEW — CMD tabs + attribute filters (all optional, AND-ed)
+    const pendingApproval = lc(body.pendingApproval);
+    if (pendingApproval && !PENDING_APPROVALS.includes(pendingApproval)) throw badRequest("pendingApproval must be application or amount");
+    const cityIn = lc(body.city);
+    const stateIn = lc(body.state);
+    const mediaTypeIn = lc(body.mediaType ?? body.type);
+    const fyIn = String(body.financialYear ?? "").trim();
+    let applicationTypeIn = null;
+    if (isSent(body.applicationType)) {
+      applicationTypeIn = Number(body.applicationType);
+      if (!APPLICATION_TYPE_NAMES[applicationTypeIn]) throw badRequest("applicationType must be 1, 2, 3 or 4");
+    }
     // ✅ CHANGED — basic rows only (withDetails removed); full data → GET /admin/license-application-detail/:id
     const rx = search ? new RegExp(escapeRegex(search), "i") : null;
     // ✅ NEW — mediaDetailId → only that face (with the other filters: AND)
@@ -165,19 +206,34 @@ const listLicenseApplications = async (req, res) => {
         licenseApplicationId: app?._id || lic?.licenseApplicationId || null,
         licenseId: lic?._id || null,
         applicationType: app ? Number(app.applicationType) || 1 : null, // ✅ NEW
+        applicationTypeName: app ? APPLICATION_TYPE_NAMES[Number(app.applicationType) || 1] : lic ? "Existing" : "", // ✅ NEW
+        applicationAmount: Number(app?.applicationAmount ?? lic?.applicationAmount ?? 0) || 0, // ✅ NEW
+        pendingApplicationApproval: app?.status === "Pending", // ✅ NEW — CMD tab 1
+        pendingAmountApproval: (reqs || []).some((x) => x.status === "Pending"), // ✅ NEW — CMD tab 2
         renewalApplicationOpen: renewalOpen, // ✅ NEW
         mediaId: src.mediaId,
         mediaDetailId: src.mediaDetailId,
         mediaCode: src.mediaCode || "",
         mediaName: src.mediaName || "",
-        mediaType: "", // ✅ NEW — filled for the page rows below
+        mediaType: "", // ✅ NEW — filled from the face below
+        state: "", // ✅ NEW — filled from the face below
         city: src.city || "",
         applicationNumber: app?.applicationNumber || lic?.applicationNumber || "",
         applicationStatus: app?.status || "",
         stage: st.stage,
         status: st.status,
         latestAmountRequest: latest
-          ? { amountRequestId: latest._id, requestType: latest.requestType, totalAmount: latest.totalAmount, flagAmountEnabled: latest.flagAmountEnabled, status: latest.status }
+          ? {
+              amountRequestId: latest._id,
+              requestType: latest.requestType,
+              licenseAmount: latest.licenseAmount ?? 0, // ✅ NEW
+              otherAmount: latest.otherAmount ?? 0, // ✅ NEW
+              flagAmount: Number(latest.flagAmountEnabled) === 1 ? latest.flagAmount ?? 0 : 0, // ✅ NEW
+              totalAmount: latest.totalAmount,
+              flagAmountEnabled: latest.flagAmountEnabled,
+              status: latest.status,
+              requestedAt: latest.requestedAt || null, // ✅ NEW
+            }
           : null,
         currentLicense: lic
           ? {
@@ -186,6 +242,7 @@ const listLicenseApplications = async (req, res) => {
               validTill: lic.licenseValidTill || null,
               licenseStatus: lic.licenseStatus ?? null,
               licenseStatusName: lic.licenseStatus ? LICENSE_STATUS_NAMES[lic.licenseStatus] || "" : "",
+              totalAmount: H.round2((Number(lic.licenseAmount) || 0) + (Number(lic.otherAmount) || 0) + (Number(lic.flagAmountEnabled) === 1 ? Number(lic.flagAmount) || 0 : 0)), // ✅ NEW
               licensePDF: H.plainFile(lic.licensePDF),
               renewalCount: lic.renewalCount || 0,
             }
@@ -197,9 +254,31 @@ const listLicenseApplications = async (req, res) => {
         _src: { app, lic, reqs }, // internal — removed before the response
       };
     });
+    // ✅ NEW — mediaType / state of every face (one query) → filters + dynamic filter options
+    const info = await faceInfoOf(rows.map((r) => r.mediaDetailId));
+    rows.forEach((r) => {
+      const fi = info.get(String(r.mediaDetailId));
+      r.mediaType = fi?.mediaType || "";
+      r.state = fi?.state || "";
+      r._years = faceYears(r._src);
+    });
+    // options from every row (before any filter) so the dropdowns never lose the selected value
+    const filterOptions = {
+      cities: sortedUnique(rows.map((r) => r.city)),
+      states: sortedUnique(rows.map((r) => r.state)),
+      mediaTypes: sortedUnique(rows.map((r) => r.mediaType)),
+      financialYears: sortedUnique(rows.flatMap((r) => [...r._years])),
+      applicationTypes: Object.entries(APPLICATION_TYPE_NAMES).map(([value, label]) => ({ value: Number(value), label })),
+      pendingApprovals: PENDING_APPROVALS,
+    };
     if (rx) {
-      rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber].some((v) => v && rx.test(v)));
+      rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber, r.city].some((v) => v && rx.test(v)));
     }
+    if (cityIn) rows = rows.filter((r) => lc(r.city) === cityIn);
+    if (stateIn) rows = rows.filter((r) => lc(r.state) === stateIn);
+    if (mediaTypeIn) rows = rows.filter((r) => lc(r.mediaType) === mediaTypeIn);
+    if (fyIn) rows = rows.filter((r) => r._years.has(fyIn));
+    if (applicationTypeIn) rows = rows.filter((r) => r.applicationType === applicationTypeIn);
 
     // ✅ NEW — count per licenseStatusType (after search / mediaDetailId, before the stage / status / type filters)
     const licenseStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
@@ -217,10 +296,31 @@ const listLicenseApplications = async (req, res) => {
       pendingLicenseApprovals: 0,
       totalLicenseAmount: 0,
       totalLicenseAmountSplit: { applicationAmount: 0, licenseAmount: 0, otherAmount: 0, flagAmount: 0 },
+      // ✅ NEW — CMD console cards
+      totalRecords: rows.length,
+      approvedApplications: 0, // faces whose application was approved by CMD
+      rejectedApplications: 0, // application rejected (waiting for edit & resubmit)
+      approvedLicenseRequests: 0, // faces with an amount request approved by CMD (Approved / Licensed, not Existing)
+      rejectedLicenseRequests: 0, // latest amount request rejected
+      readyToIssue: 0, // amount approved, license not issued yet
+      pendingLicenseAmount: 0, // total of the amount requests waiting for CMD
+      pendingApplicationAmount: 0, // application amount of the applications waiting for CMD
     };
-    rows.forEach(({ _src: { app, lic, reqs } }) => {
-      if (app?.status === "Pending") dashboard.pendingAppApprovals += 1;
-      if ((reqs || []).some((x) => x.status === "Pending")) dashboard.pendingLicenseApprovals += 1;
+    rows.forEach(({ stage, _src: { app, lic, reqs } }) => {
+      if (app?.status === "Pending") {
+        dashboard.pendingAppApprovals += 1;
+        dashboard.pendingApplicationAmount += Number(app.applicationAmount) || 0;
+      }
+      if (app?.status === "Rejected") dashboard.rejectedApplications += 1;
+      if (app && ((app.approvalHistory || []).some((h) => Number(h.action) === 1) || ["Approved", "Receipt Uploaded"].includes(app.status))) {
+        dashboard.approvedApplications += 1;
+      }
+      const pendingReqs = (reqs || []).filter((x) => x.status === "Pending");
+      if (pendingReqs.length) dashboard.pendingLicenseApprovals += 1;
+      pendingReqs.forEach((x) => (dashboard.pendingLicenseAmount += Number(x.totalAmount) || 0));
+      if ((reqs || []).some((x) => x.requestType !== "Existing" && ["Approved", "Licensed"].includes(x.status))) dashboard.approvedLicenseRequests += 1;
+      if (reqs?.[0]?.status === "Rejected") dashboard.rejectedLicenseRequests += 1;
+      if (stage === "issue") dashboard.readyToIssue += 1;
       if (!lic) return;
       dashboard.totalLicenses += 1;
       const ls = Number(lic.licenseStatus);
@@ -235,6 +335,14 @@ const listLicenseApplications = async (req, res) => {
     });
     Object.keys(dashboard.totalLicenseAmountSplit).forEach((k) => (dashboard.totalLicenseAmountSplit[k] = H.round2(dashboard.totalLicenseAmountSplit[k])));
     dashboard.totalLicenseAmount = H.round2(Object.values(dashboard.totalLicenseAmountSplit).reduce((a, b) => a + b, 0));
+    dashboard.pendingLicenseAmount = H.round2(dashboard.pendingLicenseAmount);
+    dashboard.pendingApplicationAmount = H.round2(dashboard.pendingApplicationAmount);
+    // ✅ NEW — CMD tab badges (same scope as the cards)
+    const tabCounts = {
+      all: rows.length,
+      pendingApplication: rows.filter((r) => r.pendingApplicationApproval).length,
+      pendingAmount: rows.filter((r) => r.pendingAmountApproval).length,
+    };
 
     const summary = {
       applicationPending: 0,
@@ -261,6 +369,8 @@ const listLicenseApplications = async (req, res) => {
       if (r.currentLicense?.licenseStatus === 3) summary.expired += 1;
     });
 
+    if (pendingApproval === "application") rows = rows.filter((r) => r.pendingApplicationApproval);
+    if (pendingApproval === "amount") rows = rows.filter((r) => r.pendingAmountApproval);
     if (statusType) rows = rows.filter((r) => r.licenseStatusType === statusType);
     if (licenseStatus) rows = rows.filter((r) => Number(r.currentLicense?.licenseStatus) === licenseStatus);
     if (stage) rows = rows.filter((r) => r.stage === stage);
@@ -268,14 +378,14 @@ const listLicenseApplications = async (req, res) => {
     rows.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
     const pageRows = rows.slice((pageNumber - 1) * count, pageNumber * count);
-    const types = await mediaTypesOf(pageRows.map((r) => r.mediaDetailId)); // ✅ NEW
-    pageRows.forEach((r) => (r.mediaType = types.get(String(r.mediaDetailId)) || ""));
     return successResponse(res, "License applications fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
       dashboard,
       summary,
       licenseStatusTypeCounts,
-      list: pageRows.map(({ _src, ...row }) => row), // ✅ CHANGED — basic row only (+ mediaType)
+      tabCounts, // ✅ NEW
+      filterOptions, // ✅ NEW
+      list: pageRows.map(({ _src, _years, ...row }) => row), // ✅ CHANGED — basic row only (+ mediaType / state)
     }, 200);
   } catch (error) {
     return fail(res, error);
