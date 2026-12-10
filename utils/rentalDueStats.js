@@ -297,7 +297,7 @@ function computeRentalDueStats(mediaDocs, { year, month, targetRole = null, trac
           stats.approvedAmountTotal += faceAmount;
            trackOwner("approved", media, faceId, faceAmount);
           trackCur(curApproved, media, faceId, faceAmount); // ✅ NEW
-          if (onFace) onFace({ media, face, entry, amount: faceAmount, state: "approved", cycle: cycleSummary, rolePending: false });
+          if (onFace) onFace({ media, face, entry, amount: faceAmount, state: "approved", cycle: cycleSummary, rolePending: false, gstShare: Number(cycleSummary.currentMonthGstAmount || 0) / faceCount }); // ✅ CHANGED — + gstShare
           continue;
         }
         // ✅ NEW — pendingAtRoleOnly: a due still waiting on an EARLIER role is
