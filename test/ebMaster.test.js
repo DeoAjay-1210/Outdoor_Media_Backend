@@ -95,11 +95,12 @@ test("EB1 helpers: faces / balance items / advance / ifsc / bill role / status t
 test("EB2 New line: application → CMD → receipt → advance → CMD → balance → CMD → connection (Active)", async () => {
   store = [];
   // validation
-  // documents optional: New without any file → saved, documents null
-  let noDocs = await call(C.saveEbApplication, newBody);
-  ok(noDocs);
-  assert.deepStrictEqual(Object.values(noDocs.body.data.application.documents), [null, null, null, null, null]);
-  store = [];
+  // ✅ documents mandatory for New: none / some missing → 400 naming the missing ones
+  err(await call(C.saveEbApplication, newBody), 400,
+    /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID, GST Registration Certificate/);
+  err(await call(C.saveEbApplication, newBody, { files: DOCS.slice(0, 3) }), 400,
+    /Upload the mandatory documents: Copy of Applicant ID, GST Registration Certificate$/);
+  assert.strictEqual(store.length, 0);
   err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only License & EB Executive/);
   err(await call(C.saveEbApplication, { ...newBody, mediaDetailIds: JSON.stringify([String(oid())]) }, { files: DOCS }), 400, /does not belong to this media/);
   err(await call(C.saveEbApplication, { ...newBody, phase: "2" }, { files: DOCS }), 400, /phase must be 1 or 3/);
@@ -212,6 +213,8 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   ok(res);
   assert.strictEqual(res.body.message, "Existing EB line saved");
   assert.strictEqual(res.body.data.ebStatusType, 8);
+  // Existing: documents stay optional
+  assert.deepStrictEqual(Object.values(res.body.data.application.documents), [null, null, null, null, null]);
   const id = String(res.body.data.ebConnectionId);
   err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: CMD }), 400, /Existing EB line — no approval needed/);
   res = await call(C.saveEbApplication, { ebConnectionId: id, meterNumber: "M10" });
