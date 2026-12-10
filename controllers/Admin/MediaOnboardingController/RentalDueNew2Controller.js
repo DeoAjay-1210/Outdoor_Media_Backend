@@ -1820,6 +1820,16 @@ function computeGstSplit(media, withGst, targetFaceId = null, dueDate = null) {
       // ✅ NEW — extra blocks added to data (e.g. rentRevision for an arrears bill mail)
       if (extraData && typeof extraData === "object") Object.assign(data, extraData);
 
+      // ✅ CHANGED — Cash (paymentCategory 1) or Cash + Online (3) → also cc .env CASH_CC_EMail; Online (2) only → not added
+      const isCashMail = sitesInGroupData.some((it) =>
+        (it?.media?.landOwners || []).some((o) => [1, 3].includes(Number(o.paymentCategory || 1)))
+      );
+      if (isCashMail) {
+        parseEmailList(process.env.CASH_CC_EMail).forEach((e) => {
+          if (!ccArray.includes(e)) ccArray.push(e);
+        });
+      }
+
       const mailPayload = {
         mailtype: "cmdapproval",
         to: toArray,

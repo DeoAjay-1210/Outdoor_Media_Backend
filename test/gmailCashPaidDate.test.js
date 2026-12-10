@@ -166,3 +166,53 @@ test("RC7. the existing UTR path for a Cash bill is unchanged: a UTR in the thre
     assert.equal(x.calls.saver[0].payments[0].utrNumber, UTR);
   } finally { off(); }
 });
+
+test("RC8. 'Cash <amount> given to <name> (DD/MM/YYYY) for <site> (<SITE CODE>)': the bill's SITE CODE finds the bill, the bracket date is the Paid Date, the landlord name is not compared; no / wrong site code, no date, bank mail alone = not saved", async () => {
+  const LF_ = String.fromCharCode(10); // a mail client may wrap the line before the site code
+  const given = (text) => [approval(), msg("mR", "midR", `Hi Sir,\n\nGood Afternoon!!\n\n${text}\n\nThanks & Regards`, "2026-11-10T05:00:00.000Z", "midA")];
+  for (const text of ["As per your mail approval Cash 5,000/-rs given to Mr.LANDLORD1 (10/11/2026) for Anna Nagar Roundana Site Rental (C1)", "As per your mail approval Cash 5,000/-rs given to Somebody Else (10/11/2026) for Site Rental (c1)", "Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026)" + LF_ + "for Media site (C1)"]) {
+    const off = stubGmail(given(text));
+    try {
+      const x = setup();
+      assert.equal(one(await run(x)).status, "found_and_saved", text);
+      assert.deepEqual(x.calls.saver.map((b) => [b.date, b.payments[0].paymentMode, b.payments[0].utrNumber]), [["2026-11-10", "Cash", ""]]);
+    } finally { off(); }
+  }
+  for (const text of ["Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent", "Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent (C2)", "Cash 5,000/-rs given to Mr.Landlord1 for rent (C1)", "Cash 5,000/-rs given to Mr.Landlord1 (11/11/2026) for rent (C1)", "Approved thro axis bank"]) {
+    const off = stubGmail(given(text));
+    try {
+      const x = setup();
+      assert.notEqual(one(await run(x)).status, "found_and_saved", text);
+      assert.equal(x.calls.saver.length, 0, text);
+    } finally { off(); }
+  }
+});
+
+test("RC9. a Cash mail in a wrong format is reported with what is wrong; a corrected reply then saves it", async () => {
+  const LF_ = String.fromCharCode(10);
+  const reply = (id, text, at) => msg(id, id + "mid", "Hi Sir," + LF_ + LF_ + text + LF_ + LF_ + "Thanks", at, "midA");
+  const cases = [
+    ["Cash 5,000/-rs paid to Mr.Landlord1 (10/11/2026) for rent (C1)", /given to/],
+    ["Cash 5,000/-rs given to Mr.Landlord1 10/11/2026 for rent C1", /in brackets/],
+    ["Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent (C2)", /Site Code C1/],
+    ["Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent", /Site Code C1/],
+  ];
+  for (const [text, why] of cases) {
+    const off = stubGmail([approval(), reply("mR", text, "2026-11-10T05:00:00.000Z")]);
+    try {
+      const x = setup();
+      const r = one(await run(x));
+      assert.equal(r.reason, "cash_format_wrong", text);
+      assert.match(r.cashProblems[0].problems.join(" "), why, text);
+      assert.equal(x.calls.saver.length, 0);
+    } finally { off(); }
+  }
+  for (const wrong of ["Cash 5,000/-rs paid to Mr.Landlord1 (10/11/2026) for rent (C1)", "Cash 5,000/-rs given to Mr.Landlord1 (25/12/2026) for rent (C1)"]) {
+    const off = stubGmail([approval(), reply("mR", wrong, "2026-11-10T05:00:00.000Z"), reply("mR2", "Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent (C1)", "2026-11-10T06:00:00.000Z")]);
+    try {
+      const x = setup();
+      assert.equal(one(await run(x)).status, "found_and_saved", wrong);
+      assert.equal(x.calls.saver[0].date, "2026-11-10");
+    } finally { off(); }
+  }
+});

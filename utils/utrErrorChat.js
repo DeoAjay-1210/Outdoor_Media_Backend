@@ -14,7 +14,10 @@
 // ─────────────────────────────────────────────────────────────
 const axios = require("axios");
 
+const { expectedCashLine } = require("./cashFormat");
+
 const USER_ERRORS = new Set([
+  "cash_format_wrong",
   "invalid_utr",
   "duplicate_utr",
   "utr_already_used_on_this_site",
@@ -75,18 +78,21 @@ function expectedReplyLines(media, rows) {
   const hold = (rows || []).some((r) => Number(r.withGst) === 1 && Number(r.gstAmount || 0) > 0);
   const replyLines = [];
   const notes = [];
+  const sites = ((media && media.mediaDetails) || []).filter((f) => Number(f.status) === 1).map((f) => ({ code: f.mediaCode, name: f.mediaName }));
+  const cashOnly = owners.filter((o) => Number(o.paymentCategory || 2) === 1).map((o) => String(o.name || "").trim() || "<Landlord name>");
   owners.forEach((o) => {
     const name = String(o.name || "").trim() || "<Landlord name>";
     const cat = Number(o.paymentCategory || 2);
-    if (cat === 1) {
-      notes.push(`Note: ${name} (Cash): no line needed – Paid Date = date of Finance's "Approved thro bank" mail. Different date only: ${name} - Cash - Paid Date: 08-Nov-2026`);
-      return;
-    }
+    if (cat === 1) return; // Cash-only landlords share one "Cash ... given to ..." line (below)
     replyLines.push(`${name} - UTR : <UTR number>`);
     const ownerGst = owners.length === 1 || Number(o.gstApplicable) === 1 || Number(o.gstAmount || 0) > 0;
     if (hold && ownerGst) replyLines.push(`${name} - GST - UTR : <UTR number>`);
     if (cat === 3) notes.push(`Note: ${name}: Cash part is automatic – write only the UTR line.`);
   });
+  if (cashOnly.length) {
+    const amount = (rows || []).length && cashOnly.length === owners.length ? (rows || []).reduce((s, r) => s + Number(r.netPayable || 0), 0) : 0;
+    replyLines.push(expectedCashLine({ amount, names: cashOnly, sites }));
+  }
   if (!replyLines.length && !notes.length) replyLines.push("<Landlord full name> - UTR : <UTR number>");
   return { replyLines, notes };
 }
@@ -131,6 +137,11 @@ function buildUtrErrorMessage(log, media = null) {
     replyLines.forEach((l) => lines.push(`• ${l}`));
   } else if (log.utr) lines.push(`*UTR in reply:* ${log.utr}`);
   lines.push(`*Error:* ${explain(code)}  (${code})`);
+  const wrong = Array.isArray(log.cashProblems) ? log.cashProblems : [];
+  if (wrong.length) {
+    lines.push("*What is wrong:*");
+    [...new Set(wrong.flatMap((w) => w.problems || []))].forEach((p) => lines.push(`• ${p}`));
+  }
 
   const expected = expectedReplyLines(media, rows);
   const notes = expected.notes;
@@ -145,7 +156,8 @@ function buildUtrErrorMessage(log, media = null) {
     if (wanted.length) correct = wanted;
   }
   lines.push("");
-  lines.push("*Reply like this* (copy, put the real UTR, one line per landlord):");
+  lines.push(code === "cash_format_wrong" || wrong.length ? "*Reply like this* (copy, put the real date):" : "*Reply like this* (copy, put the real UTR / date, one line per landlord):");
+  if (code === "cash_format_wrong" || wrong.length) correct = correct.filter((l) => l.startsWith("Cash "));
   correct.forEach((l) => lines.push(l)); // ✅ CHANGED — plain lines (a ``` code box shows Chat's wrap icon)
   notes.forEach((n) => lines.push(n));
 

@@ -31,17 +31,24 @@ const actorOf = (d, messageId) => { const r = [...(d.replies || []), ...(d.cashR
 const { splitCashName, splitNameKind, classifyPaymentLabel, mapLandlords, mapLandlordKinds, mapArrearsLines, mapPaymentKinds, validateAgainstMail, matchLandlord } = require("./landlordUtrParser");
 const { resolvePaidDate } = require("./utrPaidDate");
 const { USER_ERRORS } = require("./utrErrorChat");
+const { hasSiteCode, lineProblems, dateProblems } = require("./cashFormat");
+/** Site code(s) of the bill (rentalDue / arrears row): item.mediaDetails[].mediaCode, else item.mediaCode. */
+const siteCodesOf = (item) => [...new Set(((item && item.mediaDetails) || []).map((f) => String((f && f.mediaCode) || "").trim()).filter(Boolean).concat(item && item.mediaCode ? [String(item.mediaCode).trim()] : []))];
 /**
- * CASH-ONLY landlords need no "Cash" line any more: Finance's "Approved through this bank" mail of the bill's chain is the approval and
- * its Gmail Date is the Paid Date. For every named Cash-only landlord WITHOUT an explicit Cash line of its own, a "<name> - Cash" line is
- * added to d.cashReplies (dated by that mail), so every flow below reads it exactly like a typed Cash line. An explicit Cash line wins.
- * Normally there is ONE such mail; if there are several, the LAST one (latest Gmail Date) is used.
+ * CASH-ONLY landlords: Finance's mail "Cash <amount> given to <landlord(s)> (<DD/MM/YYYY>) for <site> (<SITE CODE>) , <site> (<SITE CODE>)"
+ * in the bill's thread is the payment, and the date in the first bracket is the Paid Date. The bill is recognised by its SITE CODE(S)
+ * only: every site code of the bill must be on that line; the landlord names are NOT compared (the mail pays every Cash-only landlord
+ * of the bill). A line without the bill's site code is not used. For every Cash-only landlord WITHOUT an explicit Cash line of its own
+ * each such line becomes a "<name> - Cash" line in d.cashReplies, so every flow below reads it exactly like a typed Cash line. The
+ * date is strict: missing or not usable -> the payment is NOT saved (never the mail's sent date). An explicit "Cash - Paid Date" line
+ * wins. A Cash + Online landlord never uses this (his Cash part takes the date of the mail that carries his Online UTR).
  */
-function addBankApprovedCash(d, names) {
-  const ab = d.approvedBank || [];
-  if (!ab.length || !names.length) return;
-  const first = [...ab].sort((x, y) => new Date(y.sentAt).getTime() - new Date(x.sentAt).getTime())[0]; // the LAST "Approved through this bank" mail
-  const lines = [];
+function addGivenToCash(d, names, item) {
+  const given = d.cashGivenTo || [];
+  const codes = siteCodesOf(item);
+  if (!given.length || !names.length || !codes.length) return;
+  const byMessage = new Map();
+  let waiting = 0; // Cash-only landlords still without a usable line
   for (const name of [...new Set(names)]) {
     const me = [{ landOwnerId: "x", name }];
     const typed = (d.cashReplies || []).some((r) => (r.cashLines || []).some((cl) => {
@@ -50,9 +57,46 @@ function addBankApprovedCash(d, names) {
       if (kn.kind === "gst") return false;
       return !kn.landlord || !matchLandlord(kn.landlord, me).error;
     }));
-    if (!typed) lines.push({ name: `${name} - Cash`, utr: "", cash: true, dates: [], line: "(Approved through this bank)", fromBankApproval: true });
+    if (typed) continue;
+    waiting += 1;
+    // a newer mail with this bill's line replaces an older (wrong) one
+    const mine = given.filter((r) => (r.lines || []).some((g) => codes.every((c) => hasSiteCode(g.line, c))));
+    const latest = mine.reduce((a, b) => (!a || String(b.sentAt || "") >= String(a.sentAt || "") ? b : a), null);
+    for (const r of latest ? [latest] : []) {
+      for (const g of r.lines || []) {
+        if (!codes.every((c) => hasSiteCode(g.line, c))) continue; // not this bill's site code(s)
+        if (!byMessage.has(r.messageId)) byMessage.set(r.messageId, { messageId: r.messageId, from: r.from, sentAt: r.sentAt, sentDate: r.sentDate, ...(r.billExplicit ? { billExplicit: true } : {}), cashLines: [] });
+        // no usable date in the brackets -> a strict "no date" marker, so the payment waits instead of taking the mail date
+        const dates = g.dates && g.dates.length ? g.dates : [{ date: null, strict: true }];
+        byMessage.get(r.messageId).cashLines.push({ name: `${name} - Cash`, utr: "", cash: true, dates, line: g.line, fromGivenTo: true });
+      }
+    }
   }
-  if (lines.length) d.cashReplies = [...(d.cashReplies || []), { messageId: first.messageId, from: first.from, sentAt: first.sentAt, sentDate: first.sentDate, cashLines: lines }];
+  if (byMessage.size) d.cashReplies = [...(d.cashReplies || []), ...byMessage.values()];
+  else if (waiting) {
+    // nothing usable, but Finance DID try to report the Cash payment -> keep what is wrong with each line
+    const problems = [];
+    for (const r of given) {
+      for (const line of [...new Set([...(r.lines || []).map((g) => g.line), ...(r.attempts || [])])]) {
+        const wrong = lineProblems(line, codes);
+        if (wrong.length) problems.push({ line, problems: wrong, messageId: r.messageId, from: r.from, sentAt: r.sentAt });
+      }
+    }
+    if (problems.length) d.cashFormatErrors = problems.slice(-3);
+  }
+}
+
+/** The "given to" lines whose bracket date cannot be used -> what is wrong (for the chat message / Excel). */
+function cashDateErrors(d, approvalDate) {
+  const out = [];
+  for (const r of (d && d.cashReplies) || []) {
+    for (const l of r.cashLines || []) {
+      if (!l.fromGivenTo || out.some((x) => x.line === l.line)) continue;
+      const wrong = dateProblems(l.dates, r.sentDate, approvalDate);
+      if (wrong.length) out.push({ line: l.line, problems: wrong, messageId: r.messageId, from: r.from, sentAt: r.sentAt });
+    }
+  }
+  return out.slice(-3);
 }
 
 /**
@@ -67,6 +111,7 @@ function leftoverProblem(extra, d) {
   if (!pending.length) return null;
   const bad = blocked.find((b) => USER_ERRORS.has(b.reason));
   if (bad) return { reason: bad.reason, pending };
+  if (((d && d.cashFormatErrors) || []).length) return { reason: "cash_format_wrong", pending };
   const kinds = new Set(pending.map((p) => p.kind));
   // a line whose "UTR" has no digit never reaches the mapping ("GST - UTR : abcd")
   const rejected = ((d && d.replies) || []).flatMap((r) => r.rejected || []).some((l) => {
@@ -245,7 +290,8 @@ function replyLinesOf(d) {
     for (const l of r.lines || []) out.push(l.line ? String(l.line) : `${l.name ? l.name + " - " : ""}UTR : ${l.utr}`);
     for (const l of r.rejected || []) out.push(String(l.line)); // a named line whose "UTR" has no digit is still what Finance wrote
   }
-  for (const r of d.cashReplies || []) for (const l of r.cashLines || []) if (!l.fromBankApproval) out.push(String(l.line || l.name));
+  for (const r of d.cashReplies || []) for (const l of r.cashLines || []) out.push(String(l.line || l.name));
+  for (const e of d.cashFormatErrors || []) out.push(String(e.line));
   if (!out.length && d.utr) { const names = d.utrLineNames && d.utrLineNames.length ? d.utrLineNames : [""]; names.forEach((n) => out.push(`${n ? n + " - " : ""}UTR : ${d.utr}`)); }
   if (!out.length) (d.wrongNames || []).forEach((w) => out.push(`${w.name ? w.name + " - " : ""}UTR : ${w.utr}`));
   return [...new Set(out)].slice(0, 12);
@@ -282,7 +328,8 @@ function createUtrProcessor(deps = {}) {
       .filter((r) => r && String(r[field] || "").trim() === item.billNumber && Number(r.approvalStatus) === 3 && r.mailSent === true)
       .map((row) => ({ media, row }));
     if (!entries.length) return { media, current: null };
-    const current = evaluateGroup(item.billNumber, entries, getHelpers());
+    // ✅ FIXED — same clock as the run (deps.now in tests; Date.now() in production, as before)
+    const current = evaluateGroup(item.billNumber, entries, getHelpers(), deps.now ? deps.now() : Date.now());
     if (!current) return { media, current: null };
     // read-only cross-check against the bill-number registry; the rentalDue rows (dueMonth) stay the source of truth
     const registryProblem = await registryCheck(item.billNumber, media, entries.map((e) => e.row));
@@ -371,7 +418,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "multiple_review_required") return done("multiple_review_required", "more_than_one_conversation");
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
-    addBankApprovedCash(d, item.perLandlordMapping.landlords.filter((l) => l.state === "pending" && l.paymentMode === "Cash" && !l.cashCompanion).map((l) => l.name));
+    addGivenToCash(d, item.perLandlordMapping.landlords.filter((l) => l.state === "pending" && l.paymentMode === "Cash" && !l.cashCompanion).map((l) => l.name), item);
     const cashReps = d.cashReplies || [];
     if (!(d.replies || []).length && !cashReps.length) return done("utr_not_found");
     // A reply whose lines name NOBODY of this bill (every name is "not found", e.g. a mail pasted from another bill) is not
@@ -541,7 +588,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     // a Cash rent has no UTR: "Cash" / "Rent - Cash [- Paid Date: ..]" lines are enough for the rent payment
-    if (item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash") && !item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Online") && item.gstSplitMapping.landlord) addBankApprovedCash(d, [item.gstSplitMapping.landlord.name]);
+    if (item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash") && !item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Online") && item.gstSplitMapping.landlord) addGivenToCash(d, [item.gstSplitMapping.landlord.name], item);
     const cashSlotOpen = item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash");
     const cashAvail = cashSlotOpen && (d.cashReplies || []).length > 0;
     if (!cashAvail && (d.extractionStatus !== "found" || !(d.replies || []).length)) return done("utr_not_found");
@@ -714,7 +761,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "multiple_review_required") return done("multiple_review_required", "more_than_one_conversation");
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
-    addBankApprovedCash(d, item.landlordGstMapping.slots.filter((s) => s.kind === "rent" && s.paymentMode === "Cash" && !item.landlordGstMapping.slots.some((x) => x.kind === "rent" && x.landOwnerId === s.landOwnerId && x.paymentMode === "Online")).map((s) => s.landOwnerName));
+    addGivenToCash(d, item.landlordGstMapping.slots.filter((s) => s.kind === "rent" && s.paymentMode === "Cash" && !item.landlordGstMapping.slots.some((x) => x.kind === "rent" && x.landOwnerId === s.landOwnerId && x.paymentMode === "Online")).map((s) => s.landOwnerName), item);
     if (!(d.replies || []).length && !(d.cashReplies || []).length) return done("utr_not_found");
     const gm = { gmailThreadId: d.threadId || "", ...(d.replyLink ? { replyLink: d.replyLink } : {}) };
 
@@ -917,7 +964,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     const replies = d.extractionStatus === "found" ? d.replies || [] : [];
-    addBankApprovedCash(d, item.slots.filter((s) => s.kind !== "gst" && s.paymentMode === "Cash" && !item.slots.some((x) => x.kind !== "gst" && x.landOwnerId === s.landOwnerId && x.paymentMode !== "Cash")).map((s) => s.landOwnerName));
+    addGivenToCash(d, item.slots.filter((s) => s.kind !== "gst" && s.paymentMode === "Cash" && !item.slots.some((x) => x.kind !== "gst" && x.landOwnerId === s.landOwnerId && x.paymentMode !== "Cash")).map((s) => s.landOwnerName), item);
     const cashReplies = d.cashReplies || [];
     if (!replies.length && !cashReplies.length) return done("utr_not_found");
     const gm = { gmailThreadId: d.threadId || "", ...(d.replyLink ? { replyLink: d.replyLink } : {}) };
@@ -1088,7 +1135,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     const landlord = item.landlords[0];
-    addBankApprovedCash(d, [landlord.name]);
+    addGivenToCash(d, [landlord.name], item);
     const lines = [];
     const ignored = [];
     for (const r of d.cashReplies || []) {
@@ -1154,7 +1201,18 @@ function createUtrProcessor(deps = {}) {
   async function processOne(item, ctx, c) {
     const base = { billNumber: item.billNumber, ...(item.billKind ? { billKind: item.billKind } : {}), dueMonth: item.dueMonth || "", mediaId: item.mediaId, rentalDueIds: item.rentalDueIds, landOwnerId: (item.pendingPayments || []).find((p) => p.autoProcess)?.landOwnerId || item.pendingPayments?.[0]?.landOwnerId || "" };
     const done = async (status, reason = "", extra = {}) => {
+      const formatErrors = (item._d && item._d.cashFormatErrors) || [];
+      // a Cash mail in a wrong format is not "no reply yet": report it
+      if (formatErrors.length && ((status === "utr_not_found" && !reason) || reason === "missing_landlord_cash_line")) { status = "ambiguous_mapping"; reason = "cash_format_wrong"; }
       const entry = { ...base, status, reason, ...extra };
+      if (reason === "cash_format_wrong") {
+        entry.cashProblems = formatErrors;
+        const first = formatErrors[0] || {};
+        Object.assign(entry, { sourceMessageId: first.messageId || entry.sourceMessageId, senderEmail: first.from || entry.senderEmail, messageDate: first.sentAt || entry.messageDate });
+      } else if (reason === "paid_date_not_determined") {
+        const wrong = cashDateErrors(item._d, item.approvalDate);
+        if (wrong.length) entry.cashProblems = wrong;
+      }
       if (["ambiguous_mapping", "multiple_review_required"].includes(status) && item._d) { const rl = replyLinesOf(item._d); if (rl.length) entry.replyLines = rl; }
       // ✅ NEW — part saved / part wrong → an error row for the wrong part (it goes to the UTR error chat)
       const left = !ctx.dryRun && ["found_and_saved", "utr_not_found"].includes(status) ? leftoverProblem(extra, item._d) : null;
@@ -1167,6 +1225,7 @@ function createUtrProcessor(deps = {}) {
           gmailThreadId: extra.gmailThreadId || "",
           ...(extra.billKind ? { billKind: extra.billKind } : {}),
           partialPending: left.pending,
+          ...(left.reason === "cash_format_wrong" ? { cashProblems: formatErrors } : left.reason === "paid_date_not_determined" ? { cashProblems: cashDateErrors(item._d, item.approvalDate) } : {}),
           partialSaved: status === "found_and_saved" ? (extra.splitPayments || []).map((p) => ({ landlord: p.landlord || "", kind: p.kind })) : [],
           ...(rl.length ? { replyLines: rl } : {}),
         };

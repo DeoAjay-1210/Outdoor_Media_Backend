@@ -164,4 +164,28 @@ function extractCashLines(text) {
   return out;
 }
 
-module.exports = { joinWrappedValues, extractUtrFromThread, extractBillNumbers, findCandidates, findUtrInLine, findRejectedUtrInLine, stripQuoted, extractCashLines };
+// ── CASH paid by hand: Finance writes who took the cash and when ──
+// "As per your mail approval Cash 70,000/-rs given to Mr.A, Mr.B (09/12/2026) for sites1 (ADINNCH0483242) , sites2 (ADINNCH0483246)"
+// -> [{ names: ["A", "B"], dates: [{ date: "2026-12-09", strict: true }], line: <the whole line, site codes included> }]. The first
+// bracket is the date (day-first DD/MM/YYYY; a bracket without a real date gives dates: []); the site codes stay in `line`, the
+// processor looks for the bill's site code(s) there. Mr. / Mrs. ... before a name is dropped.
+const CASH_GIVEN_TO = /\bcash\b[^\n]*?\bgiven\s+to\s+([^\n(]+?)\s*\(\s*([^)\n]*?)\s*\)/gi;
+const HONORIFIC = /^\s*(?:(?:mr|mrs|ms|miss|dr|smt|shri|sri|thiru|tmt|selvi|m\/s)\b\.?\s*)+/i;
+function extractCashGivenTo(text) {
+  const out = [];
+  const body = stripQuoted(text);
+  for (const m of body.matchAll(CASH_GIVEN_TO)) {
+    // reuse the labelled-date parser: the bracket holds only the date
+    const dates = extractExplicitPaymentDates(`Paid Date: ${m[2]}`).map((d) => ({ date: d.date, label: "given to", strict: true }));
+    const end = m.index + m[0].length;
+    // the rest of the paragraph: "for sites1 (SITECODE)" (mail clients wrap long lines, so it may sit on the next line; a blank line ends it)
+    const tail = body.slice(end);
+    const cut = tail.search(/\r?\n[ \t]*\r?\n/);
+    const line = (m[0] + (cut < 0 ? tail : tail.slice(0, cut)).slice(0, 400)).replace(/\s+/g, " ").trim();
+    const names = m[1].split(/\s*(?:,|&|\band\b)\s*/i).map((p) => p.replace(HONORIFIC, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+    out.push({ names, name: names.join(", "), dates, line });
+  }
+  return out;
+}
+
+module.exports = { joinWrappedValues, extractUtrFromThread, extractBillNumbers, findCandidates, findUtrInLine, findRejectedUtrInLine, stripQuoted, extractCashLines, extractCashGivenTo };

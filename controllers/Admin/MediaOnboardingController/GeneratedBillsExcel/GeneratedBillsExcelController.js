@@ -387,7 +387,7 @@ function buildPastApprovedSheet({ periodText, periodLabel, months }) {
     "Rental Executive Approved On", "Manager Approved On", "CMD Approved On",
     "GST Applicable", "Rent Amount (₹)", "GST Amount (₹)", "Total Amount (₹)",
   ];
-  const NOTE_TEXT = "Note: Every bill CMD approved in the month shown — earlier months' bills (e.g. October bill approved in November) and that month's own bills. Amounts are the bill month's amounts. Rent Amount is the bill amount (TDS included). Total Amount = Rent Amount + GST Amount. Approved On = date & time (IST); Skipped = a higher role approved directly; - = role not in this bill's approval flow.";
+  const NOTE_TEXT = "Note: Same as the Dashboard 'Approved' card — the month's own bills once CMD approved (even if approved in a later month), plus earlier months' bills CMD approved in the month (e.g. October bill approved in November). New Bill / Advance bills approved in the month are listed too (Bill Month shows the type; CMD Approved On = CMD approval). Amounts are the bill month's amounts. Rent Amount is the bill amount (TDS included). Total Amount = Rent Amount + GST Amount. Approved On = date & time (IST); Skipped = a higher role approved directly; - = role not in this bill's approval flow.";
   const noteRowIdx = 2;
   const headerRowIdx = 3;
   const FREEZE_ROWS = 4;
@@ -653,9 +653,12 @@ const downloadGeneratedBillsExcel = async (req, res) => {
             .map(finalApprovalDate)
             .filter(Boolean)
             .sort((a, b) => b - a)[0];
-          if (!approvedAt) continue;
-          const approvedKey = monthKey(approvedAt.getUTCFullYear(), approvedAt.getUTCMonth());
-          if (approvedKey < fromKey || approvedKey > toKey || key > approvedKey) continue; // ✅ CHANGED — + bills of the approval month
+          // ✅ CHANGED — approval month (same as the Dashboard "Approved" card): a bill counts in the month it was
+          // CMD-approved (e.g. November bill approved on 4 December → December). Approved in / before its own
+          // month, or no approval date stored → its own month.
+          const approvedMonth = approvedAt ? monthKey(approvedAt.getUTCFullYear(), approvedAt.getUTCMonth()) : null;
+          const approvedKey = approvedMonth !== null && approvedMonth > key ? approvedMonth : key;
+          if (approvedKey < fromKey || approvedKey > toKey) continue;
           const shownFaces = face ? [face] : faces.filter(faceMatchesCity);
           if (!shownFaces.length) continue; // city filter
           const share = face || !cityKey ? 1 : shownFaces.length / (faces.length || 1);
@@ -700,6 +703,54 @@ const downloadGeneratedBillsExcel = async (req, res) => {
           if (!pastApprovedByMonth.has(approvedKey)) pastApprovedByMonth.set(approvedKey, []);
           pastApprovedByMonth.get(approvedKey).push(row);
         }
+
+        // ✅ NEW — New Bill / Advance bills (media.arrearsDue) CMD-approved inside the period (same rule as the
+        // Dashboard "Approved" card: approved on ownerApprovalDate, else createdAt). Own sub-total per bill month.
+        (media.arrearsDue || []).forEach((b) => {
+          if (!b || (b.type !== "arrears" && b.type !== "advance")) return;
+          if (Number(b.approvalStatus || 3) !== 3) return;
+          const approvedAt = new Date(b.ownerApprovalDate || b.createdAt || 0);
+          if (Number.isNaN(approvedAt.getTime()) || !approvedAt.getTime()) return;
+          const approvedKey = monthKey(approvedAt.getUTCFullYear(), approvedAt.getUTCMonth());
+          if (approvedKey < fromKey || approvedKey > toKey) return;
+          const face = b.mediaDetailId ? faces.find((f) => String(f._id) === String(b.mediaDetailId)) : null;
+          if (b.mediaDetailId && !face) return; // stale bill of a removed face
+          const shownFaces = face ? [face] : faces.filter((f) => Number(f.status) === 1).filter(faceMatchesCity);
+          if (!shownFaces.length) return; // city filter
+          const activeCount = faces.filter((f) => Number(f.status) === 1).length || 1;
+          const share = face || !cityKey ? 1 : shownFaces.length / activeCount;
+          const typeLabel = b.type === "advance" ? "Advance" : "New Bill";
+          const key = billMonthKey(b);
+          const rent = Math.round(billRentOf(b) * share);
+          const gst = Math.round(Number(b.gstAmount || 0) * share);
+          const cmdAt = formatDateTimeIST(approvedAt);
+          const row = [
+            "",
+            joinUnique(shownFaces.map((f) => f.mediaCode)) || "-",
+            joinUnique(shownFaces.map((f) => f.mediaName)) || "-",
+            joinUnique(shownFaces.map((f) => f.mediaType)) || "-",
+            joinUnique(shownFaces.map((f) => f.state)) || "-",
+            joinUnique(shownFaces.map((f) => f.city)) || "-",
+            joinUnique(shownFaces.map((f) => f.district)) || "-",
+            owners.length,
+            joinUnique((b.owners || []).map((o) => o && o.name)) || ownerNames,
+            frequency,
+            `${b.dueMonth || "-"} (${typeLabel})`, // Bill Month + bill type
+            formatDMY(b.dueDate),
+            "Approved",
+            "-", // Rental Executive Approved On (New Bill / Advance: approved by CMD only)
+            "-", // Manager Approved On
+            cmdAt, // CMD Approved On
+            gstApply,
+            rent,
+            gst,
+            rent + gst,
+          ];
+          // not a cell: after that month's normal bills (New Bill, then Advance) — own sub-total
+          row.billKey = (key === null ? approvedKey : key) + (b.type === "advance" ? 0.4 : 0.2);
+          if (!pastApprovedByMonth.has(approvedKey)) pastApprovedByMonth.set(approvedKey, []);
+          pastApprovedByMonth.get(approvedKey).push(row);
+        });
       }
 
       // ✅ NEW — a month with a billing cycle but no generated bill yet (e.g. a future month): the bill that WILL
