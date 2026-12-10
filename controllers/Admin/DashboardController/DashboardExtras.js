@@ -230,7 +230,7 @@ function computeRental(docs, range, filters, opts = {}) {
       pastOverdueOnly: true, // ✅ NEW — Overdue card = PAST months only (current month overdue not added)
       overdueAnyFacePending: true, // ✅ NEW — overdue: a past month where ANY active face's own bill is not CMD approved (full month amount), same as landowner/site-filter
       includeZeroAmountBills: true, // ✅ NEW — a ₹0 month with a bill (e.g. whole month taken as advance) still counts its landlord / site (amount 0)
-      onFace: ({ media, face, entry, amount, cycle, state, past, rolePending }) => {
+      onFace: ({ media, face, entry, amount, cycle, state, past, rolePending, gstShare }) => {
         if (past) { addLandlords(LL.overdue, media); return; } // past-month overdue face: only the overdue landlords
         addLandlords(LL.due, media);
         if (face) due.curFaces.add(String(media._id) + "_" + String(face._id)); // ✅ NEW — Due total faces
@@ -242,7 +242,7 @@ function computeRental(docs, range, filters, opts = {}) {
             curApproved[0] += 1;
             curApproved[1] += amount;
             // ✅ CHANGED — Approved Bills (Ledger) report row only when the card counts it (approval month)
-            if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: labelOf(year, month) });
+            if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, gst: gstShare || 0, billMonth: labelOf(year, month) }); // ✅ + gst
           }
         }
         // ✅ CHANGED — a current-month overdue face is no longer in the Overdue card (past months only)
@@ -270,8 +270,8 @@ function computeRental(docs, range, filters, opts = {}) {
     // ✅ NEW — past month bills approved inside this month (approval date of the bill)
     computeRentalDueStats(gdocs, {
       year, month, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, includeZeroAmountBills: true,
-      onPastApproved: ({ media, face, entry, amount, cycleLabel, cycleSortKey }) => {
-        if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: cycleLabel }); // ✅ NEW
+      onPastApproved: ({ media, face, entry, amount, gstShare, cycleLabel, cycleSortKey }) => {
+        if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, gst: gstShare || 0, billMonth: cycleLabel }); // ✅ NEW (+ gst)
         const key = String(media._id) + "_" + String(face._id);
         apr.past.faces.add(key);
         addLandlords(apr.past.ll, media);
@@ -324,7 +324,7 @@ function computeRental(docs, range, filters, opts = {}) {
           const at = new Date(b.ownerApprovalDate || b.createdAt || 0);
           if (Number.isNaN(at.getTime()) || at < from || at > to) return;
           const bucket = b.type === "advance" ? apr.advance : apr.newBill;
-          if (onApprovedRow) onApprovedRow({ kind: b.type === "advance" ? "advance" : "newBill", media, bill: b, amount: num(b.netPayable) + num(b.gstAmount), billMonth: b.dueMonth || "" }); // ✅ NEW
+          if (onApprovedRow) onApprovedRow({ kind: b.type === "advance" ? "advance" : "newBill", media, bill: b, amount: num(b.netPayable) + num(b.gstAmount), gst: num(b.gstAmount), billMonth: b.dueMonth || "" }); // ✅ NEW (+ gst)
           // ✅ NEW — + by the bill's own month (New Bill month / advance month)
           const byMonth = b.type === "advance" ? apr.advanceMonths : apr.newBillMonths;
           const label = b.dueMonth || "";

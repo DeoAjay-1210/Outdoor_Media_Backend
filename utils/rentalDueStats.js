@@ -329,6 +329,10 @@ function computeRentalDueStats(mediaDocs, { year, month, targetRole = null, trac
               ? advanceAmountApprovedBetween(media, entry.dueMonth, monthStart, monthEnd) / faceCount
               : faceAmount;
           stats.approvedCount += 1;
+          stats.approvedAmountTotal += faceAmount;
+           trackOwner("approved", media, faceId, faceAmount);
+          trackCur(curApproved, media, faceId, faceAmount); // ✅ NEW
+          if (onFace) onFace({ media, face, entry, amount: faceAmount, state: "approved", cycle: cycleSummary, rolePending: false, gstShare: Number(cycleSummary.currentMonthGstAmount || 0) / faceCount }); // ✅ CHANGED — + gstShare
           stats.approvedAmountTotal += approvedFaceAmount;
            trackOwner("approved", media, faceId, approvedFaceAmount);
           trackCur(curApproved, media, faceId, approvedFaceAmount); // ✅ NEW

@@ -29,10 +29,10 @@ const dashboardStub = {
   computeRental: (docs, range, filters, opts) => {
     assert.equal(range.month, "11-2026");
     assert.equal(docs.length, 1); // inactive site left out, as on the Dashboard
-    opts.onApprovedRow({ kind: "bill", media, face: media.mediaDetails[1], entry: nov, amount: 5000, billMonth: "November 2026" });
-    opts.onApprovedRow({ kind: "bill", media, face: media.mediaDetails[0], entry: nov, amount: 5000, billMonth: "November 2026" });
+    opts.onApprovedRow({ kind: "bill", media, face: media.mediaDetails[1], entry: nov, amount: 5000, gst: 900, billMonth: "November 2026" });
+    opts.onApprovedRow({ kind: "bill", media, face: media.mediaDetails[0], entry: nov, amount: 5000, gst: 900, billMonth: "November 2026" });
     opts.onApprovedRow({ kind: "bill", media, face: media.mediaDetails[0], entry: oct, amount: 4000, billMonth: "October 2026" });
-    opts.onApprovedRow({ kind: "advance", media, bill: adv, amount: 3540, billMonth: "December 2026" });
+    opts.onApprovedRow({ kind: "advance", media, bill: adv, amount: 3540, gst: 540, billMonth: "December 2026" });
   },
 };
 const deps = { dashboard: dashboardStub, freezeHeaderInXlsxBuffer: (b) => b, docs: [media, { _id: "S2", mediaDetails: [{ _id: "x", status: 0 }] }] };
@@ -40,8 +40,10 @@ const deps = { dashboard: dashboardStub, freezeHeaderInXlsxBuffer: (b) => b, doc
 test("AB1 rows + groups: card-tooltip order (Bill by month, then Advance), face columns, CMD approval date", () => {
   const rows = R.collectApprovedBills(deps.docs, NOV, deps);
   const groups = R.groupRows(rows);
-  assert.deepEqual(groups.map((g) => [g.label, g.rows.length]), [["Bill – October 2026", 1], ["Bill – November 2026", 2], ["Advance – December 2026", 1]]);
-  assert.deepEqual(groups[1].rows.map((r) => r.mediaCode), ["CHN-001-A", "CHN-001-B"]); // sorted by media code
+  // ✅ CHANGED — one row per bill: November's bill of both sites → one row, codes comma separated, amounts added
+  assert.deepEqual(groups.map((g) => [g.label, g.rows.length]), [["Bill – October 2026", 1], ["Bill – November 2026", 1], ["Advance – December 2026", 1]]);
+  const n = groups[1].rows[0];
+  assert.deepEqual([n.mediaCode, n.mediaName, n.mediaType, n.state, n.gst, n.amount, n.ownerList.length], ["CHN-001-A, CHN-001-B", "Anna Nagar A, Anna Nagar B", "Hoarding, Hoarding", "TN", 1800, 10000, 1]);
   const a = groups[2].rows[0];
   assert.deepEqual([a.billType, a.mediaCode, a.landowners, a.amount], ["Advance", "CHN-001-A, CHN-001-B", "Ravi", 3540]); // site-level bill → every active face
   assert.equal(groups[0].rows[0].cmdApprovedOn.toISOString().slice(0, 10), "2026-11-04");
@@ -53,13 +55,22 @@ test("AB2 workbook: one \"Approved Bills\" sheet, group totals, grand total = ca
   const wb = XLSX.read(rep.buffer, { type: "buffer" });
   assert.deepEqual(wb.SheetNames, ["Approved Bills"]);
   const rows = XLSX.utils.sheet_to_json(wb.Sheets["Approved Bills"], { header: 1, defval: "" });
-  assert.match(rows[1][0], /01-November-2026 to 30-November-2026/);
-  assert.equal(rows[3][13], "Approved Amount (₹)");
+  assert.match(rows[1][0], /01-Nov-2026 to 30-Nov-2026/); // ✅ CHANGED — short month in words
+  // ✅ CHANGED — no Month / Bill No columns; GST Amount before the Approved Amount
+  assert.deepEqual(rows[3], ["S.No", "Media Code", "Media Name", "Media Type", "State", "City", "District / Town", "Total Landowners", "Landowner Name", "Bill Type", "Bill Month", "CMD Approved On", "GST Amount (₹)", "Approved Amount (₹)"]);
+  const first = rows.find((r) => r[1] === "CHN-001-A" && r[10] === "October 2026");
+  assert.deepEqual([first[0], first[7], first[8], first[11], first[12], first[13]], [1, 1, "Ravi", "04-Nov-2026", 0, 4000]);
+  const adv1 = rows.find((r) => r[9] === "Advance");
+  assert.deepEqual([adv1[1], adv1[3], adv1[12], adv1[13]], ["CHN-001-A, CHN-001-B", "Hoarding, Hoarding", 540, 3540]); // several sites → comma separated
+  const novRow = rows.find((r) => r[10] === "November 2026");
+  assert.deepEqual([novRow[1], novRow[12], novRow[13]], ["CHN-001-A, CHN-001-B", 1800, 10000]); // one row for the bill of both sites
+  const novTotal = rows.find((r) => r[0] === "BILL – NOVEMBER 2026 TOTAL");
+  assert.deepEqual([novTotal[11], novTotal[12], novTotal[13]], ["1 bill(s)", 1800, 10000]);
   assert.deepEqual(rows.filter((r) => String(r[0]).startsWith("🗓️")).map((r) => r[0]), ["🗓️ BILL – OCTOBER 2026", "🗓️ BILL – NOVEMBER 2026", "🗓️ ADVANCE – DECEMBER 2026"]);
   const grand = rows.find((r) => String(r[0]).startsWith("GRAND TOTAL"));
-  assert.deepEqual([grand[12], grand[13]], ["4 bill(s)", 17540]);
+  assert.deepEqual([grand[11], grand[12], grand[13]], ["3 bill(s)", 2340, 17540]); // ✅ + GST total; one row per bill
   assert.equal(rep.fileName, "Approved_Bills_November_2026.xlsx");
-  assert.deepEqual(rep.summary.total, { bills: 4, sites: 2, amount: 17540 });
+  assert.deepEqual(rep.summary.total, { bills: 3, sites: 2, amount: 17540 });
   assert.deepEqual(rep.summary.groups.map((g) => [g.label, g.amount]), [["Bill – October 2026", 4000], ["Bill – November 2026", 10000], ["Advance – December 2026", 3540]]);
 });
 
@@ -74,7 +85,7 @@ test("AB3 mail: previous month, to / cc from .env, groups + total, Excel as base
   assert.deepEqual(body.to, ["a@x.com", "b@x.com"]);
   assert.deepEqual(body.cc, ["c@x.com"]);
   assert.equal(body.data.reportMonth, "November 2026");
-  assert.deepEqual(body.data.total, { bills: 4, sites: 2, amount: 17540 });
+  assert.deepEqual(body.data.total, { bills: 3, sites: 2, amount: 17540 });
   assert.equal(body.data.groups.length, 3);
   assert.ok(XLSX.read(Buffer.from(body.attachment.content, "base64"), { type: "buffer" }).SheetNames.includes("Approved Bills"));
 
