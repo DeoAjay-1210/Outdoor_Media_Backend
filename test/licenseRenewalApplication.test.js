@@ -13,6 +13,7 @@ const LicenseMaster = require("../models/Admin/MediaOnboardingSchema/LicenseMast
 const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const C = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowController");
 const V = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowViewController");
+V.lookups.mediaFaces = async (ids) => [{ mediaDetails: ids.map((_id) => ({ _id, mediaType: "Hoarding" })) }]; // ✅ NEW — no DB
 const H = require("../utils/licenseFlowHelpers");
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -280,6 +281,7 @@ test("RA6 list / detail: an open renewal application shows its own stage; once l
   const d = res.body.data;
   assert.strictEqual(String(d.application.licenseApplicationId), String(renewal._id));
   assert.strictEqual(d.applications.length, 2);
+  assert.strictEqual(d.mediaType, "Hoarding"); // ✅ NEW
   assert.strictEqual(d.stage, "application");
   const actions = d.timeline.map((t) => t.action);
   assert.ok(actions.includes("Application created") && actions.includes("Renewal application created"), JSON.stringify(actions));

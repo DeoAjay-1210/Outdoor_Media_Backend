@@ -241,7 +241,7 @@ const applyFaces = (doc, site, faceIds) => {
 const NEW_REQUIRED = ["applicantName", "address", "applicationReferenceNo", "categoryOfSupply", "tariffApplied", "loadApplied"];
 const EXISTING_REQUIRED = ["applicantName", "address", "categoryOfSupply", "tariffApplied", "loadApplied"];
 
-// ✅ CHANGED — New (entryType 1): all 5 application documents are mandatory (Existing: optional)
+// ✅ CHANGED — New and Existing: all 5 application documents are mandatory
 const missingDocuments = (docs) => Object.keys(E.EB_DOCUMENTS).filter((k) => !H.plainFile(docs?.[k]));
 const requireNewDocuments = (docs) => {
   const missing = missingDocuments(docs);
@@ -278,7 +278,7 @@ const saveEbApplication = async (req, res) => {
       if (doc.entryType === 1 && !["Pending", "Rejected"].includes(app.status)) throw badRequest("Application already approved — cannot edit");
       if (fields.applicationFee !== undefined && doc.entryType === 1 && !(fields.applicationFee > 0)) throw badRequest("applicationFee must be greater than 0");
       const changedFields = applyApplicationChanges(app, fields, documents);
-      if (doc.entryType === 1) requireNewDocuments(app.documents); // saved + newly sent files together
+      requireNewDocuments(app.documents); // saved + newly sent files together — ✅ CHANGED: New and Existing
       if (faceIds) changedFields.push(...applyFaces(doc, await loadFaces(doc.mediaId, faceIds), faceIds));
 
       // Existing — connection / advance / balance editable too, no approval
@@ -344,8 +344,8 @@ const saveEbApplication = async (req, res) => {
     if (entryType === 1) {
       if (!fields.applicationDate) throw badRequest("applicationDate is required");
       if (!(fields.applicationFee > 0)) throw badRequest("applicationFee must be greater than 0");
-      requireNewDocuments(documents); // ✅ CHANGED — the 5 documents are mandatory for New (Existing: optional)
     }
+    requireNewDocuments(documents); // ✅ CHANGED — the 5 documents are mandatory for New and Existing
     const documentsFull = {};
     Object.keys(E.EB_DOCUMENTS).forEach((k) => (documentsFull[k] = documents[k] || null));
 

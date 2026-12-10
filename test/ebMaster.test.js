@@ -221,13 +221,15 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
     categoryOfSupply: "LT", tariffApplied: "LT-V", loadApplied: "3 KW", phase: "1",
     serviceConnectionNumber: "04-999", meterNumber: "M9", bankName: "SBI", accountNumber: "11", ifsc: "SBIN0001234",
   };
-  err(await call(C.saveEbApplication, { ...exBody, meterNumber: "" }), 400, /meterNumber is required/);
-  let res = await call(C.saveEbApplication, exBody);
+  err(await call(C.saveEbApplication, { ...exBody, meterNumber: "" }, { files: DOCS }), 400, /meterNumber is required/);
+  // ✅ CHANGED — Existing: the 5 documents are mandatory too
+  err(await call(C.saveEbApplication, exBody), 400, /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID, GST Registration Certificate/);
+  err(await call(C.saveEbApplication, exBody, { files: DOCS.slice(0, 4) }), 400, /Upload the mandatory documents: GST Registration Certificate$/);
+  let res = await call(C.saveEbApplication, exBody, { files: DOCS });
   ok(res);
   assert.strictEqual(res.body.message, "Existing EB line saved");
   assert.strictEqual(res.body.data.ebStatusType, 8);
-  // Existing: documents stay optional
-  assert.deepStrictEqual(Object.values(res.body.data.application.documents), [null, null, null, null, null]);
+  assert.ok(Object.values(res.body.data.application.documents).every((d) => d && d.originalName));
   const id = String(res.body.data.ebConnectionId);
   err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: CMD }), 400, /Existing EB line — no approval needed/);
   res = await call(C.saveEbApplication, { ebConnectionId: id, meterNumber: "M10" });

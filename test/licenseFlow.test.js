@@ -14,6 +14,9 @@ const LicenseMaster = require("../models/Admin/MediaOnboardingSchema/LicenseMast
 const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const C = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowController");
 const V = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowViewController");
+// ✅ NEW — face mediaType lookup without a DB: every face is a "Hoarding" unless a test sets lookupFaces
+let lookupFaces = null;
+V.lookups.mediaFaces = async (ids) => lookupFaces || [{ mediaDetails: ids.map((_id) => ({ _id, mediaType: "Hoarding" })) }];
 const H = require("../utils/licenseFlowHelpers");
 const { buildLicenseCmdMailPayload } = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/licenseCmdMail");
 
@@ -402,6 +405,11 @@ test("LF11 faceStage + list summary / filters", async () => {
   assert.strictEqual(a2.licenseApplicationId, apps[1]._id);
   for (const k of ["application", "amountRequests", "license", "timeline", "_src"]) assert.strictEqual(a2[k], undefined, k);
   assert.strictEqual(d.list[0].currentLicense.licenseNumber, "LIC-9");
+  assert.ok(d.list.every((r) => r.mediaType === "Hoarding"), JSON.stringify(d.list.map((r) => r.mediaType))); // ✅ NEW
+  lookupFaces = [{ mediaDetails: [{ _id: licFace, mediaType: "Unipole" }] }]; // only one face found → the others ""
+  res = await call(V.listLicenseApplications, { body: {} }, stubs);
+  assert.deepStrictEqual(res.body.data.list.map((r) => r.mediaType), ["Unipole", "", ""]);
+  lookupFaces = null;
   res = await call(V.listLicenseApplications, { body: { withDetails: 1 } }, stubs);
   assert.strictEqual(res.body.data.list[0].application, undefined);
   assert.strictEqual(res.body.data.list[0]._src, undefined);

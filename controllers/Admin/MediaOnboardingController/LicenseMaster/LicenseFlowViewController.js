@@ -7,6 +7,7 @@ const mongoose = require("mongoose");
 const LicenseApplication = require("../../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
 const LicenseAmountRequest = require("../../../../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
+const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema"); // ✅ NEW — face mediaType
 const { successResponse, errorResponse } = require("../../../../utils/response");
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
 const H = require("../../../../utils/licenseFlowHelpers");
@@ -14,6 +15,31 @@ const { toApplicationResponse, toAmountResponse, toLicenseResponse } = require("
 
 const { badRequest, notFound, isId, isSent, escapeRegex } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
+
+// ✅ NEW — mediaType of the faces (the license records do not store it): mediaDetailId → mediaType.
+// One query for the given faces; a failed lookup → "" (the list / detail still answer). Tests replace lookups.mediaFaces.
+const lookups = {
+  mediaFaces: (faceIds) =>
+    MediaOnboarding.find({ "mediaDetails._id": { $in: faceIds } })
+      .select("mediaDetails._id mediaDetails.mediaType")
+      .lean(),
+};
+const mediaTypesOf = async (faceIds) => {
+  const ids = [...new Set(faceIds.map((id) => String(id || "")).filter((id) => isId(id)))];
+  const out = new Map();
+  if (!ids.length) return out;
+  try {
+    const want = new Set(ids);
+    (await lookups.mediaFaces(ids.map((id) => new mongoose.Types.ObjectId(id)))).forEach((m) =>
+      (m.mediaDetails || []).forEach((d) => {
+        if (want.has(String(d._id))) out.set(String(d._id), String(d.mediaType || "").trim());
+      }),
+    );
+  } catch (_) {
+    /* mediaType stays "" */
+  }
+  return out;
+};
 const STAGES = ["application", "receipt", "amount", "issue", "licensed"];
 const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed"];
 // ✅ NEW — licenseStatusType (one number per step) for the list filter / tabs
@@ -144,6 +170,7 @@ const listLicenseApplications = async (req, res) => {
         mediaDetailId: src.mediaDetailId,
         mediaCode: src.mediaCode || "",
         mediaName: src.mediaName || "",
+        mediaType: "", // ✅ NEW — filled for the page rows below
         city: src.city || "",
         applicationNumber: app?.applicationNumber || lic?.applicationNumber || "",
         applicationStatus: app?.status || "",
@@ -240,12 +267,15 @@ const listLicenseApplications = async (req, res) => {
     if (status) rows = rows.filter((r) => r.status === status);
     rows.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
+    const pageRows = rows.slice((pageNumber - 1) * count, pageNumber * count);
+    const types = await mediaTypesOf(pageRows.map((r) => r.mediaDetailId)); // ✅ NEW
+    pageRows.forEach((r) => (r.mediaType = types.get(String(r.mediaDetailId)) || ""));
     return successResponse(res, "License applications fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
       dashboard,
       summary,
       licenseStatusTypeCounts,
-      list: rows.slice((pageNumber - 1) * count, pageNumber * count).map(({ _src, ...row }) => row), // ✅ CHANGED — basic row only
+      list: pageRows.map(({ _src, ...row }) => row), // ✅ CHANGED — basic row only (+ mediaType)
     }, 200);
   } catch (error) {
     return fail(res, error);
@@ -326,6 +356,7 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
   const renewalOpen = isRenewalOpen(appDoc, requests);
   const st = faceStage(appDoc, requests[0] || null, license, renewalOpen);
   const src = appDoc || license || requests[0];
+  const types = await mediaTypesOf([src.mediaDetailId]); // ✅ NEW
   return {
     // ✅ NEW — face header (same keys as the list row)
     licenseApplicationId: appDoc?._id || license?.licenseApplicationId || null,
@@ -336,6 +367,7 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
     mediaDetailId: src.mediaDetailId,
     mediaCode: src.mediaCode || "",
     mediaName: src.mediaName || "",
+    mediaType: types.get(String(src.mediaDetailId)) || "", // ✅ NEW
     city: src.city || "",
     stage: st.stage,
     status: st.status,
@@ -372,4 +404,4 @@ const getLicenseApplicationDetailById = async (req, res) => {
   }
 };
 
-module.exports = { listLicenseApplications, getLicenseApplicationDetail, getLicenseApplicationDetailById, faceStage, buildTimeline, licenseStatusTypeOf, LICENSE_STATUS_TYPES };
+module.exports = { lookups, listLicenseApplications, getLicenseApplicationDetail, getLicenseApplicationDetailById, faceStage, buildTimeline, licenseStatusTypeOf, LICENSE_STATUS_TYPES };
