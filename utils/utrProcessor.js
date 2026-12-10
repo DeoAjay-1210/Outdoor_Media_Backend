@@ -31,9 +31,9 @@ const actorOf = (d, messageId) => { const r = [...(d.replies || []), ...(d.cashR
 const { splitCashName, splitNameKind, classifyPaymentLabel, mapLandlords, mapLandlordKinds, mapArrearsLines, mapPaymentKinds, validateAgainstMail, matchLandlord } = require("./landlordUtrParser");
 const { resolvePaidDate } = require("./utrPaidDate");
 const { USER_ERRORS } = require("./utrErrorChat");
+const { hasSiteCode, lineProblems, dateProblems } = require("./cashFormat");
 /** Site code(s) of the bill (rentalDue / arrears row): item.mediaDetails[].mediaCode, else item.mediaCode. */
 const siteCodesOf = (item) => [...new Set(((item && item.mediaDetails) || []).map((f) => String((f && f.mediaCode) || "").trim()).filter(Boolean).concat(item && item.mediaCode ? [String(item.mediaCode).trim()] : []))];
-const hasSiteCode = (line, code) => new RegExp(`(?<![A-Za-z0-9])${String(code).replace(/[^A-Za-z0-9]/g, "\\$&")}(?![A-Za-z0-9])`, "i").test(String(line || ""));
 /**
  * CASH-ONLY landlords: Finance's mail "Cash <amount> given to <landlord(s)> (<DD/MM/YYYY>) for <site> (<SITE CODE>) , <site> (<SITE CODE>)"
  * in the bill's thread is the payment, and the date in the first bracket is the Paid Date. The bill is recognised by its SITE CODE(S)
@@ -48,6 +48,7 @@ function addGivenToCash(d, names, item) {
   const codes = siteCodesOf(item);
   if (!given.length || !names.length || !codes.length) return;
   const byMessage = new Map();
+  let waiting = 0; // Cash-only landlords still without a usable line
   for (const name of [...new Set(names)]) {
     const me = [{ landOwnerId: "x", name }];
     const typed = (d.cashReplies || []).some((r) => (r.cashLines || []).some((cl) => {
@@ -57,7 +58,11 @@ function addGivenToCash(d, names, item) {
       return !kn.landlord || !matchLandlord(kn.landlord, me).error;
     }));
     if (typed) continue;
-    for (const r of given) {
+    waiting += 1;
+    // a newer mail with this bill's line replaces an older (wrong) one
+    const mine = given.filter((r) => (r.lines || []).some((g) => codes.every((c) => hasSiteCode(g.line, c))));
+    const latest = mine.reduce((a, b) => (!a || String(b.sentAt || "") >= String(a.sentAt || "") ? b : a), null);
+    for (const r of latest ? [latest] : []) {
       for (const g of r.lines || []) {
         if (!codes.every((c) => hasSiteCode(g.line, c))) continue; // not this bill's site code(s)
         if (!byMessage.has(r.messageId)) byMessage.set(r.messageId, { messageId: r.messageId, from: r.from, sentAt: r.sentAt, sentDate: r.sentDate, ...(r.billExplicit ? { billExplicit: true } : {}), cashLines: [] });
@@ -68,6 +73,30 @@ function addGivenToCash(d, names, item) {
     }
   }
   if (byMessage.size) d.cashReplies = [...(d.cashReplies || []), ...byMessage.values()];
+  else if (waiting) {
+    // nothing usable, but Finance DID try to report the Cash payment -> keep what is wrong with each line
+    const problems = [];
+    for (const r of given) {
+      for (const line of [...new Set([...(r.lines || []).map((g) => g.line), ...(r.attempts || [])])]) {
+        const wrong = lineProblems(line, codes);
+        if (wrong.length) problems.push({ line, problems: wrong, messageId: r.messageId, from: r.from, sentAt: r.sentAt });
+      }
+    }
+    if (problems.length) d.cashFormatErrors = problems.slice(-3);
+  }
+}
+
+/** The "given to" lines whose bracket date cannot be used -> what is wrong (for the chat message / Excel). */
+function cashDateErrors(d, approvalDate) {
+  const out = [];
+  for (const r of (d && d.cashReplies) || []) {
+    for (const l of r.cashLines || []) {
+      if (!l.fromGivenTo || out.some((x) => x.line === l.line)) continue;
+      const wrong = dateProblems(l.dates, r.sentDate, approvalDate);
+      if (wrong.length) out.push({ line: l.line, problems: wrong, messageId: r.messageId, from: r.from, sentAt: r.sentAt });
+    }
+  }
+  return out.slice(-3);
 }
 
 /**
@@ -82,6 +111,7 @@ function leftoverProblem(extra, d) {
   if (!pending.length) return null;
   const bad = blocked.find((b) => USER_ERRORS.has(b.reason));
   if (bad) return { reason: bad.reason, pending };
+  if (((d && d.cashFormatErrors) || []).length) return { reason: "cash_format_wrong", pending };
   const kinds = new Set(pending.map((p) => p.kind));
   // a line whose "UTR" has no digit never reaches the mapping ("GST - UTR : abcd")
   const rejected = ((d && d.replies) || []).flatMap((r) => r.rejected || []).some((l) => {
@@ -261,6 +291,7 @@ function replyLinesOf(d) {
     for (const l of r.rejected || []) out.push(String(l.line)); // a named line whose "UTR" has no digit is still what Finance wrote
   }
   for (const r of d.cashReplies || []) for (const l of r.cashLines || []) out.push(String(l.line || l.name));
+  for (const e of d.cashFormatErrors || []) out.push(String(e.line));
   if (!out.length && d.utr) { const names = d.utrLineNames && d.utrLineNames.length ? d.utrLineNames : [""]; names.forEach((n) => out.push(`${n ? n + " - " : ""}UTR : ${d.utr}`)); }
   if (!out.length) (d.wrongNames || []).forEach((w) => out.push(`${w.name ? w.name + " - " : ""}UTR : ${w.utr}`));
   return [...new Set(out)].slice(0, 12);
@@ -1170,7 +1201,18 @@ function createUtrProcessor(deps = {}) {
   async function processOne(item, ctx, c) {
     const base = { billNumber: item.billNumber, ...(item.billKind ? { billKind: item.billKind } : {}), dueMonth: item.dueMonth || "", mediaId: item.mediaId, rentalDueIds: item.rentalDueIds, landOwnerId: (item.pendingPayments || []).find((p) => p.autoProcess)?.landOwnerId || item.pendingPayments?.[0]?.landOwnerId || "" };
     const done = async (status, reason = "", extra = {}) => {
+      const formatErrors = (item._d && item._d.cashFormatErrors) || [];
+      // a Cash mail in a wrong format is not "no reply yet": report it
+      if (formatErrors.length && ((status === "utr_not_found" && !reason) || reason === "missing_landlord_cash_line")) { status = "ambiguous_mapping"; reason = "cash_format_wrong"; }
       const entry = { ...base, status, reason, ...extra };
+      if (reason === "cash_format_wrong") {
+        entry.cashProblems = formatErrors;
+        const first = formatErrors[0] || {};
+        Object.assign(entry, { sourceMessageId: first.messageId || entry.sourceMessageId, senderEmail: first.from || entry.senderEmail, messageDate: first.sentAt || entry.messageDate });
+      } else if (reason === "paid_date_not_determined") {
+        const wrong = cashDateErrors(item._d, item.approvalDate);
+        if (wrong.length) entry.cashProblems = wrong;
+      }
       if (["ambiguous_mapping", "multiple_review_required"].includes(status) && item._d) { const rl = replyLinesOf(item._d); if (rl.length) entry.replyLines = rl; }
       // ✅ NEW — part saved / part wrong → an error row for the wrong part (it goes to the UTR error chat)
       const left = !ctx.dryRun && ["found_and_saved", "utr_not_found"].includes(status) ? leftoverProblem(extra, item._d) : null;
@@ -1183,6 +1225,7 @@ function createUtrProcessor(deps = {}) {
           gmailThreadId: extra.gmailThreadId || "",
           ...(extra.billKind ? { billKind: extra.billKind } : {}),
           partialPending: left.pending,
+          ...(left.reason === "cash_format_wrong" ? { cashProblems: formatErrors } : left.reason === "paid_date_not_determined" ? { cashProblems: cashDateErrors(item._d, item.approvalDate) } : {}),
           partialSaved: status === "found_and_saved" ? (extra.splitPayments || []).map((p) => ({ landlord: p.landlord || "", kind: p.kind })) : [],
           ...(rl.length ? { replyLines: rl } : {}),
         };

@@ -48,6 +48,7 @@ const gmailUtrLogSchema = new mongoose.Schema(
     partialPending: { type: mongoose.Schema.Types.Mixed, default: undefined }, // ✅ NEW — … payments still waiting
     dryRun: { type: Boolean, default: false },
     triggeredBy: { type: String, default: "api" }, // api | cron
+    cashProblems: { type: [mongoose.Schema.Types.Mixed], default: undefined }, // wrong Cash mail: [{ line, problems[] }]
     chatNotifiedAt: { type: Date, default: null }, // ✅ NEW — when this error was posted to the UTR error Google Chat space (utils/utrErrorChat.js)
     createdAt: { type: Date, default: Date.now, expires: 180 * 24 * 3600 },
   },
