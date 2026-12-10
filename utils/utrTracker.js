@@ -89,14 +89,14 @@ const explain = (code) => (code ? MESSAGES[code] || code : "");
 const REVIEW_STATUSES = new Set(["ambiguous_mapping", "multiple_review_required", "database_error", "gmail_error", "bill_not_found"]);
 
 /** Exact reply line Finance must write for ONE open payment (the same lines the processor reads). */
-function replyFormat({ flow, word, single, hold, part, mode, name, paired }) {
+function replyFormat({ flow, word, single, hold, part, mode, name, paired, siteCode }) {
   const lead = `${name} - `; // the landlord name is always written (single or several landlords)
   const bill = ""; // the NewBill / Advance word is no longer needed in the reply (bill type comes from the bill)
   if (part === "gst") return `${lead}${bill}GST - UTR : <UTR>`;
   const label = ""; // no "Rent" word: "Name - UTR : X" is the Rent UTR, "Name - GST - UTR : X" the GST UTR
   if (mode === "Cash") {
-    if (paired) return `AUTO - taken from the date of the mail that carries the Online Rent UTR (different date: ${lead}${bill}${label}Cash - Paid Date: 08-Nov-2026)`;
-    return `AUTO - Paid Date from Finance's mail: "Cash <amount> given to ${name} (DD/MM/YYYY)"`;
+    if (paired) return "AUTO - Paid Date from the mail that carries the Online Rent UTR (no Cash line needed)";
+    return `AUTO - Paid Date from Finance's mail: "Cash <amount> given to ${name} (DD/MM/YYYY) for <site> (${siteCode || "<SITE CODE>"})" - found by the Site Code`;
   }
   return `${lead}${bill}${label}UTR : <UTR>`;
 }
@@ -104,7 +104,7 @@ const exampleOf = (fmt, part) => (fmt.startsWith("AUTO") || fmt.startsWith("Manu
 
 /** Saved payment: the reply line in the format that was used, with the saved UTR in it ("UTR : X", "Landlord1 - UTR : X", "Landlord1 - Rent - UTR : X", "Cash" ...). */
 function savedLine(r) {
-  const fmt = replyFormat({ flow: r.flow, word: r._word, single: r._single, hold: r._hold, part: r._part, mode: r.paymentMode, name: r.landlordName, paired: false });
+  const fmt = replyFormat({ flow: r.flow, word: r._word, single: r._single, hold: r._hold, part: r._part, mode: r.paymentMode, name: r.landlordName, paired: false, siteCode: r.siteCode });
   if (r.paymentMode === "Cash") return "Cash";
   return r.utr && r.utr !== "-" ? fmt.replace("<UTR>", r.utr) : "-";
 }
@@ -328,7 +328,7 @@ async function buildUtrTracker(opts = {}, deps = {}) {
       else {
         status = logReview ? "Needs review" : "Waiting for UTR";
         code = log && (logReview || log.status === "utr_not_found") ? log.reason || log.status : "";
-        format = replyFormat({ flow: r.flow, word: r._word, single: r._single, hold: r._hold, part: r._part, mode: r.paymentMode, name: r.landlordName, paired: r._paired });
+        format = replyFormat({ flow: r.flow, word: r._word, single: r._single, hold: r._hold, part: r._part, mode: r.paymentMode, name: r.landlordName, paired: r._paired, siteCode: r.siteCode });
       }
       if (!code && !log) code = "not_checked_yet";
     }

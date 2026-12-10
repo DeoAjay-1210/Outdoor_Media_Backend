@@ -289,3 +289,13 @@ test("E6. dry run shows the linked approval message and the month, saves nothing
     assert.equal(aug.replyLink.approvalMessageId, "mA");
   } finally { off(); }
 });
+
+test("L-cash. two approval mails in one thread: a 'Cash ... given to ... (date) ... (SITE CODE)' reply (no UTR) is tied to its own approval mail by In-Reply-To", () => {
+  const cash = reply("mC", "", "midB", "2026-11-10T05:10:00.000Z");
+  cash.bodyText = "Hi Sir,\n\nAs per your mail approval Cash 60,000/-rs given to Mr.Manohar (09/11/2026)\nfor Media site (J4IU324R)\n\nThanks";
+  const sep = scopeThreadToBill([A(), B(), cash], SEP);
+  assert.equal(sep.status, "scoped");
+  assert.deepEqual(sep.messages.map((m) => m.id), ["mB", "mC"]);
+  const aug = scopeThreadToBill([A(), B(), cash], AUG);
+  assert.deepEqual(aug.messages.map((m) => m.id), ["mA"]);
+});

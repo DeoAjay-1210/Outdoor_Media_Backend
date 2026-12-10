@@ -653,13 +653,12 @@ const downloadGeneratedBillsExcel = async (req, res) => {
             .map(finalApprovalDate)
             .filter(Boolean)
             .sort((a, b) => b - a)[0];
-          // ✅ CHANGED — same as the Dashboard "Approved" card: a month's OWN bills count in that month once
-          // CMD-approved, whatever the approval date (e.g. November bill approved on 4 December → November);
-          // earlier months' bills count in the month they were CMD-approved
-          const ownMonth = key >= fromKey && key <= toKey;
-          if (!approvedAt && !ownMonth) continue;
-          const approvedKey = ownMonth ? key : monthKey(approvedAt.getUTCFullYear(), approvedAt.getUTCMonth());
-          if (!ownMonth && (approvedKey < fromKey || approvedKey > toKey || key > approvedKey)) continue;
+          // ✅ CHANGED — approval month (same as the Dashboard "Approved" card): a bill counts in the month it was
+          // CMD-approved (e.g. November bill approved on 4 December → December). Approved in / before its own
+          // month, or no approval date stored → its own month.
+          const approvedMonth = approvedAt ? monthKey(approvedAt.getUTCFullYear(), approvedAt.getUTCMonth()) : null;
+          const approvedKey = approvedMonth !== null && approvedMonth > key ? approvedMonth : key;
+          if (approvedKey < fromKey || approvedKey > toKey) continue;
           const shownFaces = face ? [face] : faces.filter(faceMatchesCity);
           if (!shownFaces.length) continue; // city filter
           const share = face || !cityKey ? 1 : shownFaces.length / (faces.length || 1);

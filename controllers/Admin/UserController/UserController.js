@@ -270,8 +270,9 @@ const forgotPinVerify = async (req, res) => {
 
   try {
     if (!userPhone) return errorResponse(res, "Mobile number is required", null, 400);
-    if (!userType || ![1, 2, 3].includes(Number(userType))) {
-      return errorResponse(res, "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD)", null, 400);
+    // ✅ CHANGED — every register / login userType can use Forgot PIN (was 1, 2, 3 only)
+    if (!userType || !REGISTER_LOGIN_USER_TYPES.includes(Number(userType))) {
+      return errorResponse(res, REGISTER_LOGIN_USER_TYPE_MESSAGE, null, 400);
     }
     if (!registerPassword) {
       return errorResponse(res, "Registration password is required", null, 400);
@@ -291,6 +292,21 @@ const forgotPinVerify = async (req, res) => {
     } else if (typeNum === 3 && CMD_REGISTER_PASSWORD) {
       if (registerPassword !== CMD_REGISTER_PASSWORD) {
         return errorResponse(res, "Invalid CMD registration password", null, 400);
+      }
+    } else if (typeNum === 4 && OTHER_REGISTER_PASSWORD) { // ✅ NEW — same passwords as register
+      if (registerPassword !== OTHER_REGISTER_PASSWORD) {
+        return errorResponse(res, "Invalid Other registration password", null, 400);
+      }
+    } else if (typeNum === 5 && ACCOUNTS_REGISTER_PASSWORD) { // ✅ NEW
+      if (registerPassword !== ACCOUNTS_REGISTER_PASSWORD) {
+        return errorResponse(res, "Invalid Accounts registration password", null, 400);
+      }
+    } else if (typeNum === 6) { // ✅ NEW — Admin: password always required, as in register
+      if (!ADMIN_REGISTER_PASSWORD) {
+        return errorResponse(res, "Admin registration is not enabled (ADMIN_REGISTER_PASSWORD is not set)", null, 400);
+      }
+      if (registerPassword !== ADMIN_REGISTER_PASSWORD) {
+        return errorResponse(res, "Invalid Admin registration password", null, 400);
       }
     }
 
@@ -322,8 +338,9 @@ const resetPin = async (req, res) => {
 
   try {
     if (!userPhone) return errorResponse(res, "Mobile number is required", null, 400);
-    if (!userType || ![1, 2, 3].includes(Number(userType))) {
-      return errorResponse(res, "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD)", null, 400);
+    // ✅ CHANGED — every register / login userType (was 1, 2, 3 only)
+    if (!userType || !REGISTER_LOGIN_USER_TYPES.includes(Number(userType))) {
+      return errorResponse(res, REGISTER_LOGIN_USER_TYPE_MESSAGE, null, 400);
     }
 
     if (!newPin) {

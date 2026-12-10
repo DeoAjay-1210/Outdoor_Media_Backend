@@ -31,27 +31,23 @@ const actorOf = (d, messageId) => { const r = [...(d.replies || []), ...(d.cashR
 const { splitCashName, splitNameKind, classifyPaymentLabel, mapLandlords, mapLandlordKinds, mapArrearsLines, mapPaymentKinds, validateAgainstMail, matchLandlord } = require("./landlordUtrParser");
 const { resolvePaidDate } = require("./utrPaidDate");
 const { USER_ERRORS } = require("./utrErrorChat");
+/** Site code(s) of the bill (rentalDue / arrears row): item.mediaDetails[].mediaCode, else item.mediaCode. */
+const siteCodesOf = (item) => [...new Set(((item && item.mediaDetails) || []).map((f) => String((f && f.mediaCode) || "").trim()).filter(Boolean).concat(item && item.mediaCode ? [String(item.mediaCode).trim()] : []))];
+const hasSiteCode = (line, code) => new RegExp(`(?<![A-Za-z0-9])${String(code).replace(/[^A-Za-z0-9]/g, "\\$&")}(?![A-Za-z0-9])`, "i").test(String(line || ""));
 /**
- * CASH-ONLY landlords: Finance's mail "Cash <amount> given to <landlord> (<DD/MM/YYYY>)" in the bill's thread is the payment and the
- * date in the brackets is the Paid Date (the "Approved through this bank" mail is NOT used for Cash any more). The name is matched
- * word by word, case ignored (MUZZAMIL = Muzzamil = muzzamil; Mr. / Mrs. ... dropped). For every named Cash-only landlord WITHOUT an
- * explicit Cash line of its own, each matching "given to" line becomes a "<name> - Cash" line in d.cashReplies, so every flow below
- * reads it exactly like a typed Cash line. That date is strict: when it is missing or not usable the payment is NOT saved (never the
- * mail's sent date). An explicit "Cash - Paid Date" line wins.
+ * CASH-ONLY landlords: Finance's mail "Cash <amount> given to <landlord(s)> (<DD/MM/YYYY>) for <site> (<SITE CODE>) , <site> (<SITE CODE>)"
+ * in the bill's thread is the payment, and the date in the first bracket is the Paid Date. The bill is recognised by its SITE CODE(S)
+ * only: every site code of the bill must be on that line; the landlord names are NOT compared (the mail pays every Cash-only landlord
+ * of the bill). A line without the bill's site code is not used. For every Cash-only landlord WITHOUT an explicit Cash line of its own
+ * each such line becomes a "<name> - Cash" line in d.cashReplies, so every flow below reads it exactly like a typed Cash line. The
+ * date is strict: missing or not usable -> the payment is NOT saved (never the mail's sent date). An explicit "Cash - Paid Date" line
+ * wins. A Cash + Online landlord never uses this (his Cash part takes the date of the mail that carries his Online UTR).
  */
-function addGivenToCash(d, names) {
+function addGivenToCash(d, names, item) {
   const given = d.cashGivenTo || [];
-  if (!given.length || !names.length) return;
+  const codes = siteCodesOf(item);
+  if (!given.length || !names.length || !codes.length) return;
   const byMessage = new Map();
-  // every landlord the bill names (also the Online ones of the approval mail): a "given to" name must point to exactly one of them
-  const pool = [];
-  for (const n of names) if (n && !pool.some((p) => p.name.toUpperCase() === n.toUpperCase())) pool.push({ landOwnerId: String(pool.length), name: n });
-  const samePerson = (a, b) => !matchLandlord(a, [{ name: b }]).error || !matchLandlord(b, [{ name: a }]).error;
-  for (const l of d.approvalMailLandlords || []) {
-    // a mail name that is one of these landlords (other spelling / case) is not another person
-    if (l && l.name && !pool.some((p) => samePerson(p.name, l.name))) pool.push({ landOwnerId: String(pool.length), name: String(l.name) });
-  }
-  const givenToThis = (givenName, name) => { const m = matchLandlord(givenName, pool); return !m.error && m.landlord.name.toUpperCase() === name.toUpperCase(); };
   for (const name of [...new Set(names)]) {
     const me = [{ landOwnerId: "x", name }];
     const typed = (d.cashReplies || []).some((r) => (r.cashLines || []).some((cl) => {
@@ -63,7 +59,7 @@ function addGivenToCash(d, names) {
     if (typed) continue;
     for (const r of given) {
       for (const g of r.lines || []) {
-        if (!givenToThis(g.name, name)) continue; // given to somebody else (or the name fits several landlords)
+        if (!codes.every((c) => hasSiteCode(g.line, c))) continue; // not this bill's site code(s)
         if (!byMessage.has(r.messageId)) byMessage.set(r.messageId, { messageId: r.messageId, from: r.from, sentAt: r.sentAt, sentDate: r.sentDate, ...(r.billExplicit ? { billExplicit: true } : {}), cashLines: [] });
         // no usable date in the brackets -> a strict "no date" marker, so the payment waits instead of taking the mail date
         const dates = g.dates && g.dates.length ? g.dates : [{ date: null, strict: true }];
@@ -391,7 +387,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "multiple_review_required") return done("multiple_review_required", "more_than_one_conversation");
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
-    addGivenToCash(d, item.perLandlordMapping.landlords.filter((l) => l.state === "pending" && l.paymentMode === "Cash" && !l.cashCompanion).map((l) => l.name));
+    addGivenToCash(d, item.perLandlordMapping.landlords.filter((l) => l.state === "pending" && l.paymentMode === "Cash" && !l.cashCompanion).map((l) => l.name), item);
     const cashReps = d.cashReplies || [];
     if (!(d.replies || []).length && !cashReps.length) return done("utr_not_found");
     // A reply whose lines name NOBODY of this bill (every name is "not found", e.g. a mail pasted from another bill) is not
@@ -561,7 +557,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     // a Cash rent has no UTR: "Cash" / "Rent - Cash [- Paid Date: ..]" lines are enough for the rent payment
-    if (item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash") && !item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Online") && item.gstSplitMapping.landlord) addGivenToCash(d, [item.gstSplitMapping.landlord.name]);
+    if (item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash") && !item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Online") && item.gstSplitMapping.landlord) addGivenToCash(d, [item.gstSplitMapping.landlord.name], item);
     const cashSlotOpen = item.gstSplitMapping.slots.some((x) => x.kind === "rent" && x.paymentMode === "Cash");
     const cashAvail = cashSlotOpen && (d.cashReplies || []).length > 0;
     if (!cashAvail && (d.extractionStatus !== "found" || !(d.replies || []).length)) return done("utr_not_found");
@@ -734,7 +730,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "multiple_review_required") return done("multiple_review_required", "more_than_one_conversation");
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
-    addGivenToCash(d, item.landlordGstMapping.slots.filter((s) => s.kind === "rent" && s.paymentMode === "Cash" && !item.landlordGstMapping.slots.some((x) => x.kind === "rent" && x.landOwnerId === s.landOwnerId && x.paymentMode === "Online")).map((s) => s.landOwnerName));
+    addGivenToCash(d, item.landlordGstMapping.slots.filter((s) => s.kind === "rent" && s.paymentMode === "Cash" && !item.landlordGstMapping.slots.some((x) => x.kind === "rent" && x.landOwnerId === s.landOwnerId && x.paymentMode === "Online")).map((s) => s.landOwnerName), item);
     if (!(d.replies || []).length && !(d.cashReplies || []).length) return done("utr_not_found");
     const gm = { gmailThreadId: d.threadId || "", ...(d.replyLink ? { replyLink: d.replyLink } : {}) };
 
@@ -937,7 +933,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     const replies = d.extractionStatus === "found" ? d.replies || [] : [];
-    addGivenToCash(d, item.slots.filter((s) => s.kind !== "gst" && s.paymentMode === "Cash" && !item.slots.some((x) => x.kind !== "gst" && x.landOwnerId === s.landOwnerId && x.paymentMode !== "Cash")).map((s) => s.landOwnerName));
+    addGivenToCash(d, item.slots.filter((s) => s.kind !== "gst" && s.paymentMode === "Cash" && !item.slots.some((x) => x.kind !== "gst" && x.landOwnerId === s.landOwnerId && x.paymentMode !== "Cash")).map((s) => s.landOwnerName), item);
     const cashReplies = d.cashReplies || [];
     if (!replies.length && !cashReplies.length) return done("utr_not_found");
     const gm = { gmailThreadId: d.threadId || "", ...(d.replyLink ? { replyLink: d.replyLink } : {}) };
@@ -1108,7 +1104,7 @@ function createUtrProcessor(deps = {}) {
     if (d.extractionStatus === "ambiguous_bill_numbers") return done("ambiguous_mapping", "thread_mentions_other_bill_numbers");
     if (d.extractionStatus === "reply_not_linked") return done("ambiguous_mapping", d.linkReason || "reply_not_linked_to_approval_mail", { gmailThreadId: d.threadId || "", replyMessageIds: d.replyMessageIds || [] });
     const landlord = item.landlords[0];
-    addGivenToCash(d, [landlord.name]);
+    addGivenToCash(d, [landlord.name], item);
     const lines = [];
     const ignored = [];
     for (const r of d.cashReplies || []) {

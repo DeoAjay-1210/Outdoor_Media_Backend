@@ -53,7 +53,7 @@ test("AB2 workbook: one \"Approved Bills\" sheet, group totals, grand total = ca
   const wb = XLSX.read(rep.buffer, { type: "buffer" });
   assert.deepEqual(wb.SheetNames, ["Approved Bills"]);
   const rows = XLSX.utils.sheet_to_json(wb.Sheets["Approved Bills"], { header: 1, defval: "" });
-  assert.match(rows[1][0], /01-11-2026 to 30-11-2026/);
+  assert.match(rows[1][0], /01-November-2026 to 30-November-2026/);
   assert.equal(rows[3][13], "Approved Amount (₹)");
   assert.deepEqual(rows.filter((r) => String(r[0]).startsWith("🗓️")).map((r) => r[0]), ["🗓️ BILL – OCTOBER 2026", "🗓️ BILL – NOVEMBER 2026", "🗓️ ADVANCE – DECEMBER 2026"]);
   const grand = rows.find((r) => String(r[0]).startsWith("GRAND TOTAL"));

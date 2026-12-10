@@ -122,7 +122,7 @@ test("CU2 workbook: Rent Pending + GST Pending sheets, month groups, grand total
   assert.deepEqual([grand("GST Pending")[14], grand("GST Pending")[15]], ["5 bill(s)", 7920]);
   assert.deepEqual(rows("GST Pending").filter((r) => String(r[0]).startsWith("🗓️")).map((r) => r[0]),
     ["🗓️ BILL – OCTOBER 2026", "🗓️ BILL – NOVEMBER 2026", "🗓️ NEW BILL – SEPTEMBER 2026", "🗓️ ADVANCE – FEBRUARY 2027"]);
-  assert.equal(rep.fileName, "CMD_Approved_UTR_Pending_05-12-2026.xlsx");
+  assert.equal(rep.fileName, "CMD_Approved_UTR_Pending_05-December-2026.xlsx");
   assert.deepEqual(rep.summary.rent, { bills: 4, sites: 4, landlords: 3, amount: 34000 });
   assert.deepEqual(rep.summary.gst, { bills: 5, sites: 4, landlords: 3, amount: 7920 });
   assert.equal(rep.summary.landlords, 3);
@@ -144,7 +144,7 @@ test("CU3 mail: to / cc from .env, summary + Excel as base64; skipped outside pr
   assert.equal(body.mailtype, "cmdapprovedunpaidreport");
   assert.deepEqual(body.to, ["a@x.com", "b@x.com"]);
   assert.deepEqual(body.cc, ["c@x.com"]);
-  assert.equal(body.data.asOn, "05-12-2026");
+  assert.equal(body.data.asOn, "05-December-2026");
   assert.equal(body.data.rent.amount, 34000);
   assert.equal(body.data.gst.amount, 7920);
   assert.equal(body.data.landlords, 3);

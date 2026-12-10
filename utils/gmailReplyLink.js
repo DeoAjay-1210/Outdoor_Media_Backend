@@ -8,7 +8,7 @@
  * Anything that cannot be tied to exactly one approval message is refused (manual review):
  *   approval_message_not_found | approval_mail_has_several_bills | reply_not_linked_to_approval_mail
  */
-const { extractBillNumbers, stripQuoted, findCandidates, extractCashLines } = require("./utrExtractor");
+const { extractBillNumbers, stripQuoted, findCandidates, extractCashLines, extractCashGivenTo } = require("./utrExtractor");
 const { extractBillLines, billLinesAsReply, commonUtrBills } = require("./billLines");
 
 const OTHER_ROOT = { id: "__other_root__" };
@@ -68,7 +68,7 @@ function scopeThreadToBill(messages, billNumber) {
       if (mine.length) explicit.push({ ...m, bodyText: billLinesAsReply(mine), explicitBill: true });
       continue;
     }
-    if (!findCandidates(stripQuoted(m.bodyText)).length && !extractCashLines(m.bodyText).length) continue; // no UTR / Cash line in it: not a payment reply
+    if (!findCandidates(stripQuoted(m.bodyText)).length && !extractCashLines(m.bodyText).length && !extractCashGivenTo(m.bodyText).length) continue; // no UTR / Cash line / 'Cash ... given to ... (date)' line in it: not a payment reply
     if (!root) {
       unlinked.push(m.id);
       continue;

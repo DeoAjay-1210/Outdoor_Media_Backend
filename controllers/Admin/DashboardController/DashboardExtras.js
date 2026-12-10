@@ -142,6 +142,25 @@ const stageText = (entry) => {
 // distinct landlords on a site (master id, else sub-document id)
 const addLandlords = (set, media) => (media.landOwners || []).forEach((o) => set.add(String(o.landOwnerMasterId || o._id)));
 
+// ✅ NEW — approval date of a bill (same rule as the past-month approved breakdown):
+// targetRole given → that role's approved step; otherwise the latest approved step. null = unknown.
+const approvalDateOf = (entry, targetRole) => {
+  const steps = (entry && entry.approvalSteps) || [];
+  let at = null;
+  if (targetRole) {
+    const st = steps.find((x) => num(x.role) === num(targetRole) && num(x.status) === 2 && x.approvedAt);
+    if (st) at = new Date(st.approvedAt);
+  } else {
+    steps.forEach((x) => {
+      if ((num(x.status) === 2 || num(x.status) === 3) && x.approvedAt) {
+        const d = new Date(x.approvedAt);
+        if (!at || d > at) at = d;
+      }
+    });
+  }
+  return at && !Number.isNaN(at.getTime()) ? at : null;
+};
+
 // ── Rental section: cards + donut ────────────────────────────
 // ✅ CHANGED — opts.pendingRevisions (optional): Pending rent revisions → Pending card New Bill / Advance
 function computeRental(docs, range, filters, opts = {}) {
@@ -201,6 +220,10 @@ function computeRental(docs, range, filters, opts = {}) {
 
   range.months.forEach(({ year, month }, idx) => {
     curMonth = { year, month };
+    // ✅ NEW — Approved card = approval month: this month's bill counts here only when it was approved
+    // by the end of this month; approved in a later month → that month's "past month approved" line
+    const monthEnd = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
+    const curApproved = [0, 0];
     const st = computeRentalDueStats(gdocs, {
       year, month, targetRole, faceFilter, pendingAtRoleOnly: true,
       singleBillAsSite: true, // ✅ NEW — a single-bill site's faces share one bill stage
@@ -211,8 +234,17 @@ function computeRental(docs, range, filters, opts = {}) {
         if (past) { addLandlords(LL.overdue, media); return; } // past-month overdue face: only the overdue landlords
         addLandlords(LL.due, media);
         if (face) due.curFaces.add(String(media._id) + "_" + String(face._id)); // ✅ NEW — Due total faces
-        if (state === "approved") { addLandlords(LL.approved, media); if (face) apr.cur.faces.add(String(media._id) + "_" + String(face._id)); } // ✅ CHANGED — + face key (approved total)
-        if (state === "approved" && onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: labelOf(year, month) }); // ✅ NEW
+        if (state === "approved") {
+          const at = approvalDateOf(entry, targetRole);
+          if (!at || at <= monthEnd) { // ✅ CHANGED — approval month rule (no date stored → counted as before)
+            addLandlords(LL.approved, media);
+            if (face) apr.cur.faces.add(String(media._id) + "_" + String(face._id)); // approved total
+            curApproved[0] += 1;
+            curApproved[1] += amount;
+            // ✅ CHANGED — Approved Bills (Ledger) report row only when the card counts it (approval month)
+            if (onApprovedRow) onApprovedRow({ kind: "bill", media, face, entry, amount, billMonth: labelOf(year, month) });
+          }
+        }
         // ✅ CHANGED — a current-month overdue face is no longer in the Overdue card (past months only)
         if (rolePending) { addLandlords(LL.pending, media); if (face) pend.curFaces.add(String(media._id) + "_" + String(face._id)); } // ✅ NEW — Pending card landlords (faces in pendingCount); ✅ CHANGED — + face key (pending total)
         const faceCount = (media.mediaDetails || []).filter((d) => num(d.status) === 1).length || 1;
@@ -326,7 +358,7 @@ function computeRental(docs, range, filters, opts = {}) {
       roleStats[r].a[0] += sr.approvedCount; roleStats[r].a[1] += sr.approvedAmountTotal;
     }
     sum.due[0] += st.dueThisMonthCount; sum.due[1] += st.dueThisMonthAmount;
-    sum.approved[0] += st.approvedCount; sum.approved[1] += st.approvedAmountTotal;
+    sum.approved[0] += curApproved[0]; sum.approved[1] += curApproved[1]; // ✅ CHANGED — approved by this month's end (was st.approvedCount / approvedAmountTotal)
     sum.pending[0] += st.pendingCount; sum.pending[1] += st.pendingAmountTotal; // ✅ NEW — this month's pending
     // overdue is cumulative (current + past months): take it from the last month of the range
     if (idx === range.months.length - 1) { sum.overdue = [st.overdueCount, st.overdueAmountTotal]; }

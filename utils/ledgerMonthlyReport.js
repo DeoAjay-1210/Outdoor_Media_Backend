@@ -31,7 +31,7 @@ const monthKey = (year, monthIdx) => year * 12 + monthIdx; // monthIdx 0-11
 const monthKeyOfDate = (d) => monthKey(d.getUTCFullYear(), d.getUTCMonth());
 const monthLabelOfKey = (k) => `${MONTH_NAMES[k % 12]} ${Math.floor(k / 12)}`;
 const pad = (n) => String(n).padStart(2, "0");
-const formatDMY = (d) => (d ? `${pad(d.getUTCDate())}-${pad(d.getUTCMonth() + 1)}-${d.getUTCFullYear()}` : "-");
+const formatDMY = (d) => (d ? `${pad(d.getUTCDate())}-${MONTH_NAMES[d.getUTCMonth()]}-${d.getUTCFullYear()}` : "-"); // ✅ CHANGED — month in words: 01-November-2026
 const joinUnique = (arr) => [...new Set(arr.map((v) => text(v)).filter(Boolean))].join(", ");
 
 // "MM-YYYY" → month key, or null

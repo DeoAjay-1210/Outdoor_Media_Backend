@@ -1805,20 +1805,38 @@ test("M22. several landlords: a Cash-ONLY landlord needs a Cash line; a UTR line
   assert.equal(utr.calls.saver.length, 0);
 });
 
-test("M23. several landlords: a Cash-only landlord is paid by 'Cash ... given to <name> (DD/MM/YYYY)' - that date is the Paid Date (an explicit Cash line wins; the bank-approved mail is not used)", async () => {
+test("M23. several landlords: a Cash-only landlord is paid by 'Cash ... given to <name> (DD/MM/YYYY) for <site> (<SITE CODE>)' - that date is the Paid Date (an explicit Cash line wins; no site code = not used)", async () => {
   const { extractCashGivenTo } = require("../utils/utrExtractor");
   const two = `Suresh - UTR: ${U.S}
 Murali - UTR: ${U.M}`;
   const given = (text) => [{ messageId: "G1", from: "Finance <f@x.com>", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09", lines: extractCashGivenTo(text) }];
-  const ok = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("As per your mail approval Cash 2,00,000/-rs given to Mrs.K. JAMUNA (08/11/2026) for Site Rental") }) });
+  const ok = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("As per your mail approval Cash 2,00,000/-rs given to Mrs.K. JAMUNA (08/11/2026) for Site Rental (C1)") }) });
   assert.equal(one(ok.r).status, "found_and_saved");
   assert.deepEqual(sorted(ok.calls), ["oJ|Cash||2026-11-08", "oM|Online|" + U.M + "|2026-11-09", "oS|Online|" + U.S + "|2026-11-09"]);
-  const typed = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Jamuna (06/11/2026)"), cashReplies: [cashLn("C1", "Jamuna - Cash - Paid Date: 08-Nov-2026")] }) });
+  const typed = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Jamuna (06/11/2026) (C1)"), cashReplies: [cashLn("C1", "Jamuna - Cash - Paid Date: 08-Nov-2026")] }) });
   assert.deepEqual(sorted(typed.calls)[0], "oJ|Cash||2026-11-08");
   const bank = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { approvedBank: [{ messageId: "B1", from: "F", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09" }] }) });
   assert.ok(!sorted(bank.calls).some((c) => c.startsWith("oJ|Cash")));
-  const other = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Suresh (08/11/2026)") }) });
+  const other = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Jamuna (08/11/2026) (C2)") }) });
   assert.ok(!sorted(other.calls).some((c) => c.startsWith("oJ|Cash")));
+  const nocode = await run({ doc: { landOwners: pairOwners(1) }, cashSave: true, lookupLandlords: reply(two, { cashGivenTo: given("Cash given to Jamuna (08/11/2026)") }) });
+  assert.ok(!sorted(nocode.calls).some((c) => c.startsWith("oJ|Cash")));
+});
+
+test("M23b. TWO Cash-only landlords in ONE 'Cash ... given to Mr.A, Mr.B (DD/MM/YYYY) for <site> (<SITE CODE>)' line: both take that one bracket date (names are not compared)", async () => {
+  const { extractCashGivenTo } = require("../utils/utrExtractor");
+  const owners = () => { const o = LL(); o[0].paymentCategory = 1; o[1].paymentCategory = 1; return o; };
+  const given = (text) => [{ messageId: "G1", from: "Finance <f@x.com>", sentAt: "2026-11-09T08:00:00.000Z", sentDate: "2026-11-09", lines: extractCashGivenTo(text) }];
+  const murali = `Murali - UTR: ${U.M}`;
+  const ok = await run({ doc: { landOwners: owners() }, cashSave: true, lookupLandlords: reply(murali, { cashGivenTo: given("As per your mail approval Cash 70,000/-rs given to Mr.Jamuna, Mr. Suresh (08/11/2026) for sites1 (C1)") }) });
+  assert.equal(one(ok.r).status, "found_and_saved");
+  assert.deepEqual(sorted(ok.calls), ["oJ|Cash||2026-11-08", "oM|Online|" + U.M + "|2026-11-09", "oS|Cash||2026-11-08"]);
+  // the line names ONE landlord only: the mail still pays every Cash-only landlord of the site code
+  const one1 = await run({ doc: { landOwners: owners() }, cashSave: true, lookupLandlords: reply(murali, { cashGivenTo: given("Cash 35,000/-rs given to Mr.Jamuna (08/11/2026) for sites1 (C1)") }) });
+  assert.deepEqual(sorted(one1.calls), ["oJ|Cash||2026-11-08", "oM|Online|" + U.M + "|2026-11-09", "oS|Cash||2026-11-08"]);
+  // no site code -> nothing saved
+  const none = await run({ doc: { landOwners: owners() }, cashSave: true, lookupLandlords: reply(murali, { cashGivenTo: given("Cash 70,000/-rs given to Mr.Jamuna, Mr. Suresh (08/11/2026) for sites1") }) });
+  assert.equal(none.calls.saver.length, 0);
 });
 
 test("M24. ONE landlord with Cash + Online rent (no GST): his UTR saves the Online part, the Cash part takes the mail date; a nameless 'UTR : X' line is his", async () => {

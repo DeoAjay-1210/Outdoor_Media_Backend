@@ -657,7 +657,7 @@ test("P2. several landlords: Landlord1 Cash + Online, Landlord2 Cash only (needs
   assert.deepEqual(full.bill(B_NB).payments.map((p) => [p.landOwnerName, p.paymentMode, p.utrNumber].join("|")).sort(), ["Landlord1|Cash|", "Landlord1|Online|" + U.b, "Landlord2|Cash|"]);
 });
 
-test("C9. Cash-only New Bill / Advance: 'Cash <amount> given to <landlord> (DD/MM/YYYY)' gives the Paid Date; the 'Approved through this bank' mail does not", async () => {
+test("C9. Cash-only New Bill / Advance: 'Cash <amount> given to <name> (DD/MM/YYYY) for <site> (<SITE CODE>)' gives the Paid Date (found by the site code, name not compared); the 'Approved through this bank' mail does not", async () => {
   const { extractCashGivenTo } = require("../utils/utrExtractor");
   for (const isAdvance of [false, true]) {
     const k = kindOf(isAdvance);
@@ -665,7 +665,7 @@ test("C9. Cash-only New Bill / Advance: 'Cash <amount> given to <landlord> (DD/M
     const given = (text, day = "2026-11-10") => [{ messageId: "g1", from: "Finance <fin@x.com>", sentAt: `${day}T04:00:00.000Z`, sentDate: day, lines: extractCashGivenTo(text) }];
     const lk = (over) => async (b) => ({ data: { billNumber: b, extractionStatus: "utr_not_found", threadId: "T1", approvalMailLandlords: [], replies: [], cashReplies: [], ...over } });
     // name in capitals / small letters / with Mr. -> the date in brackets is saved
-    for (const text of ["As per your mail approval Cash 2,00,000/-rs given to Mr.LANDLORD1 (08/11/2026) for Anna Nagar Site Rental", "cash 5,000 given to landlord1 (08/11/2026)"]) {
+    for (const text of ["As per your mail approval Cash 2,00,000/-rs given to Mr.LANDLORD1 (08/11/2026) for Anna Nagar Site Rental (C1)", "cash 5,000 given to somebody (08/11/2026) (c1)"]) {
       const x = setup({ docs: [site([bill()], 1)], cash: true, replies: [], lookupLandlords: lk({ cashGivenTo: given(text) }) });
       assert.equal(res(await run(x), k.number).status, "found_and_saved", text);
       assert.deepEqual([x.calls.saver[0].payments[0].paymentMode, x.calls.saver[0].payments[0].utrNumber, x.calls.saver[0].date], ["Cash", "", "2026-11-08"]);
@@ -674,7 +674,7 @@ test("C9. Cash-only New Bill / Advance: 'Cash <amount> given to <landlord> (DD/M
     const bank = setup({ docs: [site([bill()], 1)], cash: true, replies: [], lookupLandlords: lk({ approvedBank: [{ messageId: "a1", from: "F", sentAt: "2026-11-10T04:00:00.000Z", sentDate: "2026-11-10" }] }) });
     assert.notEqual(res(await run(bank), k.number).status, "found_and_saved");
     // another person's name, no date in brackets, a date after the mail: nothing saved (never the mail's own date)
-    for (const text of ["Cash 5,000 given to Mr.Dhoni (08/11/2026)", "Cash 5,000 given to Landlord1 (today)", "Cash 5,000 given to Landlord1 (11/11/2026)"]) {
+    for (const text of ["Cash 5,000 given to Landlord1 (08/11/2026)", "Cash 5,000 given to Landlord1 (08/11/2026) for site (C2)", "Cash 5,000 given to Landlord1 (today) for site (C1)", "Cash 5,000 given to Landlord1 (11/11/2026) for site (C1)"]) {
       const x = setup({ docs: [site([bill()], 1)], cash: true, replies: [], lookupLandlords: lk({ cashGivenTo: given(text) }) });
       assert.notEqual(res(await run(x), k.number).status, "found_and_saved", text);
       assert.equal(x.calls.saver.length, 0, text);

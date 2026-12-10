@@ -167,9 +167,10 @@ test("RC7. the existing UTR path for a Cash bill is unchanged: a UTR in the thre
   } finally { off(); }
 });
 
-test("RC8. 'Cash <amount> given to <landlord> (DD/MM/YYYY)' in a reply: that date is the Paid Date; name in any case, Mr. dropped; wrong name / no date / bank mail alone = not saved", async () => {
+test("RC8. 'Cash <amount> given to <name> (DD/MM/YYYY) for <site> (<SITE CODE>)': the bill's SITE CODE finds the bill, the bracket date is the Paid Date, the landlord name is not compared; no / wrong site code, no date, bank mail alone = not saved", async () => {
+  const LF_ = String.fromCharCode(10); // a mail client may wrap the line before the site code
   const given = (text) => [approval(), msg("mR", "midR", `Hi Sir,\n\nGood Afternoon!!\n\n${text}\n\nThanks & Regards`, "2026-11-10T05:00:00.000Z", "midA")];
-  for (const text of ["As per your mail approval Cash 5,000/-rs given to Mr.LANDLORD1 (10/11/2026) for Anna Nagar Roundana Site Rental", "As per your mail approval Cash 5,000/-rs given to mr. landlord1 (10/11/2026) for Site Rental"]) {
+  for (const text of ["As per your mail approval Cash 5,000/-rs given to Mr.LANDLORD1 (10/11/2026) for Anna Nagar Roundana Site Rental (C1)", "As per your mail approval Cash 5,000/-rs given to Somebody Else (10/11/2026) for Site Rental (c1)", "Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026)" + LF_ + "for Media site (C1)"]) {
     const off = stubGmail(given(text));
     try {
       const x = setup();
@@ -177,7 +178,7 @@ test("RC8. 'Cash <amount> given to <landlord> (DD/MM/YYYY)' in a reply: that dat
       assert.deepEqual(x.calls.saver.map((b) => [b.date, b.payments[0].paymentMode, b.payments[0].utrNumber]), [["2026-11-10", "Cash", ""]]);
     } finally { off(); }
   }
-  for (const text of ["Cash 5,000/-rs given to Mr.Dhoni (10/11/2026) for rent", "Cash 5,000/-rs given to Mr.Landlord1 for rent", "Approved thro axis bank"]) {
+  for (const text of ["Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent", "Cash 5,000/-rs given to Mr.Landlord1 (10/11/2026) for rent (C2)", "Cash 5,000/-rs given to Mr.Landlord1 for rent (C1)", "Cash 5,000/-rs given to Mr.Landlord1 (11/11/2026) for rent (C1)", "Approved thro axis bank"]) {
     const off = stubGmail(given(text));
     try {
       const x = setup();
