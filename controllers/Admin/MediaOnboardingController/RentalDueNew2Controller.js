@@ -1830,6 +1830,7 @@ function computeGstSplit(media, withGst, targetFaceId = null, dueDate = null) {
         });
       }
 
+      
       const mailPayload = {
         mailtype: "cmdapproval",
         to: toArray,
