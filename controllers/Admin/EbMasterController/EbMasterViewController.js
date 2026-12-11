@@ -303,9 +303,18 @@ const getEbConnectionDetail = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate
+// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, period
 // ─────────────────────────────────────────────────────────────
 const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
+// ✅ NEW — bill month = month of billToDate; "current" = this month (IST) or later, "past" = earlier months
+const BILL_PERIODS = ["all", "current", "past"];
+const clock = { now: () => new Date() }; // replaceable in tests
+const currentMonthStart = () => {
+  const ist = new Date(clock.now().getTime() + 330 * 60 * 1000);
+  return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1));
+};
+const periodOfBill = (b, monthStart) => (new Date(b.billToDate) >= monthStart ? "current" : "past");
+const emptyPeriodSummary = () => ({ pending: 0, pendingAmount: 0, approved: 0, approvedAmount: 0 });
 const listEbBills = async (req, res) => {
   try {
     const body = { ...(req.query || {}), ...(req.body || {}) };
@@ -342,6 +351,9 @@ const listEbBills = async (req, res) => {
     const fromDate = H.readDate(body, "fromDate");
     const toDate = H.readDate(body, "toDate");
     if (fromDate && toDate && toDate < fromDate) throw badRequest("toDate must be on or after fromDate");
+    // ✅ NEW — period: all (default) / current (this month's bills) / past (earlier months' bills)
+    const period = String(body.period ?? "").trim().toLowerCase() || "all";
+    if (!BILL_PERIODS.includes(period)) throw badRequest(`period must be one of ${BILL_PERIODS.join(", ")}`);
 
     const lines = await EbMaster.find(filter).lean();
     let rows = [];
@@ -351,6 +363,26 @@ const listEbBills = async (req, res) => {
     // date range → bills whose period overlaps it
     if (fromDate) rows = rows.filter((b) => new Date(b.billToDate) >= fromDate);
     if (toDate) rows = rows.filter((b) => new Date(b.billFromDate) <= toDate);
+
+    // ✅ NEW — current / past split of the pending + approved bills (before the period filter, so the cards get both)
+    const monthStart = currentMonthStart();
+    const byPeriod = { current: emptyPeriodSummary(), past: emptyPeriodSummary() };
+    rows.forEach((b) => {
+      const p = byPeriod[periodOfBill(b, monthStart)];
+      if (b.status === "Pending") {
+        p.pending += 1;
+        p.pendingAmount += Number(b.amount) || 0;
+      }
+      if (b.status === "Approved") {
+        p.approved += 1;
+        p.approvedAmount += Number(b.amount) || 0;
+      }
+    });
+    Object.values(byPeriod).forEach((p) => {
+      p.pendingAmount = round2(p.pendingAmount);
+      p.approvedAmount = round2(p.approvedAmount);
+    });
+    if (period !== "all") rows = rows.filter((b) => periodOfBill(b, monthStart) === period);
 
     // ✅ CHANGED — + pendingAmount / approvedAmount (with approvalRole 2 / 3 = that approver's pending + approved bills)
     const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0, pendingAmount: 0, approvedAmount: 0 };
@@ -369,6 +401,8 @@ const listEbBills = async (req, res) => {
     summary.totalAmount = round2(summary.totalAmount);
     summary.pendingAmount = round2(summary.pendingAmount);
     summary.approvedAmount = round2(summary.approvedAmount);
+    summary.current = byPeriod.current; // ✅ NEW
+    summary.past = byPeriod.past; // ✅ NEW
     rows.sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
     const totalCount = rows.length;
     return successResponse(res, "EB bills fetched successfully", {
@@ -381,4 +415,4 @@ const listEbBills = async (req, res) => {
   }
 };
 
-module.exports = { listEbConnections, getEbConnectionDetail, listEbBills, buildEbTimeline, buildApprovalHistory, fmtIso };
+module.exports = { listEbConnections, getEbConnectionDetail, listEbBills, buildEbTimeline, buildApprovalHistory, fmtIso, clock };

@@ -318,6 +318,26 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.ok(res.body.data.list.length >= 1 && res.body.data.list.every((b) => b.serviceConnectionNumber === "04-999"));
   res = await call(V.listEbBills, { search: "no-such-line-xyz" });
   assert.strictEqual(res.body.data.list.length, 0);
+  // ✅ NEW — period (bill month = month of billToDate): January 2027 → bill 2 (to 20 Jan 2027) current, bill 1 (to 02 Dec 2026) past
+  const realNow = V.clock.now;
+  V.clock.now = () => new Date("2027-01-10T06:00:00.000Z");
+  try {
+    res = await call(V.listEbBills, { approvalRole: 2, count: 1 });
+    assert.deepStrictEqual(res.body.data.summary.current, { pending: 1, pendingAmount: 4800, approved: 0, approvedAmount: 0 });
+    assert.deepStrictEqual(res.body.data.summary.past, { pending: 0, pendingAmount: 0, approved: 1, approvedAmount: 2500 });
+    assert.strictEqual(res.body.data.summary.pendingAmount, 4800); // all: unchanged
+    res = await call(V.listEbBills, { status: "Pending", period: "current" });
+    assert.deepStrictEqual(res.body.data.list.map((b) => b.amount), [4800]);
+    res = await call(V.listEbBills, { status: "Pending", period: "past" });
+    assert.strictEqual(res.body.data.list.length, 0);
+    res = await call(V.listEbBills, { status: "Approved", period: "past" });
+    assert.deepStrictEqual(res.body.data.list.map((b) => b.amount), [2500]);
+    res = await call(V.listEbBills, { period: "all" });
+    assert.strictEqual(res.body.data.list.length, 2);
+    err(await call(V.listEbBills, { period: "future" }), 400, /period must be one of all, current, past/);
+  } finally {
+    V.clock.now = realNow;
+  }
 });
 
 test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, License & EB to / cc", () => {
