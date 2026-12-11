@@ -1122,8 +1122,8 @@ function computeGstSplit(media, withGst, targetFaceId = null, dueDate = null) {
 
  async function sendRentalDueApprovalMail(media, entry, batchSites = null, extraData = null) {
     try {
-      const toMail = process.env.T0_EMail;
-      const ccMail = process.env.CC_EMail;
+      const toMail = process.env.T0_EMAIL;
+      const ccMail = process.env.CC_EMAIL;
       const mailMode = process.env.MAIL_MODE || "development";
 
       const formatYMD = (date) => {
@@ -1820,12 +1820,12 @@ function computeGstSplit(media, withGst, targetFaceId = null, dueDate = null) {
       // ✅ NEW — extra blocks added to data (e.g. rentRevision for an arrears bill mail)
       if (extraData && typeof extraData === "object") Object.assign(data, extraData);
 
-      // ✅ CHANGED — Cash (paymentCategory 1) or Cash + Online (3) → also cc .env CASH_CC_EMail; Online (2) only → not added
+      // ✅ CHANGED — Cash (paymentCategory 1) or Cash + Online (3) → also cc .env CASH_CC_EMAIL; Online (2) only → not added
       const isCashMail = sitesInGroupData.some((it) =>
         (it?.media?.landOwners || []).some((o) => [1, 3].includes(Number(o.paymentCategory || 1)))
       );
       if (isCashMail) {
-        parseEmailList(process.env.CASH_CC_EMail).forEach((e) => {
+        parseEmailList(process.env.CASH_CC_EMAIL).forEach((e) => {
           if (!ccArray.includes(e)) ccArray.push(e);
         });
       }
@@ -1909,8 +1909,8 @@ function computeGstSplit(media, withGst, targetFaceId = null, dueDate = null) {
       );
       return {
         mailtype: "cmdapproval",
-        to: parseEmailList(process.env.T0_EMail),
-        cc: parseEmailList(process.env.CC_EMail),
+        to: parseEmailList(process.env.T0_EMAIL),
+        cc: parseEmailList(process.env.CC_EMAIL),
         success: false,
         sent: false,
         statusCode: 500,
