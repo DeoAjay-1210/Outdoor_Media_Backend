@@ -1034,8 +1034,8 @@ function cmdApprovalSubjectFor(media, bills) {
   return `CMD Payment Approved${parts.length ? ` - ${parts.join(" - ")}` : ""}`;
 }
 async function sendCancelMails(media, revision, cancelled) {
-  const to = mailEmailList(process.env.T0_EMail);
-  const cc = mailEmailList(process.env.CC_EMail);
+  const to = mailEmailList(process.env.T0_EMAIL);
+  const cc = mailEmailList(process.env.CC_EMAIL);
   const mailMode = process.env.MAIL_MODE || "development";
   const results = [];
   // ✅ NEW — mail details: bill no / month / media / amount / cancelled by
@@ -2129,8 +2129,8 @@ const mailEmailList = (v) => String(v || "").split(",").map((e) => e.trim()).fil
 
 async function sendNewBillCmdMail(media, revision, { rows = [], advanceBill = null, owners = [], withGst = 0 }) {
   const isAdvance = !!advanceBill;
-  const to = mailEmailList(process.env.T0_EMail);
-  const cc = mailEmailList(process.env.CC_EMail);
+  const to = mailEmailList(process.env.T0_EMAIL);
+  const cc = mailEmailList(process.env.CC_EMAIL);
   const mailMode = process.env.MAIL_MODE || "development";
   const rp = media.rentalPayment || {};
   const detail = (media.mediaDetails || [])[0] || {};
