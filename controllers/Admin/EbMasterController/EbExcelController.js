@@ -1,0 +1,300 @@
+// ─────────────────────────────────────────────────────────────
+// ✅ NEW — 16 eb-excel: EB Excel download (2 sheets)
+//   Sheet 1 "EB Details"        — every EB line: site, application, advance / balance, connection,
+//                                 + its bills / bill amount in the chosen months
+//   Sheet 2 "Bills Month-wise"  — every bill whose bill month is in the chosen months
+//                                 (bill month = month of billToDate, IST), month as a name ("November 2026"),
+//                                 amount, status, meter photo URL; month rows + month totals + grand total
+//   Design: same as the Ledger (UTR Tracker) Excel (xlsx-js-style)
+//   body / query: fromMonth, toMonth ("YYYY-MM"; both optional — none = all months)
+// ─────────────────────────────────────────────────────────────
+const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
+const { errorResponse } = require("../../../utils/response");
+const H = require("../../../utils/licenseFlowHelpers");
+const E = require("./ebHelpers");
+const { freezeHeaderInXlsxBuffer } = require("../MediaOnboardingController/RentalOOHExcelController");
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const SHORT = MONTH_NAMES.map((m) => m.slice(0, 3));
+const IST_MS = 330 * 60 * 1000;
+
+const istOf = (d) => {
+  const t = d ? new Date(d).getTime() : NaN;
+  return Number.isFinite(t) ? new Date(t + IST_MS) : null;
+};
+/** "01 Nov 2026" */
+const day = (d) => {
+  const x = istOf(d);
+  return x ? `${String(x.getUTCDate()).padStart(2, "0")} ${SHORT[x.getUTCMonth()]} ${x.getUTCFullYear()}` : "";
+};
+/** "01 Nov 2026, 02:05 PM" */
+const dayTime = (d) => {
+  const x = istOf(d);
+  if (!x) return "";
+  const h = x.getUTCHours();
+  return `${day(d)}, ${String(h % 12 || 12).padStart(2, "0")}:${String(x.getUTCMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+};
+/** bill month key "2026-11" (IST) */
+const monthKeyOf = (d) => {
+  const x = istOf(d);
+  return x ? `${x.getUTCFullYear()}-${String(x.getUTCMonth() + 1).padStart(2, "0")}` : "";
+};
+/** "November 2026" */
+const monthName = (key) => {
+  const [y, m] = String(key).split("-").map(Number);
+  return y && m ? `${MONTH_NAMES[m - 1]} ${y}` : "";
+};
+
+const readMonth = (body, key) => {
+  const v = String(body[key] ?? "").trim();
+  if (!v) return "";
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(v)) throw H.badRequest(`${key} must be YYYY-MM`);
+  return v;
+};
+
+const PHASES = { 1: "Single Phase", 3: "Three Phase" };
+const supplyOf = (a) => a.supplyType || [a.categoryOfSupply, a.tariffApplied].filter(Boolean).join(" / ");
+const codesOf = (l) => (l.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", ");
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const DETAIL_HEAD = [
+  "S.No", "Site Name", "Media Codes", "City", "Entry Type", "EB Status", "Applicant Name", "Address",
+  "Application Ref No.", "Application Date", "Connection / Supply Type", "Load Applied", "Phase", "Application Fee",
+  "Advance Amount", "Total Amount", "Balance Amount", "SC No.", "Meter No.", "Account Holder", "Bank", "Account No.", "IFSC",
+  "Activated At", "Bills (selected months)", "Bill Amount (selected months)", "Created By", "Created At",
+];
+const BILL_HEAD = [
+  "S.No", "Bill Month", "Site Name", "Media Codes", "SC No.", "Meter No.", "Bill From", "Bill To", "Days", "Units",
+  "Amount", "Approver", "Status", "Approved At", "Entered By", "Entered At", "Remark", "Meter Photo URL",
+];
+
+/** pure: lines → { details: rows[][], bills: rows[][], meterCol } — used by the download and the tests */
+function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
+  const inRange = (key) => key && (!fromMonth || key >= fromMonth) && (!toMonth || key <= toMonth);
+  const billRows = [];
+  const details = [];
+  lines.forEach((l) => {
+    const a = l.application || {};
+    const c = l.connection || {};
+    const bills = (l.bills || []).filter((b) => inRange(monthKeyOf(b.billToDate)));
+    bills.forEach((b) => billRows.push({ l, b, key: monthKeyOf(b.billToDate) }));
+    details.push([
+      0,
+      l.mediaName || "",
+      codesOf(l),
+      l.city || "",
+      E.ENTRY_TYPES[l.entryType] || "",
+      E.EB_STATUS_TYPES[E.ebStatusTypeOf(l)] || "",
+      a.applicantName || "",
+      a.address || "",
+      a.applicationReferenceNo || "",
+      day(a.applicationDate),
+      supplyOf(a),
+      a.loadApplied || "",
+      PHASES[a.phase] || "",
+      round2(a.applicationFee),
+      round2(l.advanceRequest?.amount),
+      round2(l.advanceRequest?.totalAmount),
+      round2(l.balanceRequest?.balanceAmount),
+      c.serviceConnectionNumber || "",
+      c.meterNumber || "",
+      c.accountHolderName || "",
+      c.bankName || "",
+      c.accountNumber || "",
+      c.ifsc || "",
+      day(c.activatedAt),
+      bills.length,
+      round2(bills.reduce((t, b) => t + (Number(b.amount) || 0), 0)),
+      l.createdBy || "",
+      dayTime(l.createdAt),
+    ]);
+  });
+  details.sort((x, y) => String(x[1]).localeCompare(String(y[1])));
+  details.forEach((r, i) => (r[0] = i + 1));
+
+  // month (oldest first), then site
+  billRows.sort((x, y) => x.key.localeCompare(y.key) || String(x.l.mediaName || "").localeCompare(String(y.l.mediaName || "")));
+  const bills = billRows.map(({ l, b, key }, i) => [
+    i + 1,
+    monthName(key),
+    l.mediaName || "",
+    codesOf(l),
+    l.connection?.serviceConnectionNumber || "",
+    l.connection?.meterNumber || "",
+    day(b.billFromDate),
+    day(b.billToDate),
+    Number(b.billDays) || 0,
+    Number(b.units) || 0,
+    round2(b.amount),
+    E.ROLE_NAMES[b.approvalRole] || "",
+    b.status || "",
+    b.status === "Approved" ? dayTime(b.approvedAt) : "",
+    b.createdBy || "",
+    dayTime(b.createdAt),
+    b.remark || "",
+    b.meterPhoto?.filePath || "",
+  ]);
+  return { details, bills, meterCol: BILL_HEAD.length - 1 };
+}
+
+// ── Excel design: same look as the Ledger (UTR Tracker) Excel — navy title / period / header, note row,
+//    month rows "🗓️ NOVEMBER 2026", S.No within the month, month totals (blue / green), grand total, ₹ format
+const MONEY = "₹ #,##,##0";
+const LINE = { bottom: { style: "thin", color: { rgb: "D1D4D7" } } };
+const S = {
+  title: { fill: { fgColor: { rgb: "FFFFFF" } }, font: { size: 18, bold: true, color: { rgb: "002D62" } }, alignment: { horizontal: "center", vertical: "center" } },
+  period: { fill: { fgColor: { rgb: "002D62" } }, font: { color: { rgb: "FFFFFF" }, bold: true }, alignment: { horizontal: "center", vertical: "center" } },
+  note: { font: { bold: true, italic: true, color: { rgb: "C00000" } }, alignment: { horizontal: "left", vertical: "center", wrapText: true } },
+  head: { fill: { fgColor: { rgb: "002D62" } }, font: { color: { rgb: "FFFFFF" }, bold: true }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: { top: { style: "thin" }, bottom: { style: "thin" } } },
+  month: { fill: { fgColor: { rgb: "E9F0FD" } }, font: { color: { rgb: "002D62" }, bold: true }, alignment: { vertical: "center" }, border: LINE },
+  total: (even) => ({ fill: { fgColor: { rgb: even ? "003399" : "38761D" } }, font: { color: { rgb: "FFFFFF" }, bold: true }, alignment: { horizontal: "center", vertical: "center" } }),
+  grand: { fill: { fgColor: { rgb: "002D62" } }, font: { color: { rgb: "FFFFFF" }, bold: true }, alignment: { horizontal: "center", vertical: "center" } },
+  none: { font: { bold: true, italic: true, color: { rgb: "C00000" } }, alignment: { horizontal: "center", vertical: "center" } },
+};
+const STATUS_COLOR = { Approved: "38761D", Pending: "C55A11", Rejected: "C00000" };
+
+/** one styled sheet: rows = [{ kind, cells }], amountCols / centerCols / linkCol by column index */
+function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols = [], centerCols = [], statusCol = -1, linkCol = -1, freezeCols = 1 }) {
+  const LAST = head.length - 1;
+  const blank = (first) => [first, ...Array(LAST).fill("")];
+  const aoa = [blank(title), blank(period), blank(note), head];
+  const kind = ["title", "period", "note", "head"];
+  const merges = [0, 1, 2].map((r) => ({ s: { r, c: 0 }, e: { r, c: LAST } }));
+  rows.forEach((r) => {
+    aoa.push(r.cells || []);
+    kind.push(r.kind);
+    if (r.mergeTo !== undefined) merges.push({ s: { r: aoa.length - 1, c: 0 }, e: { r: aoa.length - 1, c: r.mergeTo === "all" ? LAST : r.mergeTo } });
+  });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  const amount = new Set(amountCols);
+  const center = new Set(centerCols);
+  for (let r = 0; r < aoa.length; r++) {
+    for (let c = 0; c <= LAST; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      if (!ws[addr]) continue;
+      const k = kind[r];
+      if (k === "title" || k === "period" || k === "note" || k === "head" || k === "month" || k === "grand" || k === "none") ws[addr].s = S[k];
+      else if (k === "total0" || k === "total1") ws[addr].s = S.total(k === "total0");
+      else if (k === "data") {
+        ws[addr].s = { border: LINE, alignment: { vertical: "center", wrapText: c !== linkCol, horizontal: center.has(c) ? "center" : "left" } };
+        if (c === statusCol) ws[addr].s.font = { bold: true, color: { rgb: STATUS_COLOR[aoa[r][c]] || "000000" } };
+        if (c === linkCol && aoa[r][c] && aoa[r][c] !== "-") {
+          ws[addr].l = { Target: aoa[r][c], Tooltip: "Open meter photo" };
+          ws[addr].s.font = { color: { rgb: "0563C1" }, underline: true };
+        }
+      }
+      if (amount.has(c) && ["data", "total0", "total1", "grand"].includes(k) && typeof aoa[r][c] === "number") ws[addr].z = MONEY;
+    }
+  }
+  ws["!merges"] = merges;
+  ws["!cols"] = widths.map((wch) => ({ wch }));
+  ws["!rows"] = [{ hpt: 35 }, { hpt: 25 }, { hpt: 22 }, { hpt: 35 }];
+  ws["!views"] = [{ state: "frozen", xSplit: freezeCols, ySplit: 4, topLeftCell: XLSX.utils.encode_cell({ r: 4, c: freezeCols }), activePane: "bottomRight" }];
+  return ws;
+}
+
+const dash = (row) => row.map((v) => (v === "" || v === null || v === undefined ? "-" : v));
+
+/** workbook buffer of buildEbExcelRows() */
+function ebWorkbook({ details, bills, period }) {
+  const XLSX = require("xlsx-js-style");
+  const AMT = BILL_HEAD.indexOf("Amount");
+  const UNITS = BILL_HEAD.indexOf("Units");
+  const DAYS = BILL_HEAD.indexOf("Days");
+  // ── sheet 2: month by month (rows already sorted by month)
+  const months = [];
+  bills.forEach((r) => {
+    let m = months[months.length - 1];
+    if (!m || m.name !== r[1]) months.push((m = { name: r[1], list: [] }));
+    m.list.push(r);
+  });
+  const sum = (list, c) => round2(list.reduce((t, r) => t + (Number(r[c]) || 0), 0));
+  const totalRow = (label, list) => {
+    const row = [label, ...Array(BILL_HEAD.length - 1).fill("")];
+    row[UNITS] = sum(list, UNITS);
+    row[AMT] = sum(list, AMT);
+    return row;
+  };
+  const billRows = [];
+  months.forEach((m, mi) => {
+    billRows.push({ kind: "month", cells: [`🗓️ ${m.name.toUpperCase()}`], mergeTo: "all" });
+    m.list.forEach((r, i) => billRows.push({ kind: "data", cells: dash([i + 1, ...r.slice(1)]) }));
+    billRows.push({ kind: mi % 2 === 0 ? "total0" : "total1", cells: totalRow(`${m.name.toUpperCase()} TOTAL (${m.list.length} ${m.list.length === 1 ? "bill" : "bills"})`, m.list), mergeTo: DAYS });
+    billRows.push({ kind: "gap", cells: [] });
+  });
+  if (bills.length) billRows.push({ kind: "grand", cells: totalRow(`GRAND TOTAL (${bills.length} ${bills.length === 1 ? "bill" : "bills"})`, bills), mergeTo: DAYS });
+  else billRows.push({ kind: "none", cells: ["No EB bills found for these months"], mergeTo: "all" });
+
+  // ── sheet 1: one row per EB line + grand total of the bill columns
+  const BCOUNT = DETAIL_HEAD.indexOf("Bills (selected months)");
+  const BAMT = DETAIL_HEAD.indexOf("Bill Amount (selected months)");
+  const detailRows = details.map((r) => ({ kind: "data", cells: dash(r) }));
+  if (details.length) {
+    const g = [`GRAND TOTAL (${details.length} EB ${details.length === 1 ? "line" : "lines"})`, ...Array(DETAIL_HEAD.length - 1).fill("")];
+    g[BCOUNT] = details.reduce((t, r) => t + (Number(r[BCOUNT]) || 0), 0);
+    g[BAMT] = round2(details.reduce((t, r) => t + (Number(r[BAMT]) || 0), 0));
+    detailRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: g, mergeTo: BCOUNT - 1 });
+  } else detailRows.push({ kind: "none", cells: ["No EB lines found"], mergeTo: "all" });
+
+  const ws1 = styledSheet(XLSX, {
+    title: "EB REPORT - EB DETAILS",
+    period: `Bill Month: ${period}`,
+    note: "Note: one row per EB line (all EB lines). Bills / Bill Amount = the bills of the selected months.",
+    head: DETAIL_HEAD,
+    widths: [7, 34, 26, 14, 11, 28, 22, 30, 20, 15, 24, 13, 13, 15, 15, 15, 15, 16, 16, 22, 20, 20, 14, 15, 13, 18, 16, 24],
+    rows: detailRows,
+    amountCols: ["Application Fee", "Advance Amount", "Total Amount", "Balance Amount", "Bill Amount (selected months)"].map((h) => DETAIL_HEAD.indexOf(h)),
+    centerCols: [0, 3, 4, 9, 12, 23, BCOUNT],
+    freezeCols: 2,
+  });
+  const ws2 = styledSheet(XLSX, {
+    title: "EB REPORT - BILLS MONTH-WISE",
+    period: `Bill Month: ${period}`,
+    note: "Note: bill month = month of the Bill To date. Approved = approved by Rental Manager / CMD; Pending = waiting for approval; Rejected = sent back. Meter Photo URL opens the photo.",
+    head: BILL_HEAD,
+    widths: [7, 17, 34, 24, 15, 14, 14, 14, 8, 10, 14, 16, 12, 22, 16, 22, 26, 60],
+    rows: billRows,
+    amountCols: [AMT],
+    centerCols: [0, 1, 6, 7, DAYS, UNITS, BILL_HEAD.indexOf("Status"), BILL_HEAD.indexOf("Approved At")],
+    statusCol: BILL_HEAD.indexOf("Status"),
+    linkCol: BILL_HEAD.length - 1,
+    freezeCols: 2,
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws1, "EB Details");
+  XLSX.utils.book_append_sheet(wb, ws2, "Bills Month-wise");
+  const raw = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+  try {
+    return freezeHeaderInXlsxBuffer(raw, 4, 2);
+  } catch (_) {
+    return raw;
+  }
+}
+
+const downloadEbExcel = async (req, res) => {
+  try {
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    let fromMonth = readMonth(body, "fromMonth");
+    let toMonth = readMonth(body, "toMonth");
+    if (fromMonth && toMonth && toMonth < fromMonth) [fromMonth, toMonth] = [toMonth, fromMonth];
+
+    const lines = await EbMaster.find({}).lean();
+    const { details, bills } = buildEbExcelRows(lines, { fromMonth, toMonth });
+    const period = fromMonth || toMonth
+      ? `${monthName(fromMonth || toMonth)}${toMonth && toMonth !== fromMonth ? ` to ${monthName(toMonth)}` : ""}`
+      : "All months";
+    const buffer = ebWorkbook({ details, bills, period });
+
+    const tag = fromMonth || toMonth ? `${fromMonth || toMonth}_to_${toMonth || fromMonth}` : "All_Months";
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename=EB_Report_${tag}.xlsx`);
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    return res.send(buffer);
+  } catch (error) {
+    if (error?.statusCode === 400) return errorResponse(res, error.message, null, 400);
+    console.error("EB Excel generation error:", error?.message || error);
+    return errorResponse(res, "Failed to generate EB Excel", null, 500);
+  }
+};
+
+module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, monthName, monthKeyOf };
