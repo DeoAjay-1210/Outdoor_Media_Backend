@@ -1,11 +1,11 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — License flow (replaces the old license request / master save / license ledger)
-//   Step 1  POST /admin/license-application           userType 7  create / edit (+ resubmit after reject)
+//   Step 1  POST /admin/license-application           userType 1  create / edit (+ resubmit after reject)
 //   Step 2  POST /admin/license-application-approval  CMD         action 1 approve (→ mail) / 2 reject
-//   Step 3  POST /admin/license-application-receipt   userType 7  receipt PDF
-//   Step 4  POST /admin/license-amount-request        userType 7  first (licenseApplicationId) / renewal (licenseId)
+//   Step 3  POST /admin/license-application-receipt   userType 1  receipt PDF
+//   Step 4  POST /admin/license-amount-request        userType 1  first (licenseApplicationId) / renewal (licenseId)
 //   Step 5  POST /admin/license-amount-approval       CMD         action 1 approve (→ mail) / 2 reject
-//   Step 6  POST /admin/license-issue                 userType 7  Online / DD, License No, License PDF → License Master
+//   Step 6  POST /admin/license-issue                 userType 1  Online / DD, License No, License PDF → License Master
 // One application per face; every later license is a renewal (Step 4 with licenseId).
 // ✅ NEW — or a Renewal Application (applicationType 4): Step 1 with licenseId → same Steps 2–6 as a
 // new license; Step 6 renews that License Master (old license → licenseHistory, renewalCount + 1).
@@ -507,7 +507,7 @@ const editExistingLicense = async (req, res, { doc, fields, documents, user, now
 
 const saveLicenseApplication = async (req, res) => {
   try {
-    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can create an application");
+    requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can create an application");
     const body = req.body || {};
     const applicationType = readApplicationType(body);
     const { fields, documents } = readApplicationFields(req);
@@ -747,7 +747,7 @@ const approveLicenseApplication = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 const saveLicenseApplicationReceipt = async (req, res) => {
   try {
-    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can upload the receipt");
+    requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can upload the receipt");
     const body = req.body || {};
     if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
     const doc = await LicenseApplication.findById(body.licenseApplicationId);
@@ -789,7 +789,7 @@ const OPEN_REQUEST_STATUSES = ["Pending", "Approved", "Rejected"];
 
 const saveLicenseAmountRequest = async (req, res) => {
   try {
-    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can send an amount request");
+    requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can send an amount request");
     const body = req.body || {};
     const now = nowIST();
     const user = req.user;
@@ -949,7 +949,7 @@ const approveLicenseAmountRequest = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 const issueLicense = async (req, res) => {
   try {
-    requireRole(req, LICENSE_EB_ROLE, "Only License & EB Executive can issue a license");
+    requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can issue a license");
     const body = req.body || {};
     if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is required");
     const request = await LicenseAmountRequest.findById(body.amountRequestId);

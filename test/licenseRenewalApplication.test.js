@@ -19,7 +19,7 @@ const oid = () => new mongoose.Types.ObjectId();
 const MEDIA_ID = oid();
 const FACE_ID = oid();
 const LICENSE_ID = oid();
-const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const EXEC = { _id: oid(), userType: 1, userName: "Ramesh" };
 
 const q = (v) => ({ sort() { return this; }, select() { return this; }, lean: async () => v, then: (ok, ko) => Promise.resolve(v).then(ok, ko) });
 const mk = (o) => ({ ...o, saved: 0, async save() { this.saved += 1; return this; }, markModified() {} });

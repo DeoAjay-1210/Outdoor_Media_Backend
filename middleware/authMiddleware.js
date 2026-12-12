@@ -1,6 +1,10 @@
 const jwt = require("jsonwebtoken");
 const { blockReadOnlyPhone } = require("./readOnlyPhones");
 
+// ✅ NEW — removed logins: tokens issued before the removal stop working (the app logs out on 401).
+// 7 = License & EB Executive → the Rental Executive (1) now handles License + EB.
+const REMOVED_USER_TYPES = [7];
+
 const protect = (req, res, next) => {
   let token;
 
@@ -26,6 +30,12 @@ const protect = (req, res, next) => {
       return res.status(401).json({
         success: false,
         message: "Invalid token"
+      });
+    }
+    if (REMOVED_USER_TYPES.includes(Number(req.user.userType))) {
+      return res.status(401).json({
+        success: false,
+        message: "This login has been removed. Please log in as Rental Executive."
       });
     }
     // ✅ NEW — view-only phones (READ_ONLY_PHONES) cannot save on live

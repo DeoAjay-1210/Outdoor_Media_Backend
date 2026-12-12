@@ -13,8 +13,10 @@ const isId = (v) => !!v && mongoose.Types.ObjectId.isValid(String(v));
 const userIdOf = (user) => (isId(user?._id) ? user._id : null);
 const isSent = (v) => v !== undefined && v !== null && v !== "";
 
-const LICENSE_EB_ROLE = 7;
+// ✅ CHANGED — the License & EB Executive login (7) is removed; the Rental Executive (1) creates / edits License + EB.
+const LICENSE_EB_ROLE = 1;
 const CMD_ROLE = 3;
+// 7 stays only so older approval steps / history saved by the removed login still show a name
 const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin", 7: "License & EB Executive" };
 const ACTION_LABELS = { 1: "Approved", 2: "Rejected", 3: "Resubmitted", 4: "Edited" };
 const APPLICATION_TYPES = { 1: "New", 2: "Renewal", 3: "Existing", 4: "Renewal Application" }; // ✅ CHANGED — + 4
@@ -199,7 +201,7 @@ const amountTotals = ({ financialYearAmounts = [], otherAmounts = [], flagAmount
 };
 
 // ── approval ─────────────────────────────────────────────────
-/** steps on submit: role 7 Created (submitter — only the CMD approves), CMD Pending */
+/** steps on submit: Rental Executive (1) Created (submitter — only the CMD approves), CMD Pending */
 const submittedSteps = (user, at) => [
   { role: LICENSE_EB_ROLE, roleName: ROLE_NAMES[LICENSE_EB_ROLE], status: "Created", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
   { role: CMD_ROLE, roleName: ROLE_NAMES[CMD_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "" },

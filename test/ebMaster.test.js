@@ -19,7 +19,7 @@ const MEDIA_ID = oid();
 const F1 = oid();
 const F2 = oid();
 const F3 = oid();
-const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const EXEC = { _id: oid(), userType: 1, userName: "Ramesh" };
 const CMD = { _id: oid(), userType: 3, userName: "CMD" };
 const RM = { _id: oid(), userType: 2, userName: "Manager" };
 const REXEC = { _id: oid(), userType: 1, userName: "Suresh" }; // ✅ NEW — Rental Executive
@@ -107,7 +107,7 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   err(await call(C.saveEbApplication, newBody, { files: DOCS.slice(0, 3) }), 400,
     /Upload the mandatory documents: Copy of Applicant ID$/);
   assert.strictEqual(store.length, 0);
-  err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only License & EB Executive/);
+  err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only Rental Executive/);
   err(await call(C.saveEbApplication, { ...newBody, mediaDetailIds: JSON.stringify([String(oid())]) }, { files: DOCS }), 400, /does not belong to this media/);
   err(await call(C.saveEbApplication, { ...newBody, phase: "2" }, { files: DOCS }), 400, /phase must be 1 or 3/);
   // ✅ NEW — Connection / Supply Type: required, one of the 6 types

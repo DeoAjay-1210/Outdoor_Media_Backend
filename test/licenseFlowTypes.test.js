@@ -19,7 +19,7 @@ const { buildLicenseCmdMailPayload } = require("../controllers/Admin/MediaOnboar
 const oid = () => new mongoose.Types.ObjectId();
 const MEDIA_ID = oid();
 const FACE_ID = oid();
-const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const EXEC = { _id: oid(), userType: 1, userName: "Ramesh" };
 const CMD = { _id: oid(), userType: 3, userName: "CMD" };
 
 const q = (v) => ({ sort() { return this; }, select() { return this; }, lean: async () => v, then: (ok, ko) => Promise.resolve(v).then(ok, ko) });

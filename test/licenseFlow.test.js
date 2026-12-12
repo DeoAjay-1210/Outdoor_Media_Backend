@@ -22,7 +22,7 @@ const { buildLicenseCmdMailPayload } = require("../controllers/Admin/MediaOnboar
 const oid = () => new mongoose.Types.ObjectId();
 const MEDIA_ID = oid();
 const FACE_ID = oid();
-const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const EXEC = { _id: oid(), userType: 1, userName: "Ramesh" };
 const CMD = { _id: oid(), userType: 3, userName: "CMD" };
 
 const q = (v) => ({ sort() { return this; }, select() { return this; }, lean: async () => v, then: (ok, ko) => Promise.resolve(v).then(ok, ko) });
@@ -112,7 +112,7 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
   assert.deepStrictEqual(d.propertyOwners, [{ name: "Kumar" }, { name: "Selvi" }]);
   assert.strictEqual(d.documents.topoSketchPDF.originalName, "topoSketchPDF.pdf");
   assert.strictEqual(d.documents.noObjectionPDF, null); // optional
-  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[7, "Created"], [3, "Pending"]]); // ✅ submitter: Created, only CMD approves
+  assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[1, "Created"], [3, "Pending"]]); // ✅ submitter: Created, only CMD approves
   // ✅ old records stored the submitter step as Approved → responses read Created; CMD step untouched
   assert.deepStrictEqual(
     H.presentSteps([{ role: 7, status: "Approved" }, { role: 3, status: "Approved" }]).map((s) => s.status),
@@ -132,7 +132,7 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
   res = await call(C.saveLicenseApplication, { body: { ...appBody, propertyOwners: "[]" } }, stubs);
   assert.match(res.body.message, /propertyOwners: at least one name is required/);
   res = await call(C.saveLicenseApplication, { body: appBody, user: CMD }, stubs);
-  assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only License & EB Executive/);
+  assert.strictEqual(res.code, 403); assert.match(res.body.message, /Only Rental Executive/);
 });
 
 test("LF3 Step 1 edit: Rejected → resubmit (count, history, changedFields); Approved → 400; face fixed", async () => {
