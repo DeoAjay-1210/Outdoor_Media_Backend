@@ -3,8 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const mongoose = require("mongoose");
-delete process.env.EB_CHAT_URL;
-delete process.env.LICENSE_CHAT_URL;
+delete process.env.RENTAL_EXECUTIVE_URL;
 delete process.env.CMD_URL;
 delete process.env.RENTAL_MANAGER_URL;
 const LicenseApplication = require("../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");

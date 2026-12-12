@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// ✅ NEW — EB flow Google Chat messages (EB space, .env EB_CHAT_URL). No icons, no phone numbers.
+// ✅ NEW — EB flow Google Chat messages (EB steps → Rental Executive space, .env RENTAL_EXECUTIVE_URL). No icons, no phone numbers.
 // No "For:" line. Requests → CMD space; EB bill < 5000 → Rental Manager space (no CMD wording),
 // ≥ 5000 → CMD space; approve / reject → EB space. No receipt message. Edits while Pending send nothing
 // (only a resubmit after a reject does).
@@ -35,7 +35,7 @@ const BUILDERS = {
       siteLine(d),
       `Applicant: ${val(a.applicantName)}`,
       `Application Ref No: ${val(a.applicationReferenceNo)}`,
-      `Category / Tariff: ${val(a.categoryOfSupply)} / ${val(a.tariffApplied)}`,
+      `Connection / Supply Type: ${val(a.supplyType)}`, // ✅ CHANGED — was Category / Tariff
       `Load / Phase: ${val(a.loadApplied)} / ${a.phase ? `${a.phase} Phase` : "-"}`,
       `Application Fee: ${inr(a.applicationFee)}`,
       resubmitted ? [changedLine(changedFields), ...resubmitLines(a)] : null,
@@ -60,7 +60,9 @@ const BUILDERS = {
       waitingTitle("EB Advance", resubmitted, "CMD"),
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
+      r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
       `Advance Amount: ${inr(r.amount)}`,
+      r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
       r.remark ? `Remark: ${r.remark}` : null,
       resubmitted ? [changedLine(changedFields), ...resubmitLines(r)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
@@ -73,7 +75,9 @@ const BUILDERS = {
       decisionTitle("EB Advance", action, "CMD"),
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
+      r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
       `Advance Amount: ${inr(r.amount)}`,
+      r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Send balance request" : "Edit and resubmit"}`,
     );
@@ -86,7 +90,7 @@ const BUILDERS = {
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
       "Items:",
-      (r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}`),
+      (r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`), // ✅ + percent
       `Total Amount: ${inr(r.totalAmount)}`,
       `Less Advance Paid: ${inr(r.advancePaid)}`,
       `Balance Amount: ${inr(r.balanceAmount)}`,

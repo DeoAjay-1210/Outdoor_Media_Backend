@@ -3,12 +3,14 @@
 //   4 eb-advance-request      5 eb-advance-approval       6 eb-balance-request
 //   7 eb-balance-approval     8 eb-connection             9 eb-bill
 //  10 eb-bill-approval       11 eb-connection-list       12 eb-connection-detail   13 eb-bill-list
+//  14 eb-charge-name-list    15 eb-charge-name   (✅ NEW — Charge Name dropdown of the balance request)
 const express = require("express");
 const router = express.Router();
 const protect = require("../../../middleware/authMiddleware");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const C = require("../../../controllers/Admin/EbMasterController/EbMasterController");
 const V = require("../../../controllers/Admin/EbMasterController/EbMasterViewController");
+const CN = require("../../../controllers/Admin/EbMasterController/EbChargeNameController"); // ✅ NEW
 
 // files (5 MB): application documents → ebApplication; receipt / meter photo → own folders
 const { upload, processFile } = createUploader("ebApplication", { receiptPDF: "ebReceipt", meterPhoto: "ebBill" }, { maxFileSizeMB: 5 });
@@ -33,5 +35,7 @@ router.post("/eb-bill-approval", protect, C.approveEbBill);
 router.post("/eb-connection-list", protect, V.listEbConnections);
 router.post("/eb-connection-detail", protect, V.getEbConnectionDetail);
 router.post("/eb-bill-list", protect, V.listEbBills);
+router.post("/eb-charge-name-list", protect, CN.listEbChargeNames); // ✅ NEW
+router.post("/eb-charge-name", protect, CN.saveEbChargeName); // ✅ NEW
 
 module.exports = router;

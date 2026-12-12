@@ -29,9 +29,18 @@ const plainList = (arr) => (arr || []).map((x) => plain(x));
 const requireRole = (req, role, message) => {
   if (Number(req.user?.userType) !== role) throw forbidden(message);
 };
-const requireEb = (req) => requireRole(req, E.EB_ROLE, "Only License & EB Executive can do this");
+// ✅ CHANGED — License & EB Executive (7) or Rental Executive (1)
+const requireEb = (req) => {
+  if (!E.EB_EDITOR_ROLES.includes(Number(req.user?.userType))) throw forbidden("Only License & EB Executive or Rental Executive can do this");
+};
 const sameText = (a, b) => String(a ?? "") === String(b ?? "");
 const fmtIso = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+// ✅ NEW — a bill period cannot end in the future (today = IST date); billClock.now is replaceable in tests
+const billClock = { now: () => new Date() };
+const noFutureBillDate = (to) => {
+  const today = new Date(billClock.now().getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+  if (fmtIso(to) > today) throw badRequest("Bill period cannot be in the future (billToDate is after today)");
+};
 
 // ─────────────────────────────────────────────────────────────
 // response shapes
@@ -113,8 +122,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       address: a.address || "",
       applicationDate: a.applicationDate || null,
       applicationReferenceNo: a.applicationReferenceNo || "",
-      categoryOfSupply: a.categoryOfSupply || "",
-      tariffApplied: a.tariffApplied || "",
+      supplyType: a.supplyType || "", // ✅ CHANGED — was categoryOfSupply + tariffApplied
       loadApplied: a.loadApplied || "",
       phase: a.phase ?? null,
       applicationFee: a.applicationFee || 0,
@@ -125,7 +133,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       createdAt: a.createdAt || null,
     },
     receipt: d.receipt ? { ...d.receipt, receiptAmount: E.receiptAmountOf(d), receiptPDF: H.plainFile(d.receipt.receiptPDF) } : null, // ✅ CHANGED — amount = approved fee
-    advanceRequest: d.advanceRequest ? { ...requestView(d.advanceRequest), amount: d.advanceRequest.amount || 0 } : null,
+    advanceRequest: d.advanceRequest ? { ...requestView(d.advanceRequest), amount: d.advanceRequest.amount || 0, totalAmount: d.advanceRequest.totalAmount || 0 } : null, // ✅ + totalAmount
     balanceRequest: d.balanceRequest
       ? {
           ...requestView(d.balanceRequest),
@@ -167,7 +175,7 @@ const setBlock = (doc, key, value) => {
 // ─────────────────────────────────────────────────────────────
 // Step 1 — POST /admin/eb-application (form-data)
 // ─────────────────────────────────────────────────────────────
-const APP_TEXT_KEYS = ["applicantName", "address", "applicationReferenceNo", "categoryOfSupply", "tariffApplied", "loadApplied", "remark"];
+const APP_TEXT_KEYS = ["applicantName", "address", "applicationReferenceNo", "loadApplied", "remark"]; // ✅ CHANGED — supplyType read below
 const readApplicationFields = (req) => {
   const body = req.body || {};
   const fields = {};
@@ -179,6 +187,8 @@ const readApplicationFields = (req) => {
   if (applicationDate !== undefined) fields.applicationDate = applicationDate;
   const phase = E.readPhase(body);
   if (phase !== undefined) fields.phase = phase;
+  const supplyType = E.readSupplyType(body); // ✅ NEW — dropdown value
+  if (supplyType !== undefined) fields.supplyType = supplyType;
   const fee = H.readAmount(body, "applicationFee");
   if (fee !== undefined) fields.applicationFee = fee;
   const documents = {};
@@ -238,11 +248,13 @@ const applyFaces = (doc, site, faceIds) => {
   return before !== after ? ["mediaDetailIds"] : [];
 };
 
-const NEW_REQUIRED = ["applicantName", "address", "applicationReferenceNo", "categoryOfSupply", "tariffApplied", "loadApplied"];
-const EXISTING_REQUIRED = ["applicantName", "address", "categoryOfSupply", "tariffApplied", "loadApplied"];
+// ✅ CHANGED — supplyType instead of categoryOfSupply + tariffApplied
+const NEW_REQUIRED = ["applicantName", "address", "applicationReferenceNo", "supplyType", "loadApplied"];
+const EXISTING_REQUIRED = ["applicantName", "address", "supplyType", "loadApplied"];
 
 // ✅ CHANGED — New and Existing: all 5 application documents are mandatory
-const missingDocuments = (docs) => Object.keys(E.EB_DOCUMENTS).filter((k) => !H.plainFile(docs?.[k]));
+// ✅ CHANGED — GST Registration Certificate is optional
+const missingDocuments = (docs) => Object.keys(E.EB_DOCUMENTS).filter((k) => !E.OPTIONAL_EB_DOCUMENTS.has(k) && !H.plainFile(docs?.[k]));
 const requireNewDocuments = (docs) => {
   const missing = missingDocuments(docs);
   if (missing.length) throw badRequest(`Upload the mandatory documents: ${missing.map((k) => E.EB_DOCUMENTS[k]).join(", ")}`);
@@ -374,7 +386,7 @@ const saveEbApplication = async (req, res) => {
       updatedAt: now,
     };
     const applicationBase = {
-      applicantName: "", address: "", applicationDate: null, applicationReferenceNo: "", categoryOfSupply: "", tariffApplied: "", loadApplied: "", applicationFee: 0, remark: "",
+      applicantName: "", address: "", applicationDate: null, applicationReferenceNo: "", supplyType: "", loadApplied: "", applicationFee: 0, remark: "",
       ...fields,
       documents: documentsFull,
       createdBy: user?.userName || "",
@@ -538,6 +550,7 @@ const saveEbAdvanceRequest = async (req, res) => {
       readValues: (body) => {
         const adv = E.readAdvance(body);
         if (!adv) throw badRequest("advance is required");
+        if (!adv.totalAmount) throw badRequest("totalAmount is required"); // ✅ NEW — total EB amount with the advance request
         return adv;
       },
     });
@@ -555,7 +568,8 @@ const saveEbBalanceRequest = async (req, res) => {
         if (doc.advanceRequest?.status !== "Approved") throw badRequest("Advance not approved yet");
       },
       readValues: (body, doc) => {
-        const bal = E.readBalance(body, Number(doc.advanceRequest?.amount) || 0);
+        // ✅ CHANGED — advance with a total amount → the balance (total − advance) is split by percentage
+        const bal = E.readBalance(body, Number(doc.advanceRequest?.amount) || 0, Number(doc.advanceRequest?.totalAmount) || 0);
         if (!bal) throw badRequest("Add at least one item");
         return bal;
       },
@@ -650,6 +664,7 @@ const saveEbBill = async (req, res) => {
         remark: remark ?? bill.remark,
       };
       if (new Date(next.billToDate) < new Date(next.billFromDate)) throw badRequest("billToDate must be on or after billFromDate");
+      noFutureBillDate(next.billToDate); // ✅ NEW
       const clash = overlapOf(bills, new Date(next.billFromDate), new Date(next.billToDate), editId);
       if (clash) throw badRequest(`Bill period overlaps an existing bill (${fmtIso(clash.billFromDate)} to ${fmtIso(clash.billToDate)})`);
       const changedFields = [];
@@ -684,6 +699,7 @@ const saveEbBill = async (req, res) => {
     if (!from) throw badRequest("billFromDate is required");
     if (!to) throw badRequest("billToDate is required");
     if (to < from) throw badRequest("billToDate must be on or after billFromDate");
+    noFutureBillDate(to); // ✅ NEW
     if (units === undefined) throw badRequest("units must be greater than 0");
     if (amount === undefined) throw badRequest("amount must be greater than 0");
     if (!meterPhoto) throw badRequest("meterPhoto is required");
@@ -757,6 +773,7 @@ const approveEbBill = async (req, res) => {
 };
 
 module.exports = {
+  billClock, // ✅ NEW — tests
   saveEbApplication,
   approveEbApplication,
   saveEbReceipt,

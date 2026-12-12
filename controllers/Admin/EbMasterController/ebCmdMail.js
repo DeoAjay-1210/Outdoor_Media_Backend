@@ -45,8 +45,7 @@ function buildEbCmdMailPayload({ stage, line }) {
       address: a.address || "",
       applicationDate: fmtDate(a.applicationDate),
       applicationReferenceNo: a.applicationReferenceNo || "",
-      categoryOfSupply: a.categoryOfSupply || "",
-      tariffApplied: a.tariffApplied || "",
+      supplyType: a.supplyType || "", // ✅ CHANGED — was categoryOfSupply + tariffApplied
       loadApplied: a.loadApplied || "",
       phase: a.phase ? `${a.phase} Phase` : "",
       applicationFee: Number(a.applicationFee || 0),
@@ -59,13 +58,13 @@ function buildEbCmdMailPayload({ stage, line }) {
           : [],
     },
     receipt: d.receipt ? { receiptNo: d.receipt.receiptNo || "", receiptDate: fmtDate(d.receipt.receiptDate), receiptAmount: E.receiptAmountOf(d) } : null,
-    advance: ["advance", "balance"].includes(stage) && adv ? { payeeName: adv.payeeName || "", payeePhone: adv.payeePhone || "", amount: Number(adv.amount || 0) } : null,
+    advance: ["advance", "balance"].includes(stage) && adv ? { payeeName: adv.payeeName || "", payeePhone: adv.payeePhone || "", amount: Number(adv.amount || 0), totalAmount: Number(adv.totalAmount || 0) /* ✅ NEW */ } : null,
     balance:
       stage === "balance" && bal
         ? {
             payeeName: bal.payeeName || "",
             payeePhone: bal.payeePhone || "",
-            items: (bal.items || []).map((it) => ({ name: it.name, amount: Number(it.amount || 0) })),
+            items: (bal.items || []).map((it) => ({ name: it.name, amount: Number(it.amount || 0), percent: Number(it.percent || 0) })), // ✅ + percent
             totalAmount: Number(bal.totalAmount || 0),
             advancePaid: Number(bal.advancePaid || 0),
             balanceAmount: Number(bal.balanceAmount || 0),

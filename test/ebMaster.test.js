@@ -4,8 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const mongoose = require("mongoose");
 // ✅ NEW — never post to the real chat spaces from tests
-delete process.env.EB_CHAT_URL;
-delete process.env.LICENSE_CHAT_URL;
+delete process.env.RENTAL_EXECUTIVE_URL;
 delete process.env.CMD_URL;
 delete process.env.RENTAL_MANAGER_URL;
 const EbMaster = require("../models/Admin/EbMasterSchema/EbMasterSchema");
@@ -23,6 +22,7 @@ const F3 = oid();
 const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
 const CMD = { _id: oid(), userType: 3, userName: "CMD" };
 const RM = { _id: oid(), userType: 2, userName: "Manager" };
+const REXEC = { _id: oid(), userType: 1, userName: "Suresh" }; // ✅ NEW — Rental Executive
 
 const q = (v) => ({ sort() { return this; }, select() { return this; }, lean: async () => v, then: (ok, ko) => Promise.resolve(v).then(ok, ko) });
 const mockRes = () => {
@@ -73,7 +73,7 @@ const err = (res, code, rx) => { assert.strictEqual(res.code, code, JSON.stringi
 const newBody = {
   entryType: "1", mediaId: String(MEDIA_ID), mediaDetailIds: JSON.stringify([String(F1), String(F2), String(F1)]),
   applicantName: "Adinn Advertising", address: "12, Anna Salai", applicationDate: "2026-12-05", applicationReferenceNo: "TNEB/APP/889",
-  categoryOfSupply: "LT Commercial", tariffApplied: "LT-V", loadApplied: "5 KW", phase: "3", applicationFee: "1500",
+  supplyType: "Commercial Supply", loadApplied: "5 KW", phase: "3", applicationFee: "1500",
 };
 
 test("EB1 helpers: faces / balance items / advance / ifsc / bill role / status type", () => {
@@ -86,6 +86,11 @@ test("EB1 helpers: faces / balance items / advance / ifsc / bill role / status t
   assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 0 }] }), /Item 1: amount must be greater than 0/);
   assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 8000 }] }, 10000), /Total \(8000\) cannot be less than advance paid \(10000\)/);
   assert.throws(() => E.readAdvance({ advance: { payeeName: "R", payeePhone: "123", amount: 1 } }), /payeePhone must be 10 digits/);
+  // ✅ NEW — percentage split: rounding goes to the last row, so the amounts always tally with the balance
+  const sp = E.splitByPercent([{ name: "A", percent: 33.33 }, { name: "B", percent: 33.33 }, { name: "C", percent: 33.34 }], 1000.01);
+  assert.deepStrictEqual(sp.map((r) => r.amount), [333.3, 333.3, 333.41]);
+  assert.strictEqual(Math.round(sp.reduce((t, r) => t + r.amount, 0) * 100) / 100, 1000.01);
+  assert.throws(() => E.splitByPercent([{ name: "A", percent: 80 }, { name: "a", percent: 20 }], 100), /Duplicate item name: a/);
   assert.throws(() => E.readConnection({ ifsc: "sbin123" }), /ifsc is invalid/);
   assert.strictEqual(E.readConnection({ ifsc: "sbin0001234" }).ifsc, "SBIN0001234");
   assert.strictEqual(E.billApprovalRole(4999), 2);
@@ -98,13 +103,16 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   // validation
   // ✅ documents mandatory for New: none / some missing → 400 naming the missing ones
   err(await call(C.saveEbApplication, newBody), 400,
-    /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID, GST Registration Certificate/);
+    /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID$/); // ✅ GST optional
   err(await call(C.saveEbApplication, newBody, { files: DOCS.slice(0, 3) }), 400,
-    /Upload the mandatory documents: Copy of Applicant ID, GST Registration Certificate$/);
+    /Upload the mandatory documents: Copy of Applicant ID$/);
   assert.strictEqual(store.length, 0);
   err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only License & EB Executive/);
   err(await call(C.saveEbApplication, { ...newBody, mediaDetailIds: JSON.stringify([String(oid())]) }, { files: DOCS }), 400, /does not belong to this media/);
   err(await call(C.saveEbApplication, { ...newBody, phase: "2" }, { files: DOCS }), 400, /phase must be 1 or 3/);
+  // ✅ NEW — Connection / Supply Type: required, one of the 6 types
+  err(await call(C.saveEbApplication, { ...newBody, supplyType: "" }, { files: DOCS }), 400, /supplyType is required/);
+  err(await call(C.saveEbApplication, { ...newBody, supplyType: "LT-V" }, { files: DOCS }), 400, /supplyType must be one of Temporary Connection, Permanent Connection, Commercial Supply, Industrial Supply, Construction Purpose, Other/);
   err(await call(C.saveEbApplication, { ...newBody, applicationFee: "0" }, { files: DOCS }), 400, /applicationFee must be greater than 0/);
   err(await call(C.saveEbApplication, newBody, { files: [...DOCS.slice(0, 2), file("applicantPhoto", "photo.pdf"), ...DOCS.slice(3)] }), 400, /applicantPhoto must be an image file/);
 
@@ -117,9 +125,21 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   assert.strictEqual(res.body.data.faces.length, 2);
   assert.strictEqual(res.body.data.mediaCodes, "CHN-0012-A, CHN-0012-B");
   assert.strictEqual(res.body.data.application.documents.applicantPhoto.originalName, "photo.jpg");
+  assert.strictEqual(res.body.data.application.supplyType, "Commercial Supply"); // ✅ NEW
+  assert.strictEqual("categoryOfSupply" in res.body.data.application, false);
 
   // a face can be in another line too
   ok(await call(C.saveEbApplication, { ...newBody, mediaDetailIds: JSON.stringify([String(F1), String(F3)]) }, { files: DOCS }));
+
+  // ✅ NEW — the Rental Executive (userType 1) can create an EB application too (submitter step = Rental Executive)
+  res = await call(C.saveEbApplication, newBody, { files: DOCS, user: REXEC });
+  ok(res);
+  assert.strictEqual(res.body.data.ebStatusType, 1);
+  const rexecSteps = res.body.data.application.approvalSteps;
+  assert.deepStrictEqual([Number(rexecSteps[0].role), rexecSteps[0].roleName, rexecSteps[0].by], [1, "Rental Executive", "Suresh"]);
+  assert.strictEqual(rexecSteps[1].status, "Pending");
+  store.pop(); // keep the rest of the flow unchanged
+  err(await call(C.saveEbApplication, newBody, { files: DOCS, user: RM }), 403, /Only License & EB Executive or Rental Executive/);
 
   // Step 2 reject → resubmit → approve
   err(await call(C.approveEbApplication, { ebConnectionId: id, action: 2 }, { user: CMD }), 400, /remark is required to reject/);
@@ -161,24 +181,35 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   assert.deepStrictEqual([f2.width, f2.frontView], [0, ""]);
 
   // Step 4 / 5
-  res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } });
+  // ✅ NEW — total EB amount required with the advance, and ≥ the advance
+  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } }), 400, /totalAmount is required/);
+  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000, totalAmount: 8000 } }), 400,
+    /totalAmount must be greater than or equal to the advance amount/);
+  res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000, totalAmount: 50000 } });
   ok(res);
   assert.strictEqual(res.body.data.ebStatusType, 4);
+  assert.deepStrictEqual([res.body.data.advanceRequest.amount, res.body.data.advanceRequest.totalAmount], [10000, 50000]); // ✅ NEW
   err(await call(C.saveEbReceipt, { ebConnectionId: id, receiptDate: "2026-12-07" }), 400, /Advance already requested/);
   err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: {}, items: [] }), 400, /Advance not approved yet/);
   ok(await call(C.approveEbAdvance, { ebConnectionId: id, action: 1 }, { user: CMD }));
-  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 12000 } }), 400, /Advance already approved — cannot edit/);
+  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 12000, totalAmount: 50000 } }), 400, /Advance already approved — cannot edit/);
 
-  // Step 6 / 7
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 8000 }] }), 400, /Total \(8000\) cannot be less than advance paid \(10000\)/);
+  // Step 6 / 7 — ✅ CHANGED: the advance has a total (50000) → the balance 40000 is split by percentage (must be 100 %)
+  const payee = { payeeName: "Ramesh", payeePhone: "9876543210" };
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", percent: 50 }, { name: "Wireman", percent: 40 }] }), 400,
+    /Percentages must add up to 100% \(now 90%\)/);
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", percent: 60 }, { name: "Wireman", percent: 50 }] }), 400,
+    /Percentages must add up to 100% \(now 110%\)/);
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", amount: 40000 }] }), 400, /Item 1: percent must be greater than 0 and at most 100/);
   res = await call(C.saveEbBalanceRequest, {
     ebConnectionId: id,
-    payee: { payeeName: "Ramesh", payeePhone: "9876543210" },
-    items: [{ name: "AD", amount: 2000 }, { name: "Wireman", amount: 3000 }, { name: "Line Shifting", amount: 45000 }],
+    payee,
+    items: [{ name: "AD", percent: 5 }, { name: "Wireman", percent: 7.5 }, { name: "Line Shifting", percent: 87.5 }],
   });
   ok(res);
   const b = res.body.data.balanceRequest;
   assert.deepStrictEqual([b.totalAmount, b.advancePaid, b.balanceAmount], [50000, 10000, 40000]);
+  assert.deepStrictEqual(b.items.map((it) => [it.name, it.percent, it.amount]), [["AD", 5, 2000], ["Wireman", 7.5, 3000], ["Line Shifting", 87.5, 35000]]);
   assert.strictEqual(res.body.data.ebStatusType, 6);
   err(await call(C.saveEbConnection, { ebConnectionId: id }), 400, /Balance not approved yet/);
   res = await call(C.approveEbBalance, { ebConnectionId: id, action: 1 }, { user: CMD });
@@ -214,19 +245,28 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   assert.strictEqual(buildEbCmdMailPayload({ stage: "application", line: noAddr }).data.site.fullAddress, "Anna Nagar, Chennai, TN");
 });
 
-test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) + list / detail / bill list", async () => {
+test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) + list / detail / bill list", async (t) => {
   store = [];
+  // ✅ NEW — bill periods cannot end in the future → fix "today" for this test
+  const realBillNow = C.billClock.now;
+  C.billClock.now = () => new Date("2027-03-31T06:00:00Z");
+  t.after(() => { C.billClock.now = realBillNow; });
   const exBody = {
     entryType: "2", mediaId: String(MEDIA_ID), mediaDetailIds: String(F3), applicantName: "Adinn", address: "Chennai",
-    categoryOfSupply: "LT", tariffApplied: "LT-V", loadApplied: "3 KW", phase: "1",
+    supplyType: "2", loadApplied: "3 KW", phase: "1",
     serviceConnectionNumber: "04-999", meterNumber: "M9", bankName: "SBI", accountNumber: "11", ifsc: "SBIN0001234",
   };
   err(await call(C.saveEbApplication, { ...exBody, meterNumber: "" }, { files: DOCS }), 400, /meterNumber is required/);
   // ✅ CHANGED — Existing: the 5 documents are mandatory too
-  err(await call(C.saveEbApplication, exBody), 400, /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID, GST Registration Certificate/);
-  err(await call(C.saveEbApplication, exBody, { files: DOCS.slice(0, 4) }), 400, /Upload the mandatory documents: GST Registration Certificate$/);
+  err(await call(C.saveEbApplication, exBody), 400, /Upload the mandatory documents: Sale Deed, Consent Letter From Owner, Applicant Photo, Copy of Applicant ID$/);
+  // ✅ CHANGED — GST Registration Certificate is optional: the 4 others are enough
+  const noGst = await call(C.saveEbApplication, exBody, { files: DOCS.slice(0, 4) });
+  ok(noGst);
+  assert.strictEqual(noGst.body.data.application.documents.gstCertificatePDF, null);
+  store.pop(); // keep the rest of the flow unchanged
   let res = await call(C.saveEbApplication, exBody, { files: DOCS });
   ok(res);
+  assert.strictEqual(res.body.data.application.supplyType, "Permanent Connection"); // ✅ NEW — number 2 → its label
   assert.strictEqual(res.body.message, "Existing EB line saved");
   assert.strictEqual(res.body.data.ebStatusType, 8);
   assert.ok(Object.values(res.body.data.application.documents).every((d) => d && d.originalName));
@@ -241,6 +281,8 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   const photo = [file("meterPhoto", "meter.jpg")];
   err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-10-15", billToDate: "2026-12-02", units: 150, amount: 2500 }), 400, /meterPhoto is required/);
   err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-12-02", billToDate: "2026-10-15", units: 150, amount: 2500 }, { files: photo }), 400, /billToDate must be on or after billFromDate/);
+  // ✅ NEW — no future bill period (today = 31-03-2027 IST)
+  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2027-03-01", billToDate: "2027-04-01", units: 1, amount: 1 }, { files: photo }), 400, /Bill period cannot be in the future/);
   res = await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-10-15", billToDate: "2026-12-02", units: 150, amount: 2500 }, { files: photo });
   ok(res);
   assert.strictEqual(res.body.message, "EB bill sent to Rental Manager for approval");
@@ -309,8 +351,14 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
     { pending: rm.pending, pendingAmount: rm.pendingAmount, approved: rm.approved, approvedAmount: rm.approvedAmount },
     { pending: 1, pendingAmount: 4800, approved: 1, approvedAmount: 2500 },
   );
+  // ✅ NEW — month-wise pending / approved (newest month first)
+  assert.deepStrictEqual(rm.months, [
+    { month: "2027-01", label: "Jan 2027", pending: 1, pendingAmount: 4800, approved: 0, approvedAmount: 0 },
+    { month: "2026-12", label: "Dec 2026", pending: 0, pendingAmount: 0, approved: 1, approvedAmount: 2500 },
+  ]);
   res = await call(V.listEbBills, { approvalRole: 3 });
   assert.strictEqual(res.body.data.summary.totalBills, 0);
+  assert.deepStrictEqual(res.body.data.summary.months, []);
   assert.strictEqual(res.body.data.summary.approvedAmount, 0);
   // ✅ search (SC No. / meter / site / media code / applicant / ref No. of the line)
   res = await call(V.listEbBills, { search: "04-999" });
@@ -318,6 +366,22 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.ok(res.body.data.list.length >= 1 && res.body.data.list.every((b) => b.serviceConnectionNumber === "04-999"));
   res = await call(V.listEbBills, { search: "no-such-line-xyz" });
   assert.strictEqual(res.body.data.list.length, 0);
+  // ✅ NEW — groupBy line: same line, 2 months → 1 row (latest bill) + history of both, pagination over lines
+  res = await call(V.listEbBills, { search: "04-999", groupBy: "line" });
+  ok(res);
+  assert.strictEqual(res.body.data.list.length, 1);
+  assert.strictEqual(res.body.data.pagination.totalCount, 1);
+  assert.strictEqual(res.body.data.summary.totalBills, 2);
+  assert.strictEqual(res.body.data.summary.totalLines, 1);
+  const g = res.body.data.list[0];
+  assert.deepStrictEqual({ billCount: g.billCount, totalAmount: g.totalAmount, pendingCount: g.pendingCount, approvedCount: g.approvedCount, amount: g.amount }, { billCount: 2, totalAmount: 7300, pendingCount: 1, approvedCount: 1, amount: 4800 });
+  assert.deepStrictEqual(g.history.map((b) => b.amount), [4800, 2500]);
+  // ✅ NEW — previous meter photo: 2nd bill carries the 1st bill's photo + period; the 1st bill has none
+  assert.ok(g.previousMeterPhoto && g.previousMeterPhoto.filePath === g.history[1].meterPhoto.filePath);
+  assert.strictEqual(String(g.previousBillToDate).slice(0, 10), String(g.history[1].billToDate).slice(0, 10));
+  assert.strictEqual(g.history[1].previousMeterPhoto, null);
+  assert.ok(g.faces.length >= 1);
+  err(await call(V.listEbBills, { groupBy: "site" }), 400, /groupBy must be "line"/);
   // ✅ NEW — period (bill month = month of billToDate): January 2027 → bill 2 (to 20 Jan 2027) current, bill 1 (to 02 Dec 2026) past
   const realNow = V.clock.now;
   V.clock.now = () => new Date("2027-01-10T06:00:00.000Z");
@@ -371,6 +435,23 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
     assert.strictEqual(p.data.site.fullAddress, "2nd Avenue, Chennai, TN"); // ✅ no application address → face address
     assert.strictEqual(buildEbBillMailPayload({ line: { ...line, application: { applicantName: "Adinn", address: " arapalayam " } }, bill }).data.site.fullAddress, "arapalayam"); // ✅ NEW
     assert.strictEqual(p.data.bill.billFromDate, "15-10-2026");
+    // ✅ NEW — first bill of the line → no previous meter photo
+    assert.deepStrictEqual([p.data.bill.previousMeterPhoto, p.data.bill.previousBillFromDate], ["", ""]);
+    // later bill → the bill just before it (rejected skipped, later bills ignored)
+    const B0 = new mongoose.Types.ObjectId();
+    const withBills = {
+      ...line,
+      bills: [
+        { _id: oid(), billFromDate: new Date("2026-08-01"), billToDate: new Date("2026-08-31"), status: "Approved", meterPhoto: { filePath: "https://cdn/aug.jpg" } },
+        { _id: oid(), billFromDate: new Date("2026-09-01"), billToDate: new Date("2026-10-14"), status: "Approved", meterPhoto: { filePath: "https://cdn/sep.jpg" } },
+        { _id: oid(), billFromDate: new Date("2026-09-20"), billToDate: new Date("2026-10-10"), status: "Rejected", meterPhoto: { filePath: "https://cdn/rej.jpg" } },
+        { _id: oid(), billFromDate: new Date("2026-12-03"), billToDate: new Date("2026-12-31"), status: "Pending", meterPhoto: { filePath: "https://cdn/dec.jpg" } },
+        { _id: B0, ...bill },
+      ],
+    };
+    const pp = buildEbBillMailPayload({ line: withBills, bill: { _id: B0, ...bill } }).data.bill;
+    assert.deepStrictEqual([pp.meterPhoto, pp.previousMeterPhoto, pp.previousBillFromDate, pp.previousBillToDate],
+      ["https://cdn/meter.jpg", "https://cdn/sep.jpg", "01-09-2026", "14-10-2026"]);
     assert.strictEqual(p.data.connection.accountHolderName, "Adinn");
     assert.deepStrictEqual([p.data.connection.bankName, p.data.connection.accountNumber, p.data.connection.ifsc], ["SBI", "1234567890", "SBIN0001234"]);
     assert.ok(!/cmd/i.test(JSON.stringify(p.data)), "no CMD wording for a Rental Manager bill");

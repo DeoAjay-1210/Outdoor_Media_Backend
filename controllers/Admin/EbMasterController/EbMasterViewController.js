@@ -11,6 +11,7 @@ const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
 const { toEbResponse, toBillResponse } = require("./EbMasterController");
+const { previousBillOf } = require("./ebBillMail"); // ✅ NEW — previous meter photo for the approvers
 
 const { badRequest, notFound, isId, isSent, escapeRegex, round2 } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
@@ -190,7 +191,7 @@ const listEbConnections = async (req, res) => {
             }
           : null,
         // ✅ NEW — advance (Step 4–5) / balance (Step 6–7) in the list row; null when not requested
-        advanceRequest: l.advanceRequest ? { ...requestSummary(l.advanceRequest), amount: l.advanceRequest.amount || 0 } : null,
+        advanceRequest: l.advanceRequest ? { ...requestSummary(l.advanceRequest), amount: l.advanceRequest.amount || 0, totalAmount: l.advanceRequest.totalAmount || 0 } : null, // ✅ + totalAmount
         balanceRequest: l.balanceRequest
           ? {
               ...requestSummary(l.balanceRequest),
@@ -303,7 +304,8 @@ const getEbConnectionDetail = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, period
+// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, period, groupBy
+//      groupBy "line" → one row per EB line (its latest bill) + history[] of all its bills; pagination is over lines
 // ─────────────────────────────────────────────────────────────
 const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
 // ✅ NEW — bill month = month of billToDate; "current" = this month (IST) or later, "past" = earlier months
@@ -315,6 +317,67 @@ const currentMonthStart = () => {
 };
 const periodOfBill = (b, monthStart) => (new Date(b.billToDate) >= monthStart ? "current" : "past");
 const emptyPeriodSummary = () => ({ pending: 0, pendingAmount: 0, approved: 0, approvedAmount: 0 });
+// ✅ NEW — month-wise pending / approved (bill month = month of billToDate, IST), newest month first
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const billMonthSummary = (rows) => {
+  const byMonth = new Map();
+  rows.forEach((b) => {
+    if (b.status !== "Pending" && b.status !== "Approved") return;
+    const t = new Date(b.billToDate).getTime();
+    if (!Number.isFinite(t)) return;
+    const ist = new Date(t + 330 * 60 * 1000);
+    const month = `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (!byMonth.has(month)) byMonth.set(month, { month, label: `${MONTHS[ist.getUTCMonth()]} ${ist.getUTCFullYear()}`, ...emptyPeriodSummary() });
+    const m = byMonth.get(month);
+    if (b.status === "Pending") {
+      m.pending += 1;
+      m.pendingAmount += Number(b.amount) || 0;
+    } else {
+      m.approved += 1;
+      m.approvedAmount += Number(b.amount) || 0;
+    }
+  });
+  return [...byMonth.values()]
+    .sort((a, b) => b.month.localeCompare(a.month))
+    .map((m) => ({ ...m, pendingAmount: round2(m.pendingAmount), approvedAmount: round2(m.approvedAmount) }));
+};
+// ✅ NEW — rows (already sorted newest first) → one row per EB line: latest bill + counts + history[]
+const groupBillsByLine = (rows) => {
+  const groups = new Map();
+  rows.forEach((b) => {
+    const key = String(b.ebConnectionId);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(b);
+  });
+  return [...groups.values()].map((bills) => ({
+    ...bills[0],
+    billCount: bills.length,
+    totalUnits: round2(bills.reduce((t, b) => t + (Number(b.units) || 0), 0)),
+    totalAmount: round2(bills.reduce((t, b) => t + (Number(b.amount) || 0), 0)),
+    pendingCount: bills.filter((b) => b.status === "Pending").length,
+    approvedCount: bills.filter((b) => b.status === "Approved").length,
+    history: bills,
+  }));
+};
+const sendBillGroups = async (res, rows, lines, summary, pageNumber, count) => {
+  const groups = groupBillsByLine(rows);
+  const totalCount = groups.length;
+  return successResponse(res, "EB bills fetched successfully", {
+    pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
+    summary: { ...summary, totalLines: totalCount },
+    list: await withBillFaces(groups.slice((pageNumber - 1) * count, pageNumber * count), lines),
+  }, 200);
+};
+// ✅ NEW — the line's previous bill (before this one, not rejected): its meter photo + period, for RM / CMD
+const withPreviousMeter = (row, line, bill) => {
+  const prev = previousBillOf(line, bill);
+  return {
+    ...row,
+    previousMeterPhoto: prev ? H.plainFile(prev.meterPhoto) : null,
+    previousBillFromDate: prev?.billFromDate || null,
+    previousBillToDate: prev?.billToDate || null,
+  };
+};
 const listEbBills = async (req, res) => {
   try {
     const body = { ...(req.query || {}), ...(req.body || {}) };
@@ -355,9 +418,13 @@ const listEbBills = async (req, res) => {
     const period = String(body.period ?? "").trim().toLowerCase() || "all";
     if (!BILL_PERIODS.includes(period)) throw badRequest(`period must be one of ${BILL_PERIODS.join(", ")}`);
 
+    // ✅ NEW — groupBy: "" (one row per bill) / "line" (one row per EB line)
+    const groupBy = String(body.groupBy ?? "").trim().toLowerCase();
+    if (groupBy && groupBy !== "line") throw badRequest('groupBy must be "line"');
+
     const lines = await EbMaster.find(filter).lean();
     let rows = [];
-    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(toBillResponse(b, l))));
+    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(withPreviousMeter(toBillResponse(b, l), l, b))));
     if (status) rows = rows.filter((b) => b.status === status);
     if (approvalRole) rows = rows.filter((b) => Number(b.approvalRole) === approvalRole);
     // date range → bills whose period overlaps it
@@ -403,7 +470,9 @@ const listEbBills = async (req, res) => {
     summary.approvedAmount = round2(summary.approvedAmount);
     summary.current = byPeriod.current; // ✅ NEW
     summary.past = byPeriod.past; // ✅ NEW
+    summary.months = billMonthSummary(rows); // ✅ NEW — tooltip: month-wise pending / approved
     rows.sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate) || new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    if (groupBy === "line") return sendBillGroups(res, rows, lines, summary, pageNumber, count); // ✅ NEW
     const totalCount = rows.length;
     return successResponse(res, "EB bills fetched successfully", {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
@@ -415,4 +484,4 @@ const listEbBills = async (req, res) => {
   }
 };
 
-module.exports = { listEbConnections, getEbConnectionDetail, listEbBills, buildEbTimeline, buildApprovalHistory, fmtIso, clock };
+module.exports = { listEbConnections, getEbConnectionDetail, listEbBills, groupBillsByLine, buildEbTimeline, buildApprovalHistory, fmtIso, clock };

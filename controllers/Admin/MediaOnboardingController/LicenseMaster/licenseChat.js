@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────
-// ✅ NEW — License flow Google Chat messages (License space, .env LICENSE_CHAT_URL). No icons.
+// ✅ NEW — License flow Google Chat messages (License steps → Rental Executive space, .env RENTAL_EXECUTIVE_URL). No icons.
 // No "For:" line. Requests → CMD space; CMD approve / reject → License space. No receipt message.
 // Edits while Pending send nothing (only a resubmit after a reject does). No expiry cron messages.
 // ─────────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 // ✅ NEW — License & EB Google Chat messages: texts (no icons, no phone, no CMD wording for Rental Manager bills),
-// routing to EB_CHAT_URL / LICENSE_CHAT_URL, skip when not set / GOOGLE_CHAT off. No network (axios stubbed).
+// routing to RENTAL_EXECUTIVE_URL (EB + License), skip when not set / GOOGLE_CHAT off. No network (axios stubbed).
 const test = require("node:test");
 const assert = require("node:assert");
 const axios = require("axios");
@@ -13,7 +13,7 @@ const line = {
   mediaName: "Avinashi Road Goldwins towards Airport",
   faces: [{ mediaCode: "ADINCOIM056", mediaName: "Avinashi Road Goldwins towards Airport" }],
   application: {
-    applicantName: "Adinn Advertising", applicationReferenceNo: "TNEB/APP/2026/889", categoryOfSupply: "LT Commercial", tariffApplied: "LT-V",
+    applicantName: "Adinn Advertising", applicationReferenceNo: "TNEB/APP/2026/889", supplyType: "Commercial Supply",
     loadApplied: "5 KW", phase: 3, applicationFee: 1500, createdBy: "license", createdAt: at, status: "Approved",
     approvalSteps: [{ role: 7, status: "Approved" }, { role: 3, status: "Approved", by: "cmd", at, remark: "OK" }],
   },
@@ -45,6 +45,9 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
 
   const adv = ebChatText("advance", { line });
   assert.match(adv, /Paid To: Ramesh\nAdvance Amount: ₹10,000/);
+  // ✅ NEW — with the total EB amount: Total + Balance after Advance
+  const advT = ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, totalAmount: 50000 } } });
+  assert.match(advT, /Paid To: Ramesh\nTotal Amount: ₹50,000\nAdvance Amount: ₹10,000\nBalance after Advance: ₹40,000/);
   const bal = ebChatText("balance", { line });
   assert.match(bal, /Items:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Advance Paid: ₹10,000\nBalance Amount: ₹40,000/);
   assert.match(ebChatText("balanceDecision", { line, action: 1 }), /Overall: Application Fee ₹1,500 \| Advance ₹10,000 \| Balance ₹40,000 \| Grand Total ₹51,500/);
@@ -95,21 +98,20 @@ test("CH2 License messages: application / decision / amount (renewal with curren
   assert.ok(!EMOJI.test(a1 + amt + issued));
 });
 
-test("CH3 routing: EB → EB_CHAT_URL, License → LICENSE_CHAT_URL; skipped when not set / GOOGLE_CHAT off", async () => {
-  const keys = ["EB_CHAT_URL", "LICENSE_CHAT_URL", "GOOGLE_CHAT"];
+test("CH3 routing: EB + License → RENTAL_EXECUTIVE_URL; skipped when not set / GOOGLE_CHAT off", async () => {
+  const keys = ["RENTAL_EXECUTIVE_URL", "GOOGLE_CHAT"];
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   const origPost = axios.post;
   const posts = [];
   axios.post = async (url, body) => { posts.push([url, body.text]); return { data: {} }; };
   try {
     delete process.env.GOOGLE_CHAT;
-    process.env.EB_CHAT_URL = "https://chat.example/eb";
-    process.env.LICENSE_CHAT_URL = "https://chat.example/license";
+    process.env.RENTAL_EXECUTIVE_URL = "https://chat.example/rexec";
     assert.deepStrictEqual(await postChat("eb", "hello eb"), { sent: true });
     assert.deepStrictEqual(await postChat("license", async () => "hello license"), { sent: true });
-    assert.deepStrictEqual(posts, [["https://chat.example/eb", "hello eb"], ["https://chat.example/license", "hello license"]]);
+    assert.deepStrictEqual(posts, [["https://chat.example/rexec", "hello eb"], ["https://chat.example/rexec", "hello license"]]);
 
-    delete process.env.EB_CHAT_URL;
+    delete process.env.RENTAL_EXECUTIVE_URL;
     assert.deepStrictEqual(await postChat("eb", "x"), { sent: false, skipped: true });
     process.env.GOOGLE_CHAT = "off";
     assert.deepStrictEqual(await postChat("license", "x"), { sent: false, skipped: true });
@@ -117,6 +119,7 @@ test("CH3 routing: EB → EB_CHAT_URL, License → LICENSE_CHAT_URL; skipped whe
 
     // a failing webhook never throws
     delete process.env.GOOGLE_CHAT;
+    process.env.RENTAL_EXECUTIVE_URL = "https://chat.example/rexec";
     axios.post = async () => { throw Object.assign(new Error("boom"), { response: { status: 500 } }); };
     assert.deepStrictEqual(await postChat("license", "x"), { sent: false });
   } finally {

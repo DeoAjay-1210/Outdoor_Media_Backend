@@ -5,6 +5,8 @@ const H = require("../../../utils/licenseFlowHelpers");
 const { badRequest, isSent, isId, round2, userIdOf, ROLE_NAMES, ACTION_LABELS } = H;
 
 const EB_ROLE = 7; // License & EB Executive
+const RENTAL_EXECUTIVE_ROLE = 1; // ✅ NEW — Rental Executive: same EB flow as the License & EB Executive
+const EB_EDITOR_ROLES = [EB_ROLE, RENTAL_EXECUTIVE_ROLE]; // ✅ NEW — who can create / edit / request in the EB flow
 const CMD_ROLE = 3;
 const RENTAL_MANAGER_ROLE = 2;
 const EB_BILL_CMD_LIMIT = 5000; // bill amount ≥ this → CMD, below → Rental Manager
@@ -18,6 +20,8 @@ const EB_DOCUMENTS = {
   applicantIdCopyPDF: "Copy of Applicant ID",
   gstCertificatePDF: "GST Registration Certificate",
 };
+// ✅ NEW — optional application documents (all others are mandatory)
+const OPTIONAL_EB_DOCUMENTS = new Set(["gstCertificatePDF"]);
 const IMAGE_KEYS = new Set(["applicantPhoto", "meterPhoto"]);
 
 const EB_STATUS_TYPES = {
@@ -87,6 +91,18 @@ const readFaceIds = (body) => {
   return ids;
 };
 
+// ✅ NEW — Connection / Supply Type (replaces Category of Supply + Tariff Applied)
+const SUPPLY_TYPES = ["Temporary Connection", "Permanent Connection", "Commercial Supply", "Industrial Supply", "Construction Purpose", "Other"];
+/** supplyType: one of SUPPLY_TYPES (label, or its number 1-6); not sent → undefined */
+const readSupplyType = (body) => {
+  if (!isSent(body?.supplyType)) return undefined;
+  const raw = String(body.supplyType).trim();
+  const n = Number(raw);
+  const v = Number.isInteger(n) && n >= 1 && n <= SUPPLY_TYPES.length ? SUPPLY_TYPES[n - 1] : SUPPLY_TYPES.find((t) => t.toLowerCase() === raw.toLowerCase());
+  if (!v) throw badRequest(`supplyType must be one of ${SUPPLY_TYPES.join(", ")}`);
+  return v;
+};
+
 /** phase 1 / 3; not sent → undefined */
 const readPhase = (body) => {
   if (!isSent(body?.phase)) return undefined;
@@ -95,25 +111,73 @@ const readPhase = (body) => {
   return p;
 };
 
-/** advance { payeeName, payeePhone, amount } (object / JSON string); not sent → undefined */
+/** advance { payeeName, payeePhone, amount, totalAmount? } (object / JSON string); not sent → undefined
+ *  ✅ NEW — totalAmount: the full EB amount known at advance time (e.g. 50000 total, 10000 advance); ≥ amount */
 const readAdvance = (body) => {
   const raw = H.readJson(body, "advance");
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw badRequest("advance must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\",\"amount\":10000}");
   const payeeName = String(raw.payeeName ?? "").trim();
   if (!payeeName) throw badRequest("payeeName is required");
-  return { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
+  const out = { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
+  if (isSent(raw.totalAmount) && String(raw.totalAmount).trim() !== "") {
+    out.totalAmount = readPositive(raw.totalAmount, "totalAmount");
+    if (out.totalAmount < out.amount) throw badRequest("totalAmount must be greater than or equal to the advance amount");
+  }
+  return out;
+};
+
+/**
+ * ✅ NEW — percentage split of the balance (advance sent with a totalAmount):
+ * balance due = totalAmount − advance; items [{ name, percent }] must add up to exactly 100 %.
+ * amount of each item = due × percent / 100 (2 decimals); the last item takes the rounding difference,
+ * so Σ amounts = due exactly (never more).
+ */
+const splitByPercent = (items, due) => {
+  const seen = new Set();
+  const rows = items.map((it, i) => {
+    const name = String(it?.name ?? "").trim();
+    if (!name) throw badRequest(`Item ${i + 1}: name is required`);
+    const percent = Number(it?.percent);
+    if (!isSent(it?.percent) || !Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      throw badRequest(`Item ${i + 1}: percent must be greater than 0 and at most 100`);
+    }
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw badRequest(`Duplicate item name: ${name}`);
+    seen.add(key);
+    return { name, percent: round2(percent) };
+  });
+  const sum = round2(rows.reduce((s, r) => s + r.percent, 0));
+  if (sum !== 100) throw badRequest(`Percentages must add up to 100% (now ${sum}%)`);
+  let used = 0;
+  return rows.map((r, i) => {
+    const amount = i === rows.length - 1 ? round2(due - used) : round2((due * r.percent) / 100);
+    used = round2(used + amount);
+    return { ...r, amount };
+  });
 };
 
 /**
  * balance: payee { payeeName, payeePhone } + items [{ name, amount }] (objects / JSON strings).
  * Not sent (neither payee nor items) → undefined. total = Σ items, balance = total − advancePaid.
+ * ✅ NEW — advanceTotal > 0 (advance sent with a totalAmount): items [{ name, percent }] split
+ * balance = advanceTotal − advancePaid (see splitByPercent); total = advanceTotal.
  */
-const readBalance = (body, advancePaid = 0) => {
+const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
   const payee = H.readJson(body, "payee");
   const items = H.readJson(body, "items");
   if (payee === undefined && items === undefined) return undefined;
   if (!Array.isArray(items) || !items.length) throw badRequest("Add at least one item");
+  if (advanceTotal > 0) {
+    const due = round2(advanceTotal - advancePaid);
+    if (!(due > 0)) throw badRequest("Nothing left to pay — the advance covers the total amount");
+    const split = splitByPercent(items, due);
+    if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
+    const payeeName = String(payee.payeeName ?? "").trim();
+    if (!payeeName) throw badRequest("payeeName is required");
+    const payeePhone = readPhone(payee.payeePhone, "payeePhone");
+    return { payeeName, payeePhone, items: split, totalAmount: round2(advanceTotal), advancePaid: round2(advancePaid), balanceAmount: due };
+  }
   const seen = new Set();
   const clean = items.map((it, i) => {
     const name = String(it?.name ?? "").trim();
@@ -159,9 +223,10 @@ const checkConnection = (c) => {
 };
 
 // ── approval ─────────────────────────────────────────────────
-/** steps on submit: role 7 Approved (submitter) → approver Pending */
+/** steps on submit: submitter (role 7 / ✅ 1) Approved → approver Pending */
+const submitterRole = (user) => (EB_EDITOR_ROLES.includes(Number(user?.userType)) ? Number(user.userType) : EB_ROLE); // ✅ NEW
 const submitSteps = (user, at, approverRole = CMD_ROLE) => [
-  { role: EB_ROLE, roleName: ROLE_NAMES[EB_ROLE], status: "Approved", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
+  { role: submitterRole(user), roleName: ROLE_NAMES[submitterRole(user)], status: "Approved", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
   { role: approverRole, roleName: ROLE_NAMES[approverRole], status: "Pending", by: "", byUserId: null, at: null, remark: "" },
 ];
 const historyEntry = H.historyEntry;
@@ -273,8 +338,9 @@ const DAY_MS = 86400000;
 const billDaysOf = (from, to) => Math.round((new Date(to) - new Date(from)) / DAY_MS) + 1;
 
 module.exports = {
-  EB_ROLE, CMD_ROLE, RENTAL_MANAGER_ROLE, EB_BILL_CMD_LIMIT, ENTRY_TYPES, EB_DOCUMENTS, EB_STATUS_TYPES, ROLE_NAMES, ACTION_LABELS,
-  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, balanceTotals,
+  SUPPLY_TYPES, readSupplyType, OPTIONAL_EB_DOCUMENTS, // ✅ NEW
+  EB_ROLE, RENTAL_EXECUTIVE_ROLE, EB_EDITOR_ROLES, CMD_ROLE, RENTAL_MANAGER_ROLE, EB_BILL_CMD_LIMIT, ENTRY_TYPES, EB_DOCUMENTS, EB_STATUS_TYPES, ROLE_NAMES, ACTION_LABELS,
+  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, splitByPercent, balanceTotals,
   CONNECTION_KEYS, readConnection, checkConnection,
   submitSteps, decide, resubmit, newBlock,
   ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,

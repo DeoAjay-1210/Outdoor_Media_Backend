@@ -18,6 +18,19 @@ const EB_BILL_MAIL_TYPE = "ebbillapproval";
 const DEFAULT_EB_BILL_MAIL_URL = "https://adinndigital.com/api/outdoormedia/ebBillManager.php";
 const plain = (d) => (d && d.toObject ? d.toObject() : d ? { ...d } : null);
 
+/** ✅ NEW — the bill just before this one on the same line (latest bill to date before this bill's from date;
+ *  rejected bills skipped); null on the line's first bill */
+function previousBillOf(line, bill) {
+  const d = plain(line);
+  const b = plain(bill);
+  const from = new Date(b?.billFromDate).getTime();
+  if (!Number.isFinite(from)) return null;
+  return (d?.bills || [])
+    .map((x) => plain(x))
+    .filter((x) => x && String(x._id) !== String(b._id) && x.status !== "Rejected" && new Date(x.billToDate).getTime() < from)
+    .sort((x, y) => new Date(y.billToDate) - new Date(x.billToDate))[0] || null;
+}
+
 /** mail payload of an approved bill of a line */
 function buildEbBillMailPayload({ line, bill }) {
   const d = plain(line);
@@ -25,6 +38,7 @@ function buildEbBillMailPayload({ line, bill }) {
   const faces = (d.faces || []).map((f) => ({ mediaCode: f.mediaCode || "", mediaName: f.mediaName || "", mediaType: f.mediaType || "", location: f.location || "" }));
   const first = (d.faces || [])[0] || {};
   const approverStep = (b.approvalSteps || []).find((s) => Number(s.role) === Number(b.approvalRole)) || {};
+  const prev = previousBillOf(d, b); // ✅ NEW — previous meter photo (from the 2nd bill on)
   return {
     mailtype: EB_BILL_MAIL_TYPE,
     ...recipientFields("eb"),
@@ -54,6 +68,10 @@ function buildEbBillMailPayload({ line, bill }) {
         amount: Number(b.amount || 0),
         remark: b.remark || "",
         meterPhoto: b.meterPhoto?.filePath || "",
+        // ✅ NEW — previous bill's meter photo + period ("" on the first bill → only the current photo goes)
+        previousMeterPhoto: prev?.meterPhoto?.filePath || "",
+        previousBillFromDate: prev ? fmtDate(prev.billFromDate) : "",
+        previousBillToDate: prev ? fmtDate(prev.billToDate) : "",
       },
       approvedByRole: E.ROLE_NAMES[b.approvalRole] || "", // "Rental Manager" / "CMD"
       approvalRemark: approverStep.remark || "",
@@ -80,4 +98,4 @@ async function sendEbBillMail(input) {
   }
 }
 
-module.exports = { sendEbBillMail, buildEbBillMailPayload, EB_BILL_MAIL_TYPE };
+module.exports = { sendEbBillMail, buildEbBillMailPayload, previousBillOf, EB_BILL_MAIL_TYPE };

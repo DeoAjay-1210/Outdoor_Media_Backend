@@ -1,9 +1,9 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — Google Chat messages of the License & EB flows.
-// Webhook URLs (.env): EB_CHAT_URL (EB space), LICENSE_CHAT_URL (License space),
+// Webhook URLs (.env): RENTAL_EXECUTIVE_URL (EB + License steps → Rental Executive space),
 // CMD_URL (CMD space) and RENTAL_MANAGER_URL (Rental Manager space) — same keys as the rental chat.
 // Requests waiting for approval go to the approver space (CMD / Rental Manager);
-// approve / reject and the other steps go to the EB / License space.
+// approve / reject and the other steps go to the Rental Executive space.
 // GOOGLE_CHAT=off stops these too (same master switch as the rental chat).
 // A space whose URL is not set is skipped. Fire-and-forget: never throws, never
 // awaited by the API, so a chat failure never affects the request.
@@ -12,7 +12,7 @@
 const axios = require("axios");
 const { fmtDate, fmtDateTime } = require("./licenseFlowHelpers");
 
-const CHAT_URL_KEYS = { eb: "EB_CHAT_URL", license: "LICENSE_CHAT_URL", cmd: "CMD_URL", manager: "RENTAL_MANAGER_URL" };
+const CHAT_URL_KEYS = { eb: "RENTAL_EXECUTIVE_URL", license: "RENTAL_EXECUTIVE_URL", /* ✅ CHANGED — EB + License steps → Rental Executive space */ cmd: "CMD_URL", manager: "RENTAL_MANAGER_URL" };
 
 const isGoogleChatOn = () => !["off", "false", "0", "no"].includes(String(process.env.GOOGLE_CHAT || "on").trim().toLowerCase());
 const chatUrlOf = (space) => (isGoogleChatOn() ? String(process.env[CHAT_URL_KEYS[space]] || "").trim() : "");

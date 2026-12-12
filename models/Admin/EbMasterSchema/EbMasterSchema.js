@@ -113,6 +113,10 @@ const EbMasterSchema = new mongoose.Schema(
           address: { type: String, trim: true, default: "" },
           applicationDate: { type: Date, default: null },
           applicationReferenceNo: { type: String, trim: true, default: "" },
+          // ✅ NEW — Connection / Supply Type (Temporary Connection / Permanent Connection / Commercial Supply /
+          // Industrial Supply / Construction Purpose / Other) — replaces Category of Supply + Tariff Applied
+          supplyType: { type: String, trim: true, default: "" },
+          // old fields — no longer used by the app; kept only so the saved values of older lines are not lost
           categoryOfSupply: { type: String, trim: true, default: "" },
           tariffApplied: { type: String, trim: true, default: "" },
           loadApplied: { type: String, trim: true, default: "" },
@@ -156,7 +160,8 @@ const EbMasterSchema = new mongoose.Schema(
 
     // Step 4–5 — advance (one person) → CMD
     advanceRequest: {
-      type: new mongoose.Schema({ ...requestFields(), amount: { type: Number, default: 0 } }, { _id: false }),
+      // ✅ CHANGED — + totalAmount (full EB amount known at advance time; amount = the advance part of it)
+      type: new mongoose.Schema({ ...requestFields(), amount: { type: Number, default: 0 }, totalAmount: { type: Number, default: 0 } }, { _id: false }),
       default: null,
     },
 
@@ -166,7 +171,8 @@ const EbMasterSchema = new mongoose.Schema(
         {
           ...requestFields(),
           items: {
-            type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 } }, { _id: false })],
+            // ✅ CHANGED — + percent (share of the balance when it is split by percentage; 0 = amount entered directly)
+            type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 }, percent: { type: Number, default: 0 } }, { _id: false })],
             default: [],
           },
           totalAmount: { type: Number, default: 0 }, // Σ items
