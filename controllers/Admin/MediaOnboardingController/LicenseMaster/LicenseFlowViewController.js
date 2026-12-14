@@ -385,6 +385,7 @@ const listLicenseApplications = async (req, res) => {
       licenseStatusTypeCounts,
       tabCounts, // ✅ NEW
       filterOptions, // ✅ NEW
+      otherAmountMode: H.otherAmountMode(), // ✅ NEW — env LICENSE_OTHER_AMOUNT_MODE (1 / 2 / 3): Other Amount fields
       list: pageRows.map(({ _src, _years, ...row }) => row), // ✅ CHANGED — basic row only (+ mediaType / state)
     }, 200);
   } catch (error) {
@@ -444,7 +445,7 @@ const getLicenseApplicationDetail = async (req, res) => {
       throw badRequest("licenseApplicationId, licenseId or mediaDetailId is required");
     }
     const data = await buildFaceDetail(mediaDetailId, app, "No license application found for this face");
-    return successResponse(res, "License application detail fetched successfully", data, 200);
+    return successResponse(res, "License application detail fetched successfully", { ...data, otherAmountMode: H.otherAmountMode() }, 200);
   } catch (error) {
     return fail(res, error);
   }
@@ -508,10 +509,24 @@ const getLicenseApplicationDetailById = async (req, res) => {
       mediaDetailId = lic ? lic.mediaDetailId : id;
     }
     const data = await buildFaceDetail(mediaDetailId, app, "No license application found for this id");
-    return successResponse(res, "License application detail fetched successfully", data, 200);
+    return successResponse(res, "License application detail fetched successfully", { ...data, otherAmountMode: H.otherAmountMode() }, 200);
   } catch (error) {
     return fail(res, error);
   }
 };
 
-module.exports = { lookups, listLicenseApplications, getLicenseApplicationDetail, getLicenseApplicationDetailById, faceStage, buildTimeline, licenseStatusTypeOf, LICENSE_STATUS_TYPES };
+module.exports = {
+  lookups,
+  listLicenseApplications,
+  getLicenseApplicationDetail,
+  getLicenseApplicationDetailById,
+  faceStage,
+  buildTimeline,
+  licenseStatusTypeOf,
+  LICENSE_STATUS_TYPES,
+  // ✅ NEW — shared with the License Excel (same face grouping as the list)
+  faceInfoOf,
+  newerApp,
+  isRenewalOpen,
+  APPLICATION_TYPE_NAMES,
+};

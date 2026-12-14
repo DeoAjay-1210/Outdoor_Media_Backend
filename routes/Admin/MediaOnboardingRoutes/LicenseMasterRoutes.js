@@ -19,6 +19,10 @@ const {
   getLicenseApplicationDetail,
   getLicenseApplicationDetailById,
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowViewController");
+const {
+  listDistributionNames,
+  saveDistributionName,
+} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseDistributionNameController");
 
 // PDFs (5 MB): application documents → licenseApplication; others → own folders
 const { upload, processFile } = createUploader(
@@ -43,5 +47,12 @@ router.post("/license-issue", protect, ...withFiles, issueLicense);
 router.post("/license-application-list", protect, listLicenseApplications);
 router.post("/license-application-detail", protect, getLicenseApplicationDetail);
 router.get("/license-application-detail/:id", protect, getLicenseApplicationDetailById); // ✅ NEW — full data of one face
+// ✅ NEW — License Excel: License Details + Year-wise Amounts (fromYear / toYear "2026-2027")
+const { downloadLicenseExcel } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseExcelController");
+router.get("/license-excel", protect, downloadLicenseExcel);
+router.post("/license-excel", protect, downloadLicenseExcel);
+// ✅ NEW — saved person names of the "Other Amount" distribution
+router.post("/license-distribution-name-list", protect, listDistributionNames);
+router.post("/license-distribution-name", protect, saveDistributionName);
 
 module.exports = router;

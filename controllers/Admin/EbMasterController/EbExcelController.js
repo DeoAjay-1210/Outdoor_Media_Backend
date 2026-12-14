@@ -154,7 +154,8 @@ const S = {
 const STATUS_COLOR = { Approved: "38761D", Pending: "C55A11", Rejected: "C00000" };
 
 /** one styled sheet: rows = [{ kind, cells }], amountCols / centerCols / linkCol by column index */
-function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols = [], centerCols = [], statusCol = -1, linkCol = -1, freezeCols = 1 }) {
+// ✅ CHANGED — linkTip / statusColors: shared with the License Excel
+function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols = [], centerCols = [], statusCol = -1, linkCol = -1, freezeCols = 1, linkTip = "Open meter photo", statusColors = STATUS_COLOR }) {
   const LAST = head.length - 1;
   const blank = (first) => [first, ...Array(LAST).fill("")];
   const aoa = [blank(title), blank(period), blank(note), head];
@@ -177,9 +178,9 @@ function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols
       else if (k === "total0" || k === "total1") ws[addr].s = S.total(k === "total0");
       else if (k === "data") {
         ws[addr].s = { border: LINE, alignment: { vertical: "center", wrapText: c !== linkCol, horizontal: center.has(c) ? "center" : "left" } };
-        if (c === statusCol) ws[addr].s.font = { bold: true, color: { rgb: STATUS_COLOR[aoa[r][c]] || "000000" } };
+        if (c === statusCol) ws[addr].s.font = { bold: true, color: { rgb: statusColors[aoa[r][c]] || "000000" } };
         if (c === linkCol && aoa[r][c] && aoa[r][c] !== "-") {
-          ws[addr].l = { Target: aoa[r][c], Tooltip: "Open meter photo" };
+          ws[addr].l = { Target: aoa[r][c], Tooltip: linkTip };
           ws[addr].s.font = { color: { rgb: "0563C1" }, underline: true };
         }
       }
@@ -297,4 +298,5 @@ const downloadEbExcel = async (req, res) => {
   }
 };
 
-module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, monthName, monthKeyOf };
+// ✅ CHANGED — styledSheet / dash / day / dayTime / round2 shared with the License Excel
+module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, monthName, monthKeyOf, styledSheet, dash, day, dayTime, round2 };

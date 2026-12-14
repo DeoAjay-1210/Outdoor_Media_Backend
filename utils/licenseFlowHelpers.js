@@ -64,6 +64,14 @@ const readDate = (body, key) => {
   return d;
 };
 
+/** ✅ NEW — a readDate() value must not be after today (IST) */
+const assertNotFutureDate = (d, key) => {
+  if (!d) return;
+  const n = nowIST();
+  const todayUtcMidnight = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate());
+  if (d.getTime() > todayUtcMidnight) throw badRequest(`${key} cannot be a future date`);
+};
+
 /** action: 1 approve / 2 reject (number or numeric string) */
 const readAction = (body) => {
   const a = Number(body?.action);
@@ -125,7 +133,7 @@ const readFinancialYearAmounts = (body) => {
   const keys = Object.keys(raw);
   if (!keys.length) throw badRequest("financialYearAmounts is required");
   if (keys.length > 3) throw badRequest("financialYearAmounts: max 3 years");
-  return keys
+  const rows = keys
     .map((k) => {
       const year = String(k).trim();
       const m = FY_KEY.exec(year);
@@ -135,6 +143,13 @@ const readFinancialYearAmounts = (body) => {
       return { year, amount: round2(amount) };
     })
     .sort((a, b) => a.year.localeCompare(b.year));
+  // ✅ NEW — years must be consecutive (e.g. 2025-2026, 2026-2027, 2027-2028)
+  for (let i = 1; i < rows.length; i++) {
+    if (Number(rows[i].year.slice(0, 4)) !== Number(rows[i - 1].year.slice(0, 4)) + 1) {
+      throw badRequest("financialYearAmounts: years must be consecutive financial years");
+    }
+  }
+  return rows;
 };
 /** [{ year, amount }] → { "2026-2027": 20000 } */
 const toYearObject = (rows) => {
@@ -147,11 +162,29 @@ const toYearObject = (rows) => {
 
 // ── other amounts ────────────────────────────────────────────
 /**
- * [{ name, phoneNumber, amount, distribution: [{ name, amount }] }] → cleaned; not sent → undefined.
- * name + amount > 0 required; phoneNumber optional (10 digits); distribution optional,
- * its total must equal the person's amount.
+ * ✅ NEW — Other Amount fields mode, from env LICENSE_OTHER_AMOUNT_MODE (default 1):
+ *   1  person: name, phoneNumber, amount (total), percentage + personAmount (own share);
+ *      distribution: name, percentage, amount
+ *   2  person: name, phoneNumber, amount (total);  distribution: name, percentage, amount
+ *   3  person: name, phoneNumber, amount (total);  distribution: name only
  */
-const readOtherAmounts = (body) => {
+const OTHER_AMOUNT_MODES = [1, 2, 3];
+const otherAmountMode = () => {
+  const m = Number(process.env.LICENSE_OTHER_AMOUNT_MODE);
+  return OTHER_AMOUNT_MODES.includes(m) ? m : 1;
+};
+
+/**
+ * [{ name, phoneNumber, amount, percentage, personAmount, distribution: [{ name, percentage, amount }] }]
+ * → cleaned per [mode] (default: env mode); not sent → undefined.
+ * Every entry: name + amount (total) > 0, phoneNumber optional (10 digits), unique distribution names.
+ * Mode 1: person share (percentage / personAmount; no distribution → 100% / total) + distribution
+ *         amounts must not exceed the total (nor 100%).
+ * Mode 2: distribution amounts must not exceed the total (nor 100%); no person share.
+ * Mode 3: distribution = names only.
+ * Each entry keeps the `mode` it was saved with, so screens show it correctly later.
+ */
+const readOtherAmounts = (body, mode = otherAmountMode()) => {
   const raw = readJson(body, "otherAmounts");
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) throw badRequest("otherAmounts must be an array");
@@ -159,22 +192,71 @@ const readOtherAmounts = (body) => {
     const label = `otherAmounts[${i}]`;
     const name = String(p?.name ?? "").trim();
     const amount = Number(p?.amount);
-    if (!name || !Number.isFinite(amount) || amount <= 0) throw badRequest(`${label}: name and amount are required`);
+    if (!name || !Number.isFinite(amount) || amount <= 0) throw badRequest(`${label}: name and total amount are required`);
     const phoneNumber = String(p?.phoneNumber ?? "").trim();
     if (phoneNumber && !/^\d{10}$/.test(phoneNumber)) throw badRequest(`${label}: phoneNumber must be 10 digits`);
+    const total = round2(amount);
     const distRaw = p?.distribution ?? [];
     if (!Array.isArray(distRaw)) throw badRequest(`${label}: distribution must be an array`);
+
     const distribution = distRaw.map((d, j) => {
+      const dLabel = `${label}.distribution[${j}]`;
       const dName = String(d?.name ?? "").trim();
+      if (!dName) throw badRequest(`${dLabel}: name is required`);
+      if (mode === 3) return { name: dName, percentage: 0, amount: 0 }; // names only
       const dAmount = Number(d?.amount);
-      if (!dName || !Number.isFinite(dAmount) || dAmount <= 0) throw badRequest(`${label}.distribution[${j}]: name and amount are required`);
-      return { name: dName, amount: round2(dAmount) };
+      if (!Number.isFinite(dAmount) || dAmount <= 0) throw badRequest(`${dLabel}: name and amount are required`);
+      if (round2(dAmount) > total) throw badRequest(`${dLabel}: amount cannot be more than ${total}`);
+      let percentage = 0;
+      if (isSent(d?.percentage)) {
+        percentage = Number(d.percentage);
+        if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) throw badRequest(`${dLabel}: percentage must be 0 to 100`);
+      }
+      return { name: dName, percentage: round2(percentage), amount: round2(dAmount) };
     });
-    if (distribution.length) {
-      const total = round2(distribution.reduce((s, d) => s + d.amount, 0));
-      if (total !== round2(amount)) throw badRequest(`${label}: distribution total (${total}) must equal amount (${round2(amount)})`);
+    // the same person cannot be added twice to a distribution
+    const seen = new Set();
+    distribution.forEach((d) => {
+      const key = d.name.toLowerCase();
+      if (seen.has(key)) throw badRequest(`${label}: "${d.name}" is added more than once in the distribution`);
+      seen.add(key);
+    });
+
+    // person's own share — mode 1 only
+    let personAmount = 0;
+    let percentage = 0;
+    if (mode === 1) {
+      if (isSent(p?.personAmount)) {
+        personAmount = Number(p.personAmount);
+        if (!Number.isFinite(personAmount) || personAmount < 0) throw badRequest(`${label}: personAmount must be 0 or more`);
+        personAmount = round2(personAmount);
+      } else {
+        personAmount = distribution.length ? 0 : total; // no distribution → the whole amount
+      }
+      if (personAmount > total) throw badRequest(`${label}: personAmount cannot be more than the total amount (${total})`);
+      if (!distribution.length && personAmount <= 0) throw badRequest(`${label}: personAmount is required when there is no distribution`);
+      if (isSent(p?.percentage)) {
+        percentage = Number(p.percentage);
+        if (!Number.isFinite(percentage) || percentage < 0 || percentage > 100) throw badRequest(`${label}: percentage must be 0 to 100`);
+        percentage = round2(percentage);
+      } else {
+        percentage = total > 0 ? round2((personAmount / total) * 100) : 0;
+      }
     }
-    return { name, phoneNumber, amount: round2(amount), distribution };
+
+    if (mode !== 3) {
+      const allocated = round2(personAmount + distribution.reduce((s, d) => s + d.amount, 0));
+      if (allocated > total) {
+        throw badRequest(
+          mode === 1
+            ? `${label}: person amount + distribution (${allocated}) cannot be more than the total amount (${total})`
+            : `${label}: distribution total (${allocated}) cannot be more than the total amount (${total})`,
+        );
+      }
+      const pctTotal = round2(percentage + distribution.reduce((s, d) => s + d.percentage, 0));
+      if (pctTotal > 100) throw badRequest(`${label}: percentage total (${pctTotal}%) cannot be more than 100%`);
+    }
+    return { name, phoneNumber, amount: total, percentage, personAmount, distribution, mode };
   });
 };
 
@@ -292,7 +374,7 @@ const fmtDateTime = (d) => {
 module.exports = {
   nowIST, round2, escapeRegex, badRequest, forbidden, notFound, isId, userIdOf, isSent,
   LICENSE_EB_ROLE, CMD_ROLE, ROLE_NAMES, ACTION_LABELS, APPLICATION_TYPES, APPLICATION_DOCUMENTS,
-  readAmount, readText, readJson, readDate, readAction, pdfFromReq, plainFile,
-  readPropertyOwners, readFinancialYearAmounts, toYearObject, readOtherAmounts, readFlag, amountTotals,
+  readAmount, readText, readJson, readDate, assertNotFutureDate, readAction, pdfFromReq, plainFile,
+  readPropertyOwners, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
   submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
 };

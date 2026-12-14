@@ -56,11 +56,25 @@ const otherAmountSchema = new mongoose.Schema(
   {
     name: { type: String, trim: true, default: "" },
     phoneNumber: { type: String, trim: true, default: "" },
-    amount: { type: Number, default: 0 },
+    amount: { type: Number, default: 0 }, // total amount of the entry
+    percentage: { type: Number, default: 0 }, // ✅ NEW — person's own share (% of amount)
+    personAmount: { type: Number, default: 0 }, // ✅ NEW — person's own share (₹)
     distribution: {
-      type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 } }, { _id: false })],
+      type: [
+        new mongoose.Schema(
+          {
+            name: { type: String, trim: true, default: "" },
+            percentage: { type: Number, default: 0 }, // ✅ NEW — % of the person's amount (0 = entered as amount)
+            amount: { type: Number, default: 0 },
+          },
+          { _id: false },
+        ),
+      ],
       default: [],
     },
+    // ✅ NEW — Other Amount fields mode the entry was saved with (env LICENSE_OTHER_AMOUNT_MODE):
+    // 1 person share + distribution % / amount, 2 distribution % / amount, 3 distribution names only
+    mode: { type: Number, enum: [1, 2, 3], default: 1 },
   },
   { _id: false },
 );

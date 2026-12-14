@@ -19,6 +19,7 @@ const { successResponse, errorResponse } = require("../../../../utils/response")
 const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
 const { sendLicenseCmdMail } = require("./licenseCmdMail");
 const { notifyLicenseChat } = require("./licenseChat"); // ✅ NEW — Google Chat (License space)
+const { rememberDistributionNames } = require("./LicenseDistributionNameController"); // ✅ NEW — saved distribution names
 const H = require("../../../../utils/licenseFlowHelpers");
 
 const { nowIST, round2, badRequest, forbidden, notFound, isId, isSent, userIdOf, LICENSE_EB_ROLE, CMD_ROLE, APPLICATION_DOCUMENTS } = H;
@@ -283,7 +284,10 @@ const readExistingLicenseFields = (req) => {
   const receiptNumber = H.readText(body, "receiptNumber");
   if (receiptNumber !== undefined) receipt.receiptNumber = receiptNumber;
   const receiptDate = H.readDate(body, "receiptDate");
-  if (receiptDate !== undefined) receipt.receiptDate = receiptDate;
+  if (receiptDate !== undefined) {
+    H.assertNotFutureDate(receiptDate, "receiptDate"); // ✅ NEW — up to today only
+    receipt.receiptDate = receiptDate;
+  }
   const receiptPDF = H.pdfFromReq(req, "receiptPDF");
   if (receiptPDF !== undefined) receipt.receiptPDF = receiptPDF;
   return { license: out, receipt };
@@ -577,6 +581,15 @@ const saveLicenseApplication = async (req, res) => {
     if (!isSent(body.applicationAmount)) throw badRequest("applicationAmount is required");
     if (!fields.propertyOwners) throw badRequest("propertyOwners: at least one name is required");
     if (!fields.noOfYears) throw badRequest("noOfYears must be 1, 2 or 3");
+    // ✅ NEW — New (1) / Existing (3): dimensions and every application document are mandatory
+    if ([1, 3].includes(type)) {
+      ["length", "breadth", "width"].forEach((k) => {
+        if (!(Number(fields[k]) > 0)) throw badRequest(`${k} is required`);
+      });
+      Object.entries(APPLICATION_DOCUMENTS).forEach(([k, label]) => {
+        if (!documents[k]) throw badRequest(`${label} PDF (${k}) is required`);
+      });
+    }
 
     const media = await MediaOnboarding.findById(mediaId, "mediaDetails").lean();
     if (!media) throw notFound("Media not found");
@@ -762,6 +775,7 @@ const saveLicenseApplicationReceipt = async (req, res) => {
     if (!receiptPDF) throw badRequest("receiptPDF is required");
     const receiptDate = H.readDate(body, "receiptDate");
     if (!receiptDate) throw badRequest("receiptDate is required");
+    H.assertNotFutureDate(receiptDate, "receiptDate"); // ✅ NEW — up to today only
     const now = nowIST();
     doc.receipt = {
       receiptNumber: H.readText(body, "receiptNumber") || "",
@@ -826,6 +840,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       }
       const resubmitted = H.applyResubmit(doc, user, now, remark ?? "", changedFields);
       await doc.save();
+      if (changedFields.includes("otherAmounts")) rememberDistributionNames(doc.otherAmounts, user); // ✅ NEW
       if (resubmitted) notifyLicenseChat("amount", { request: doc, resubmitted: true, changedFields });
       return successResponse(
         res,
@@ -901,6 +916,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       updatedBy: user?.userName || "",
       updatedAt: now,
     });
+    rememberDistributionNames(doc.otherAmounts, user); // ✅ NEW
     notifyLicenseChat("amount", { request: doc });
     return successResponse(res, "License amount request sent for CMD approval", toAmountResponse(doc), 200);
   } catch (error) {
