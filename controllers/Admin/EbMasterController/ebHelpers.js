@@ -132,8 +132,10 @@ const readAdvance = (body) => {
  * balance due = totalAmount − advance; items [{ name, percent }] must add up to exactly 100 %.
  * amount of each item = due × percent / 100 (2 decimals); the last item takes the rounding difference,
  * so Σ amounts = due exactly (never more).
+ * ✅ NEW — reservedPercent: the Payment Receiver's own share; receiver + items must add up to 100 %,
+ * the receiver's amount (due × reservedPercent / 100) is kept out of the items.
  */
-const splitByPercent = (items, due) => {
+const splitByPercent = (items, due, reservedPercent = 0) => {
   const seen = new Set();
   const rows = items.map((it, i) => {
     const name = String(it?.name ?? "").trim();
@@ -147,11 +149,13 @@ const splitByPercent = (items, due) => {
     seen.add(key);
     return { name, percent: round2(percent) };
   });
-  const sum = round2(rows.reduce((s, r) => s + r.percent, 0));
+  const reserved = round2(Number(reservedPercent) || 0);
+  const sum = round2(rows.reduce((s, r) => s + r.percent, 0) + reserved);
   if (sum !== 100) throw badRequest(`Percentages must add up to 100% (now ${sum}%)`);
+  const reservedAmount = round2((due * reserved) / 100);
   let used = 0;
   return rows.map((r, i) => {
-    const amount = i === rows.length - 1 ? round2(due - used) : round2((due * r.percent) / 100);
+    const amount = i === rows.length - 1 ? round2(due - reservedAmount - used) : round2((due * r.percent) / 100);
     used = round2(used + amount);
     return { ...r, amount };
   });
@@ -171,12 +175,24 @@ const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
   if (advanceTotal > 0) {
     const due = round2(advanceTotal - advancePaid);
     if (!(due > 0)) throw badRequest("Nothing left to pay — the advance covers the total amount");
-    const split = splitByPercent(items, due);
     if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
+    // ✅ NEW — payee.payeePercent: the receiver's own share (optional, 0 – below 100); receiver + items = 100 %
+    let payeePercent = 0;
+    if (isSent(payee.payeePercent) && String(payee.payeePercent).trim() !== "") {
+      payeePercent = Number(payee.payeePercent);
+      if (!Number.isFinite(payeePercent) || payeePercent < 0 || payeePercent >= 100) {
+        throw badRequest("payeePercent must be 0 or more and below 100");
+      }
+      payeePercent = round2(payeePercent);
+    }
+    const split = splitByPercent(items, due, payeePercent);
     const payeeName = String(payee.payeeName ?? "").trim();
     if (!payeeName) throw badRequest("payeeName is required");
     const payeePhone = readPhone(payee.payeePhone, "payeePhone");
-    return { payeeName, payeePhone, items: split, totalAmount: round2(advanceTotal), advancePaid: round2(advancePaid), balanceAmount: due };
+    return {
+      payeeName, payeePhone, items: split, totalAmount: round2(advanceTotal), advancePaid: round2(advancePaid), balanceAmount: due,
+      payeePercent, payeeAmount: round2((due * payeePercent) / 100), // ✅ NEW
+    };
   }
   const seen = new Set();
   const clean = items.map((it, i) => {

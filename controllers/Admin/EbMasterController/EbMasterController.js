@@ -138,6 +138,8 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       ? {
           ...requestView(d.balanceRequest),
           items: d.balanceRequest.items || [],
+          payeePercent: d.balanceRequest.payeePercent || 0, // ✅ NEW — receiver's share
+          payeeAmount: d.balanceRequest.payeeAmount || 0,
           totalAmount: d.balanceRequest.totalAmount || 0,
           advancePaid: d.balanceRequest.advancePaid || 0,
           balanceAmount: d.balanceRequest.balanceAmount || 0,
@@ -477,7 +479,13 @@ const saveEbReceipt = async (req, res) => {
     const old = plain(doc.receipt);
     const receiptPDF = E.fileFromReq(req, "receiptPDF") || old?.receiptPDF || null;
     if (!H.plainFile(receiptPDF)) throw badRequest("receiptPDF is required");
-    const receiptDate = H.readDate(body, "receiptDate") || old?.receiptDate;
+    const sentReceiptDate = H.readDate(body, "receiptDate");
+    // ✅ NEW — receipt date cannot be in the future (today = IST date)
+    if (sentReceiptDate) {
+      const today = new Date(billClock.now().getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      if (fmtIso(sentReceiptDate) > today) throw badRequest("Receipt date cannot be in the future");
+    }
+    const receiptDate = sentReceiptDate || old?.receiptDate;
     if (!receiptDate) throw badRequest("receiptDate is required");
     const now = nowIST();
     setBlock(doc, "receipt", {

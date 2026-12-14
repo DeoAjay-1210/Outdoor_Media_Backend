@@ -91,6 +91,15 @@ test("EB1 helpers: faces / balance items / advance / ifsc / bill role / status t
   assert.deepStrictEqual(sp.map((r) => r.amount), [333.3, 333.3, 333.41]);
   assert.strictEqual(Math.round(sp.reduce((t, r) => t + r.amount, 0) * 100) / 100, 1000.01);
   assert.throws(() => E.splitByPercent([{ name: "A", percent: 80 }, { name: "a", percent: 20 }], 100), /Duplicate item name: a/);
+  // ✅ NEW — Payment Receiver share: receiver + items = 100 %, receiver amount kept out of the items
+  const rb = E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 20 }, items: [{ name: "New WireMan", percent: 30 }, { name: "New AE", percent: 50 }] }, 10000, 50000);
+  assert.strictEqual(rb.payeePercent, 20);
+  assert.strictEqual(rb.payeeAmount, 8000);
+  assert.deepStrictEqual(rb.items.map((r) => r.amount), [12000, 20000]);
+  assert.strictEqual(rb.balanceAmount, 40000);
+  assert.throws(() => E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 20 }, items: [{ name: "A", percent: 20 }, { name: "B", percent: 80 }] }, 10000, 50000), /Percentages must add up to 100% \(now 120%\)/);
+  assert.throws(() => E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 100 }, items: [{ name: "A", percent: 1 }] }, 10000, 50000), /payeePercent must be 0 or more and below 100/);
+  assert.strictEqual(E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210" }, items: [{ name: "A", percent: 100 }] }, 10000, 50000).payeeAmount, 0);
   assert.throws(() => E.readConnection({ ifsc: "sbin123" }), /ifsc is invalid/);
   assert.strictEqual(E.readConnection({ ifsc: "sbin0001234" }).ifsc, "SBIN0001234");
   assert.strictEqual(E.billApprovalRole(4999), 2);

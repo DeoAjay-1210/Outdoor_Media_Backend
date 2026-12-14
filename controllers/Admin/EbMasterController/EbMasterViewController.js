@@ -196,6 +196,8 @@ const listEbConnections = async (req, res) => {
           ? {
               ...requestSummary(l.balanceRequest),
               items: l.balanceRequest.items || [],
+              payeePercent: l.balanceRequest.payeePercent || 0, // ✅ NEW — receiver's share
+              payeeAmount: l.balanceRequest.payeeAmount || 0,
               totalAmount: l.balanceRequest.totalAmount || 0,
               advancePaid: l.balanceRequest.advancePaid || 0,
               balanceAmount: l.balanceRequest.balanceAmount || 0,

@@ -64,7 +64,15 @@ function buildEbCmdMailPayload({ stage, line }) {
         ? {
             payeeName: bal.payeeName || "",
             payeePhone: bal.payeePhone || "",
-            items: (bal.items || []).map((it) => ({ name: it.name, amount: Number(it.amount || 0), percent: Number(it.percent || 0) })), // ✅ + percent
+            // ✅ CHANGED — the Payment Receiver's share (if any) is the first item, so the PHP mail shows it unchanged
+            items: [
+              ...(Number(bal.payeePercent || 0) > 0
+                ? [{ name: `${bal.payeeName || "Payment Receiver"} (Payment Receiver)`, amount: Number(bal.payeeAmount || 0), percent: Number(bal.payeePercent || 0) }]
+                : []),
+              ...(bal.items || []).map((it) => ({ name: it.name, amount: Number(it.amount || 0), percent: Number(it.percent || 0) })), // ✅ + percent
+            ],
+            payeePercent: Number(bal.payeePercent || 0), // ✅ NEW
+            payeeAmount: Number(bal.payeeAmount || 0),
             totalAmount: Number(bal.totalAmount || 0),
             advancePaid: Number(bal.advancePaid || 0),
             balanceAmount: Number(bal.balanceAmount || 0),

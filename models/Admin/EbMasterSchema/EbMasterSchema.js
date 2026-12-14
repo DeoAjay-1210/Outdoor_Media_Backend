@@ -178,6 +178,9 @@ const EbMasterSchema = new mongoose.Schema(
           totalAmount: { type: Number, default: 0 }, // Σ items
           advancePaid: { type: Number, default: 0 },
           balanceAmount: { type: Number, default: 0 }, // total − advance
+          // ✅ NEW — Payment Receiver's own share of the balance (percentage split only; 0 = none)
+          payeePercent: { type: Number, default: 0 },
+          payeeAmount: { type: Number, default: 0 },
         },
         { _id: false },
       ),

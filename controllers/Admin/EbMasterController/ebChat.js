@@ -88,7 +88,7 @@ const BUILDERS = {
     return lines(
       waitingTitle("EB Balance", resubmitted, "CMD"),
       siteLine(d),
-      `Paid To: ${val(r.payeeName)}`,
+      `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`, // ✅ + receiver's share
       "Items:",
       (r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`), // ✅ + percent
       `Total Amount: ${inr(r.totalAmount)}`,
