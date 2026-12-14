@@ -180,6 +180,22 @@ function freezeHeaderInXlsxBuffer(buf, freezeRows = 3, freezeCols = 0) {
   }
 }
 
+// ✅ NEW — Paid Date cell of the Paid sheet: unique payment dates, oldest first,
+// "21 Sep 2026, 05 Oct 2026" (dates are held in IST → read the UTC parts)
+const PAID_DATE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const formatPaidDates = (entries) => {
+  const times = [...new Set(
+    (entries || [])
+      .map((e) => new Date(e?.date || e?.paidAt || "").getTime())
+      .filter((t) => !Number.isNaN(t)),
+  )].sort((a, b) => a - b);
+  const labels = [...new Set(times.map((t) => {
+    const d = new Date(t);
+    return `${String(d.getUTCDate()).padStart(2, "0")} ${PAID_DATE_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  }))];
+  return labels.join(", ") || "-";
+};
+
 /**
  * Normalize month strings (e.g. "Aug 2026" or "August 2026") to "August 2026"
  */
@@ -447,6 +463,9 @@ const downloadRentalOOHExcel = async (req, res) => {
           row[COL_GST_REMARK] = joinRemarks([...forFace(gstRemarkRows, faceId), ...forFace(directGstRows, faceId)].map((e) => e.remark));
           return row;
         };
+        // ✅ NEW — Paid Date of this site + month (ledger, GST, outstanding, history payments)
+        const paidDatesOf = (faceId = null) =>
+          formatPaidDates([...forFace(monthLedgerEntries, faceId), ...forFace(monthGstEntries, faceId)]);
 
         const fallbackOwnerId = (owners && owners[0])
           ? String(owners[0]._id || owners[0].landOwnerMasterId || "no-owner")
@@ -709,6 +728,7 @@ const downloadRentalOOHExcel = async (req, res) => {
                 Math.round(siteRent * cityShare), Math.round(totalGst * cityShare)
              );
              setRemarks(paidRow); // ✅ NEW
+             paidRow.paidDate = paidDatesOf(); // ✅ NEW — Paid sheet only
              monthDataRows.push(paidRow);
            } else {
              mediaDetails.forEach(mDetail => {
@@ -725,6 +745,7 @@ const downloadRentalOOHExcel = async (req, res) => {
                   siteRent / faceCount, dGst
                );
                setRemarks(paidRow, mId); // ✅ NEW
+               paidRow.paidDate = paidDatesOf(mId); // ✅ NEW — Paid sheet only
                monthDataRows.push(paidRow);
              });
            }
@@ -786,6 +807,7 @@ const downloadRentalOOHExcel = async (req, res) => {
               const pays = b.payments || [];
               r[COL_RENT_REMARK] = joinRemarks(pays.filter((p) => p.type !== "gst").map((p) => p.remark));
               r[COL_GST_REMARK] = joinRemarks(pays.filter((p) => p.type === "gst" || Number(p.gstAmount || 0) > 0).map((p) => p.remark));
+              r.paidDate = formatPaidDates(pays); // ✅ NEW — Paid sheet only
               return r;
             };
             const rentPending = rent - rentPaidAmt;
@@ -840,22 +862,26 @@ const downloadRentalOOHExcel = async (req, res) => {
     const buildSheet = (title, months, unpaidOnly = false) => {
       const aoa = [];
       const merges = [];
+      // ✅ NEW — Paid sheet only: + "Paid Date" as the last column
+      const withPaidDate = !unpaidOnly;
+      const sheetLastCol = withPaidDate ? LAST_COL + 1 : LAST_COL;
+      const COL_PAID_DATE = LAST_COL + 1;
 
       aoa.push(blankRow(title));
-      merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: LAST_COL } });
+      merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: sheetLastCol } });
       aoa.push(blankRow(`Report Period: ${periodText}`));
-      merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: LAST_COL } });
+      merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: sheetLastCol } });
       // ✅ Note at the top of the sheet
       aoa.push(blankRow(NOTE_TEXT));
-      merges.push({ s: { r: noteRowIdx, c: 0 }, e: { r: noteRowIdx, c: LAST_COL } });
-      aoa.push(colHeaders);
+      merges.push({ s: { r: noteRowIdx, c: 0 }, e: { r: noteRowIdx, c: sheetLastCol } });
+      aoa.push(withPaidDate ? [...colHeaders, "Paid Date"] : colHeaders);
 
       let grandOwnerTotal = 0, grandRentalTotal = 0, grandGstTotal = 0;
 
       months.forEach(({ label, rows }) => {
         const monthHeaderIdx = aoa.length;
         aoa.push(blankRow(`🗓️ ${label.toUpperCase()}`));
-        merges.push({ s: { r: monthHeaderIdx, c: 0 }, e: { r: monthHeaderIdx, c: LAST_COL } });
+        merges.push({ s: { r: monthHeaderIdx, c: 0 }, e: { r: monthHeaderIdx, c: sheetLastCol } });
 
         let monthOwnerTotal = 0, monthRentalTotal = 0, monthGstTotal = 0;
         rows.forEach((row, idx) => {
@@ -878,11 +904,12 @@ const downloadRentalOOHExcel = async (req, res) => {
           }
           monthRentalTotal += rental;
           monthGstTotal += gst;
+          if (withPaidDate) row[COL_PAID_DATE] = row.paidDate || "-"; // ✅ NEW
         });
         aoa.push(...rows);
 
         const totalRowIdx = aoa.length;
-        aoa.push([`🏷️ ${label.toUpperCase()} TOTAL`, "", "", "", "", "", "", monthOwnerTotal, "", "", "", monthRentalTotal, monthGstTotal, monthRentalTotal + monthGstTotal, "", "" /* ✅ NEW — Rent / GST Remark */]);
+        aoa.push([`🏷️ ${label.toUpperCase()} TOTAL`, "", "", "", "", "", "", monthOwnerTotal, "", "", "", monthRentalTotal, monthGstTotal, monthRentalTotal + monthGstTotal, "", "" /* ✅ NEW — Rent / GST Remark */, ...(withPaidDate ? [""] : [])]);
         merges.push({ s: { r: totalRowIdx, c: 0 }, e: { r: totalRowIdx, c: 6 } });
         aoa.push([]);
 
@@ -892,7 +919,7 @@ const downloadRentalOOHExcel = async (req, res) => {
       });
 
       const grandTotalIdx = aoa.length;
-      aoa.push([`📊 GRAND TOTAL (${periodLabel})`, "", "", "", "", "", "", "" /* ✅ CHANGED — no landowner total (summed across months) */, "", "", "", grandRentalTotal, grandGstTotal, grandRentalTotal + grandGstTotal, "", "" /* ✅ NEW — Rent / GST Remark */]);
+      aoa.push([`📊 GRAND TOTAL (${periodLabel})`, "", "", "", "", "", "", "" /* ✅ CHANGED — no landowner total (summed across months) */, "", "", "", grandRentalTotal, grandGstTotal, grandRentalTotal + grandGstTotal, "", "" /* ✅ NEW — Rent / GST Remark */, ...(withPaidDate ? [""] : [])]);
       merges.push({ s: { r: grandTotalIdx, c: 0 }, e: { r: grandTotalIdx, c: 6 } });
 
       const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -903,7 +930,7 @@ const downloadRentalOOHExcel = async (req, res) => {
 
       let monthCounter = 0;
       for (let r = 0; r < aoa.length; r++) {
-        for (let c = 0; c <= LAST_COL; c++) {
+        for (let c = 0; c <= sheetLastCol; c++) {
           const addr = XLSX.utils.encode_cell({ r, c });
           if (!ws[addr]) continue;
 
@@ -912,7 +939,7 @@ const downloadRentalOOHExcel = async (req, res) => {
           else if (aoa[r][0] && String(aoa[r][0]).startsWith("🏷️")) {
             ws[addr].s = styleTotalRow(monthCounter % 2 === 0);
             if (c >= COL_FIRST_AMOUNT && c <= COL_TOTAL) ws[addr].z = numFormat; // ✅ CHANGED — not on Remark
-            if (c === LAST_COL) monthCounter++;
+            if (c === sheetLastCol) monthCounter++;
           } else if (aoa[r][0] && String(aoa[r][0]).startsWith("📊")) {
             ws[addr].s = styleGrandTotal;
             if (c >= COL_FIRST_AMOUNT && c <= COL_TOTAL) ws[addr].z = numFormat; // ✅ CHANGED — not on Remark
@@ -922,7 +949,7 @@ const downloadRentalOOHExcel = async (req, res) => {
               alignment: {
                 vertical: "center",
                 wrapText: true,
-                horizontal: (c === 0 || c === COL_OWNERS || c === COL_GST_APPLY || c === COL_TDS_APPLY || (c >= COL_FIRST_AMOUNT && c <= COL_TOTAL)) ? "center" : "left"
+                horizontal: (c === 0 || (withPaidDate && c === COL_PAID_DATE) || c === COL_OWNERS || c === COL_GST_APPLY || c === COL_TDS_APPLY || (c >= COL_FIRST_AMOUNT && c <= COL_TOTAL)) ? "center" : "left"
               }
             };
             // ✅ Green = paid, red = not paid (Total Rental by rent, GST by GST)
@@ -972,6 +999,7 @@ const downloadRentalOOHExcel = async (req, res) => {
         { wch: 20 }, // N: Total Amount
         { wch: 40 }, // O: Rent Remark ✅ NEW
         { wch: 40 }, // P: GST Remark ✅ NEW
+        ...(withPaidDate ? [{ wch: 30 }] : []), // Q: Paid Date ✅ NEW (Paid sheet only)
       ];
       ws["!rows"] = [{ hpt: 35 }, { hpt: 25 }, { hpt: 22 }, { hpt: 35 }];
       return ws;
