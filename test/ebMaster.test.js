@@ -402,6 +402,16 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   } finally {
     V.clock.now = realNow;
   }
+  // ✅ NEW — Existing: advance with a Total Amount → balance split by percentage of (total − advance), like the New flow
+  const adv = { payeeName: "Ravi", payeePhone: "9876543210", amount: 10000, totalAmount: 50000 };
+  const payee = { payeeName: "Kumar", payeePhone: "9876543211" };
+  err(await call(C.saveEbApplication, { ebConnectionId: id, advance: adv, payee, items: [{ name: "AE", percent: 80 }, { name: "Wireman", percent: 10 }] }), 400,
+    /Percentages must add up to 100% \(now 90%\)/);
+  res = await call(C.saveEbApplication, { ebConnectionId: id, advance: adv, payee, items: [{ name: "AE", percent: 80 }, { name: "Wireman", percent: 20 }] });
+  ok(res);
+  assert.strictEqual(res.body.data.advanceRequest.totalAmount, 50000);
+  assert.deepStrictEqual(res.body.data.balanceRequest.items.map((i) => [i.name, i.percent, i.amount]), [["AE", 80, 32000], ["Wireman", 20, 8000]]);
+  assert.deepStrictEqual([res.body.data.balanceRequest.totalAmount, res.body.data.balanceRequest.advancePaid, res.body.data.balanceRequest.balanceAmount], [50000, 10000, 40000]);
 });
 
 test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, License & EB to / cc", () => {

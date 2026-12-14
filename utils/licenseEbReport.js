@@ -266,6 +266,13 @@ const EB_STAGES = {
   7: "Balance Approved - Connection Details Pending",
 };
 const COUNTED_BILL = ["Pending", "Approved", "Existing"]; // rejected bills are left out
+// ✅ NEW — Existing EB lines (entered directly, Active): grouped by what was recorded with them
+const EB_EXISTING_GROUPS = {
+  both: "Advance + Balance",
+  advance: "Advance Only",
+  balance: "Balance Only",
+  none: "No Advance / Balance",
+};
 
 /** the line's current stage (1-8) and when it reached it; rejected blocks → null (left out) */
 const ebStageOf = (d) => {
@@ -482,6 +489,46 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
   for (const k of ["applicationFee", "advanceAmount", "balanceAmount", "grandTotal"]) newCost[k] = r2(newCost[k]);
   progressRows.sort((a, b) => (b.daysWaiting ?? -1) - (a.daysWaiting ?? -1));
 
+  // ── ✅ NEW — existing connections: lines entered in the period (by entry date) — cost + advance / balance groups ──
+  const exGroups = new Map(Object.entries(EB_EXISTING_GROUPS).map(([key, label]) => [key, { key, label, lines: 0, amount: 0 }]));
+  const exCost = { lines: 0, applicationFee: 0, advanceAmount: 0, advanceTotal: 0, balanceAmount: 0, grandTotal: 0 };
+  const exRows = [];
+  for (const { d, faces } of picked) {
+    if (Number(d.entryType) !== 2) continue;
+    const entered = toDate(d.application?.createdAt) || toDate(d.createdAt);
+    if (!inRange(entered, f)) continue;
+    const fee = num(d.application?.applicationFee);
+    const adv = approvedAmt(d.advanceRequest, d.advanceRequest?.amount);
+    const advTotal = approvedAmt(d.advanceRequest, d.advanceRequest?.totalAmount);
+    const bal = approvedAmt(d.balanceRequest, d.balanceRequest?.balanceAmount);
+    const hasAdv = !!d.advanceRequest && d.advanceRequest.status !== "Rejected";
+    const hasBal = !!d.balanceRequest && d.balanceRequest.status !== "Rejected";
+    const key = hasAdv && hasBal ? "both" : hasAdv ? "advance" : hasBal ? "balance" : "none";
+    const total = fee + adv + bal;
+    const g = exGroups.get(key);
+    g.lines += 1;
+    g.amount = r2(g.amount + total);
+    exCost.lines += 1;
+    exCost.applicationFee += fee;
+    exCost.advanceAmount += adv;
+    exCost.advanceTotal += advTotal;
+    exCost.balanceAmount += bal;
+    exRows.push({
+      ...lineRow(d, faces),
+      enteredOn: dayKey(entered),
+      group: key,
+      groupLabel: EB_EXISTING_GROUPS[key],
+      applicationFee: r2(fee),
+      advanceAmount: r2(adv),
+      advanceTotal: r2(advTotal),
+      balanceAmount: r2(bal),
+      grandTotal: r2(total),
+    });
+  }
+  exCost.grandTotal = exCost.applicationFee + exCost.advanceAmount + exCost.balanceAmount;
+  for (const k of ["applicationFee", "advanceAmount", "advanceTotal", "balanceAmount", "grandTotal"]) exCost[k] = r2(exCost[k]);
+  exRows.sort((a, b) => String(b.enteredOn).localeCompare(String(a.enteredOn)) || a.mediaName.localeCompare(b.mediaName));
+
   return {
     filters: reportFilters(f),
     today: dayKey(today),
@@ -498,7 +545,8 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
     },
     missingBills: { thresholdDays: MISSING_BILL_DAYS, rows: missing },
     newConnections: { stages: [...stages.values()], rows: progressRows, cost: newCost, costRows },
+    existingConnections: { groups: [...exGroups.values()], cost: exCost, rows: exRows }, // ✅ NEW
   };
 };
 
-module.exports = { computeLicenseReport, computeEbReport, MISSING_BILL_DAYS, LICENSE_STAGES, EB_STAGES };
+module.exports = { computeLicenseReport, computeEbReport, MISSING_BILL_DAYS, LICENSE_STAGES, EB_STAGES, EB_EXISTING_GROUPS };

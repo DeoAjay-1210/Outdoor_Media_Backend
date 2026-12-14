@@ -124,3 +124,29 @@ test("LR3 handler: roles 1-7 allowed, others 403; bad period 400", async () => {
     Object.assign(C.db, orig);
   }
 });
+
+// ✅ NEW — Existing EB connections: lines entered in the period, cost + Advance / Balance groups
+test("LR-EX existing connections: cost of Existing lines entered in the period, grouped by advance / balance", () => {
+  const ex = (id, codes, ids, extra) => ({ _id: id, entryType: 2, lineStatus: "Active", mediaName: `Line ${id}`, mediaDetailIds: ids, faces: codes.map((c) => ({ mediaCode: c })), connection: { serviceConnectionNumber: `SC-${id}` }, ...extra });
+  const lines = [
+    ex("X1", ["C1"], ["f1"], {
+      application: { applicationFee: 1000, createdAt: D("2026-11-10") },
+      advanceRequest: { status: "Existing", amount: 10000, totalAmount: 50000 },
+      balanceRequest: { status: "Existing", balanceAmount: 40000 },
+    }),
+    ex("X2", ["C2"], ["f2"], { application: { createdAt: D("2026-10-05") }, advanceRequest: { status: "Existing", amount: 5000 } }),
+    ex("X3", ["M1"], ["f3"], { application: { createdAt: D("2026-09-01") } }),
+    ex("X4", ["M2"], ["f4"], { application: { createdAt: D("2025-01-01") }, advanceRequest: { status: "Existing", amount: 999 } }), // before the period
+  ];
+  const r = computeEbReport({ media, lines }, f, today);
+  const x = r.existingConnections;
+  assert.deepStrictEqual(x.cost, { lines: 3, applicationFee: 1000, advanceAmount: 15000, advanceTotal: 50000, balanceAmount: 40000, grandTotal: 56000 });
+  assert.deepStrictEqual(x.groups.map((g) => [g.key, g.lines, g.amount]), [["both", 1, 51000], ["advance", 1, 5000], ["balance", 0, 0], ["none", 1, 0]]);
+  assert.deepStrictEqual(x.rows.map((row) => [row.serviceConnectionNumber, row.enteredOn, row.groupLabel, row.grandTotal]), [
+    ["SC-X1", "2026-11-10", "Advance + Balance", 51000],
+    ["SC-X2", "2026-10-05", "Advance Only", 5000],
+    ["SC-X3", "2026-09-01", "No Advance / Balance", 0],
+  ]);
+  // New connections untouched by Existing lines
+  assert.strictEqual(r.newConnections.cost.lines, 0);
+});

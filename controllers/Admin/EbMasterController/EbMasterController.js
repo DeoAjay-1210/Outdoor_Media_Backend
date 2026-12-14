@@ -260,12 +260,14 @@ const requireNewDocuments = (docs) => {
   if (missing.length) throw badRequest(`Upload the mandatory documents: ${missing.map((k) => E.EB_DOCUMENTS[k]).join(", ")}`);
 };
 
-/** Existing: optional advance / balance records (status Existing) */
+/** Existing: optional advance (+ optional totalAmount) / balance records (status Existing) */
 const existingRequests = (body, user, now, currentAdvance) => {
   const adv = E.readAdvance(body);
   const advance = adv ? { ...adv, remark: "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, status: "Existing", approvalSteps: [], approvalHistory: [] } : undefined;
   const advancePaid = Number((advance || currentAdvance)?.amount) || 0;
-  const bal = E.readBalance(body, advancePaid);
+  // ✅ NEW — advance with a Total Amount → balance = percentage split of (total − advance), same as the New flow
+  const advanceTotal = Number((advance || currentAdvance)?.totalAmount) || 0;
+  const bal = E.readBalance(body, advancePaid, advanceTotal);
   const balance = bal ? { ...bal, remark: "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, status: "Existing", approvalSteps: [], approvalHistory: [] } : undefined;
   return { advance, balance };
 };
