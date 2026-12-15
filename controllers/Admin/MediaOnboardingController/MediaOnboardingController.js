@@ -718,7 +718,8 @@ const cascadeHistory = (
         // (applied earlier, or rent manually adjusted after applying) — keep
         // it as-is so re-saving never adds the appraisal amount again.
         prev = latestDueEntry.newRent;
-      } else if (isBumpMonth(entryMonthKey)) {
+      } else if (isBumpMonth(entryMonthKey) && !latestDueEntry.isAnchorEntry) {
+        // ✅ (anchor entry = appraisal already in the entered rent → no bump on re-save)
         // ✅ FIXED — use the entry's own stored previousRent (the rent before
         // this month's bump) instead of the chained value. Past entries are
         // flattened to seedBaseRent, so the chain often equals the ORIGINAL
@@ -1079,9 +1080,11 @@ const handleAppraisalLogic = async (
       const k = d ? monthKey(d) : null;
       return billableFromKey !== null && k !== null && k >= billableFromKey && k < currentMonth;
     };
+    // ✅ FIXED — first-time entry: a lastAppraisalDate in the CURRENT month is an
+    // appraisal that already happened, so the entered rent already includes it
+    // (20k stays 20k, not 20k + 5% = 21k). Next cycle bumps as usual.
     const isAnchorSeed =
       !!manualLastAppraisalDate &&
-      monthKey(manualLastAppraisalDate) !== currentMonth &&
       !isBillablePastMonth(manualLastAppraisalDate); // ✅ NEW
 
     appraisal.history = [];
@@ -1285,8 +1288,23 @@ const handleAppraisalLogic = async (
     // If rent was manually changed in this update, use the new manual rent as base for the new anchor.
     // Stale re-send of an existing date → the pre-appraisal rent (no double add).
     // New date → the current rent (new appraisal is added on top of it).
+    // ✅ NEW — only the DAY changed inside the SAME month (e.g. 08.12 → 09.12):
+    // it is the same appraisal, not a new one. Rebuild from that month's entry's
+    // pre-appraisal rent, so the amount is not added again (21k → 22,050 → …).
+    const sameMonthEntry =
+      !rentActuallyChanged &&
+      existingLastAppraisalDate &&
+      monthKey(existingLastAppraisalDate) === anchorMonth
+        ? history.find((h) => monthKey(h.appraisalDate) === anchorMonth)
+        : null;
+    const sameMonthBase = sameMonthEntry
+      ? Number(sameMonthEntry.isAnchorEntry ? sameMonthEntry.newRent || 0 : sameMonthEntry.previousRent || 0)
+      : 0;
+
     const newBaseRentForAnchor = rentActuallyChanged
       ? netPayable
+      : sameMonthBase > 0
+        ? sameMonthBase
       : alreadyAppliedEntry && Number(alreadyAppliedEntry.previousRent || 0) > 0
         ? Number(alreadyAppliedEntry.previousRent)
         : !anchorDateAlreadyInHistory && effectiveRent > 0
@@ -1317,6 +1335,15 @@ const handleAppraisalLogic = async (
       baseRent: newBaseRentForAnchor,
       userName,
     });
+
+    // ✅ NEW — same-month date change of an anchor (appraisal already in the
+    // rent, e.g. first-time entry) → stays an anchor, no bump.
+    if (sameMonthBase > 0 && sameMonthEntry.isAnchorEntry && newSchedule[0]) {
+      newSchedule[0].previousRent = sameMonthBase;
+      newSchedule[0].appraisalAmount = 0;
+      newSchedule[0].newRent = sameMonthBase;
+      newSchedule[0].isAnchorEntry = true;
+    }
 
     history = [...preserved, ...newSchedule];
     if (configChanged && newSchedule.length) revisionEffectiveFrom = newSchedule[0].appraisalDate;
