@@ -79,7 +79,7 @@ test("CH2 License messages: application / decision / amount (renewal with curren
     approvalSteps: [{ role: 7 }, { role: 3, status: "Rejected", by: "cmd", at, remark: "NOC missing" }], rejectReason: "NOC missing",
   };
   const a1 = await licenseChatText("application", { application });
-  assert.match(a1, /^\*License Application - Waiting for CMD Approval\*\nMedia: Vaigai Road \(ADINMDU050\)\nCity: Madurai\nApplication No: APP\/2026\/001\nApplication Amount: ₹5,000\nNo of Years: 3\nProperty Owners: Kumar, Selvi/);
+  assert.match(a1, /^\*License Application - Waiting for CMD Approval\*\nMedia: Vaigai Road \(ADINMDU050\)\nCity: Madurai\nApplication No: APP\/2026\/001\nApplication Amount: ₹5,000\nProperty Owners: Kumar, Selvi/);
   assert.match(await licenseChatText("applicationDecision", { application, action: 2 }), /\*License Application - Rejected by CMD\*[\s\S]*Reason: NOC missing[\s\S]*Next: Edit and resubmit/);
 
   const request = {

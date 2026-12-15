@@ -30,7 +30,6 @@ const BUILDERS = {
       `City: ${val(a.city)}`,
       `Application No: ${val(a.applicationNumber)}`,
       `Application Amount: ${inr(a.applicationAmount)}`,
-      `No of Years: ${val(a.noOfYears)}`,
       `Property Owners: ${val((a.propertyOwners || []).map((o) => o.name).filter(Boolean).join(", "))}`,
       resubmitted ? [changedLine(changedFields), ...resubmitLines(a)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted ? a.updatedBy : a.createdBy, resubmitted ? a.updatedAt : a.createdAt),
