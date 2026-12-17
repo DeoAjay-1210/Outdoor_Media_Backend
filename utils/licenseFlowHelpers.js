@@ -109,6 +109,37 @@ const readPropertyOwners = (body) => {
   return owners;
 };
 
+// ── ✅ NEW — hoarding boundary details ───────────────────────
+const HOARDING_BOUNDARY_KEYS = ["zone", "ward", "area", "location", "street"];
+const emptyHoardingBoundary = () => ({ zone: "", ward: "", area: "", location: "", street: "" });
+/** stored value → { zone, ward, area, location, street } (missing keys → "") */
+const plainHoardingBoundary = (v) => {
+  const o = v && v.toObject ? v.toObject() : v || {};
+  const out = emptyHoardingBoundary();
+  HOARDING_BOUNDARY_KEYS.forEach((k) => (out[k] = String(o?.[k] ?? "").trim()));
+  return out;
+};
+/**
+ * hoardingBoundary: object / JSON string, or form-data keys hoardingBoundary[zone] …;
+ * not sent → undefined. Every key is optional text; a sent value replaces the whole block.
+ */
+const readHoardingBoundary = (body) => {
+  let raw = readJson(body, "hoardingBoundary");
+  if (raw === undefined) {
+    const flat = {};
+    HOARDING_BOUNDARY_KEYS.forEach((k) => {
+      const v = body?.[`hoardingBoundary[${k}]`];
+      if (v !== undefined) flat[k] = v;
+    });
+    if (Object.keys(flat).length) raw = flat;
+  }
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw badRequest('hoardingBoundary must be an object like {"zone":"","ward":"","area":"","location":"","street":""}');
+  }
+  return plainHoardingBoundary(raw);
+};
+
 // ── financial year amounts ───────────────────────────────────
 const FY_KEY = /^(\d{4})-(\d{4})$/;
 /**
@@ -375,6 +406,6 @@ module.exports = {
   nowIST, round2, escapeRegex, badRequest, forbidden, notFound, isId, userIdOf, isSent,
   LICENSE_EB_ROLE, CMD_ROLE, ROLE_NAMES, ACTION_LABELS, APPLICATION_TYPES, APPLICATION_DOCUMENTS,
   readAmount, readText, readJson, readDate, assertNotFutureDate, readAction, pdfFromReq, plainFile,
-  readPropertyOwners, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
+  readPropertyOwners, HOARDING_BOUNDARY_KEYS, plainHoardingBoundary, readHoardingBoundary, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
   submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
 };

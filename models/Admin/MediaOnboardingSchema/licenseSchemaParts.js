@@ -79,4 +79,16 @@ const otherAmountSchema = new mongoose.Schema(
   { _id: false },
 );
 
-module.exports = { licenseFileSchema, approvalStepSchema, approvalHistorySchema, yearAmountSchema, otherAmountSchema };
+// ✅ NEW — Hoarding Boundary Details (Site & App Details step)
+const hoardingBoundarySchema = new mongoose.Schema(
+  {
+    zone: { type: String, trim: true, default: "" },
+    ward: { type: String, trim: true, default: "" },
+    area: { type: String, trim: true, default: "" },
+    location: { type: String, trim: true, default: "" },
+    street: { type: String, trim: true, default: "" },
+  },
+  { _id: false },
+);
+
+module.exports = { licenseFileSchema, hoardingBoundarySchema, approvalStepSchema, approvalHistorySchema, yearAmountSchema, otherAmountSchema };

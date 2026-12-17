@@ -5,7 +5,7 @@
 // (licenseId), with the same CMD approval → receipt → amount → issue as type 1. A face can now
 // have several applications (one per license cycle), so mediaDetailId is no longer unique.
 const mongoose = require("mongoose");
-const { licenseFileSchema, approvalStepSchema, approvalHistorySchema } = require("./licenseSchemaParts");
+const { licenseFileSchema, hoardingBoundarySchema, approvalStepSchema, approvalHistorySchema } = require("./licenseSchemaParts");
 
 const LicenseApplicationSchema = new mongoose.Schema(
   {
@@ -28,6 +28,7 @@ const LicenseApplicationSchema = new mongoose.Schema(
     totalSqFt: { type: Number, default: 0 }, // length × breadth
     propertyOwners: { type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" } }, { _id: false })], default: [] },
     noOfYears: { type: Number, enum: [1, 2, 3], default: 1 },
+    hoardingBoundary: { type: hoardingBoundarySchema, default: () => ({}) }, // ✅ NEW — zone / ward / area / location / street
     documents: {
       noObjectionPDF: { type: licenseFileSchema, default: null },
       electricalStabilityPDF: { type: licenseFileSchema, default: null },

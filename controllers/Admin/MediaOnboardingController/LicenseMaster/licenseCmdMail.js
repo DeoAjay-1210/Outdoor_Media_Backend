@@ -12,7 +12,7 @@ const axios = require("axios");
 const MediaOnboarding = require("../../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const { isCmdApprovalMailOn, CMD_APPROVAL_MAIL_OFF_MESSAGE } = require("../../../../utils/cmdApprovalMailSwitch");
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
-const { APPLICATION_DOCUMENTS, APPLICATION_TYPES, CMD_ROLE, fmtDate, fmtDateTime } = require("../../../../utils/licenseFlowHelpers");
+const { APPLICATION_DOCUMENTS, APPLICATION_TYPES, CMD_ROLE, fmtDate, fmtDateTime, plainHoardingBoundary } = require("../../../../utils/licenseFlowHelpers");
 
 const { recipientFields, licenseEbMailRecipients } = require("../../../../utils/licenseEbMailRecipients"); // ✅ NEW — License & EB to / cc
 
@@ -35,6 +35,7 @@ const applicationBlock = (a) =>
         totalSqFt: Number(a.totalSqFt || 0),
         propertyOwners: (a.propertyOwners || []).map((o) => o.name).filter(Boolean),
         noOfYears: Number(a.noOfYears || 0),
+        hoardingBoundary: plainHoardingBoundary(a.hoardingBoundary), // ✅ NEW — zone / ward / area / location / street
         documents: Object.keys(APPLICATION_DOCUMENTS)
           .map((k) => ({ label: APPLICATION_DOCUMENTS[k], url: a.documents?.[k]?.filePath || "" }))
           .filter((d) => d.url),

@@ -20,6 +20,7 @@ const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("../../../../utils/lic
 const { sendLicenseCmdMail } = require("./licenseCmdMail");
 const { notifyLicenseChat } = require("./licenseChat"); // ✅ NEW — Google Chat (License space)
 const { rememberDistributionNames } = require("./LicenseDistributionNameController"); // ✅ NEW — saved distribution names
+const { assertOtherAmountsReady, linkOtherAmountToAmountRequest } = require("./LicenseOtherAmountController"); // ✅ NEW — Other Amounts step
 const H = require("../../../../utils/licenseFlowHelpers");
 
 const { nowIST, round2, badRequest, forbidden, notFound, isId, isSent, userIdOf, LICENSE_EB_ROLE, CMD_ROLE, APPLICATION_DOCUMENTS } = H;
@@ -69,6 +70,7 @@ const toApplicationResponse = (doc) => {
     totalSqFt: a.totalSqFt,
     propertyOwners: a.propertyOwners || [],
     noOfYears: a.noOfYears,
+    hoardingBoundary: H.plainHoardingBoundary(a.hoardingBoundary), // ✅ NEW
     documents,
     status: a.status,
     approvalSteps: H.presentSteps(a.approvalSteps), // ✅ CHANGED — submitter step reads Created
@@ -138,7 +140,7 @@ const toAmountResponse = (doc) => {
 
 const LICENSE_KEYS = [
   "licenseApplicationId", "amountRequestId", "requestType", "applicationNumber", "propertyId", "lightingType",
-  "length", "breadth", "width", "totalSqFt", "licenseNumber", "paymentType", "ddPDF", "validFrom", "licenseValidTill",
+  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "validFrom", "licenseValidTill",
   "financialYearAmounts", "licenseAmount", "otherAmounts", "otherAmount", "flagAmountEnabled", "flagAmount",
   "flagAmountPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
 ];
@@ -158,6 +160,7 @@ const licenseView = (l) => ({
   breadth: l.breadth || 0,
   width: l.width || 0,
   totalSqFt: l.totalSqFt || 0,
+  hoardingBoundary: H.plainHoardingBoundary(l.hoardingBoundary), // ✅ NEW
   licenseNumber: l.licenseNumber || "",
   paymentType: l.paymentType || "",
   ddPDF: fileOrNull(l.ddPDF),
@@ -222,6 +225,8 @@ const readApplicationFields = (req) => {
   }
   const owners = H.readPropertyOwners(body);
   if (owners !== undefined) out.propertyOwners = owners;
+  const boundary = H.readHoardingBoundary(body); // ✅ NEW
+  if (boundary !== undefined) out.hoardingBoundary = boundary;
   const documents = {};
   Object.keys(APPLICATION_DOCUMENTS).forEach((k) => {
     const f = H.pdfFromReq(req, k);
@@ -241,12 +246,19 @@ const readApplicationType = (body) => {
 
 const sqFt = (length, breadth) => round2((Number(length) || 0) * (Number(breadth) || 0));
 
+/** comparable string of an application field (arrays / objects by value) */
+const fieldKey = (k, v) => {
+  if (k === "propertyOwners") return JSON.stringify((v || []).map((o) => o.name));
+  if (k === "hoardingBoundary") return JSON.stringify(H.plainHoardingBoundary(v)); // ✅ NEW
+  return String(v ?? "");
+};
+
 /** apply sent application fields / documents to a doc; returns changed field names */
 const applyApplicationChanges = (doc, fields, documents) => {
   const changedFields = [];
   Object.entries(fields).forEach(([k, v]) => {
-    const before = k === "propertyOwners" ? JSON.stringify((doc.propertyOwners || []).map((o) => o.name)) : String(doc[k] ?? "");
-    const after = k === "propertyOwners" ? JSON.stringify(v.map((o) => o.name)) : String(v ?? "");
+    const before = fieldKey(k, doc[k]);
+    const after = fieldKey(k, v);
     if (before !== after) {
       doc[k] = v;
       changedFields.push(k);
@@ -312,6 +324,7 @@ const applicationSnapshot = (a) => ({
   breadth: a.breadth || 0,
   width: a.width || 0,
   totalSqFt: a.totalSqFt || 0,
+  hoardingBoundary: H.plainHoardingBoundary(a.hoardingBoundary), // ✅ NEW
 });
 const amountFieldsOf = (r) => ({
   financialYearAmounts: plain({ x: r.financialYearAmounts || [] }).x.map((y) => plain(y)),
@@ -646,7 +659,7 @@ const saveLicenseApplication = async (req, res) => {
 // Allowed any time (no expiry window). Documents are optional and only new uploads are kept (nothing is copied);
 // propertyId / lightingType / length / breadth / width default to the current license.
 // ─────────────────────────────────────────────────────────────
-const RENEWAL_LICENSE_DEFAULTS = ["propertyId", "lightingType", "length", "breadth", "width"];
+const RENEWAL_LICENSE_DEFAULTS = ["propertyId", "lightingType", "length", "breadth", "width", "hoardingBoundary"]; // ✅ CHANGED — + hoardingBoundary
 
 /** a type 4 application of this face that has not been licensed yet (one open renewal per face) */
 const openRenewalApplication = async (mediaDetailId) => {
@@ -898,6 +911,8 @@ const saveLicenseAmountRequest = async (req, res) => {
     const open = await LicenseAmountRequest.findOne({ mediaDetailId: base.mediaDetailId, status: { $in: OPEN_REQUEST_STATUSES } }, "status").lean();
     if (open) throw badRequest(`An amount request is already open for this face (${open.status}) — edit it with amountRequestId`);
     if (!fya) throw badRequest("financialYearAmounts is required");
+    // ✅ NEW — Other Amounts of this cycle must be CMD approved first (none sent = switched off)
+    const openOtherAmount = await assertOtherAmountsReady(base.mediaDetailId);
     const flag = H.readFlag(body);
     const parts = { financialYearAmounts: fya, otherAmounts: otherAmounts || [], ...flag };
     const doc = await LicenseAmountRequest.create({
@@ -917,6 +932,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       updatedAt: now,
     });
     rememberDistributionNames(doc.otherAmounts, user); // ✅ NEW
+    await linkOtherAmountToAmountRequest(openOtherAmount, doc, user); // ✅ NEW — other amount status locked from now
     notifyLicenseChat("amount", { request: doc });
     return successResponse(res, "License amount request sent for CMD approval", toAmountResponse(doc), 200);
   } catch (error) {
@@ -1040,6 +1056,7 @@ const issueLicense = async (req, res) => {
       breadth: snap.breadth || 0,
       width: snap.width || 0,
       totalSqFt: snap.totalSqFt || 0,
+      hoardingBoundary: H.plainHoardingBoundary(snap.hoardingBoundary), // ✅ NEW
       licenseNumber,
       paymentType,
       ddPDF: paymentType === "DD" ? ddPDF : null,

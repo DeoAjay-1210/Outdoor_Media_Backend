@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { licenseFileSchema, yearAmountSchema, otherAmountSchema } = require("./licenseSchemaParts");
+const { licenseFileSchema, hoardingBoundarySchema, yearAmountSchema, otherAmountSchema } = require("./licenseSchemaParts");
 
 // ─────────────────────────────────────────────────────────────
 // ✅ CHANGED — License Master: the current license of a media face (one per
@@ -22,6 +22,7 @@ const licenseFields = {
   breadth: { type: Number, default: 0 },
   width: { type: Number, default: 0 },
   totalSqFt: { type: Number, default: 0 },
+  hoardingBoundary: { type: hoardingBoundarySchema, default: () => ({}) }, // ✅ NEW
 
   licenseNumber: { type: String, trim: true, default: "" },
   paymentType: { type: String, enum: ["Online", "DD", ""], default: "" },

@@ -18,6 +18,14 @@ const decisionLines = (b, action) => {
     ? [step.remark ? `CMD Remark: ${step.remark}` : null, byLine("Approved By", step.by, step.at)]
     : [`Reason: ${val(step.remark || b?.rejectReason)}`, byLine("Rejected By", step.by, step.at)];
 };
+// ✅ NEW — "Hoarding Boundary: Zone 5, Ward 12, …" (null when nothing is filled)
+const boundaryLine = (a) => {
+  const b = a?.hoardingBoundary || {};
+  const parts = [["Zone", b.zone], ["Ward", b.ward], ["Area", b.area], ["Location", b.location], ["Street", b.street]]
+    .filter(([, v]) => String(v ?? "").trim())
+    .map(([k, v]) => `${k} ${String(v).trim()}`);
+  return parts.length ? `Hoarding Boundary: ${parts.join(", ")}` : null;
+};
 const statusName = (s) => (s ? LICENSE_STATUS_NAMES[s] || "" : "");
 const isRenewal = (r) => r?.requestType === "Renewal";
 
@@ -31,6 +39,7 @@ const BUILDERS = {
       `Application No: ${val(a.applicationNumber)}`,
       `Application Amount: ${inr(a.applicationAmount)}`,
       `Property Owners: ${val((a.propertyOwners || []).map((o) => o.name).filter(Boolean).join(", "))}`,
+      boundaryLine(a),
       resubmitted ? [changedLine(changedFields), ...resubmitLines(a)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted ? a.updatedBy : a.createdBy, resubmitted ? a.updatedAt : a.createdAt),
     ),
@@ -90,6 +99,25 @@ const BUILDERS = {
       decisionLines(r, action),
       `Next: ${action === 1 ? "Issue license" : "Edit and resubmit"}`,
     ),
+  // ✅ NEW — Other Amounts request submitted / resubmitted (waiting for CMD)
+  otherAmount: ({ request: r, resubmitted }) =>
+    lines(
+      `*License ${r.parentRequestId ? "Additional " : ""}Other Amounts - ${resubmitted ? "Resubmitted, " : ""}Waiting for CMD Approval*`,
+      mediaLine(r),
+      `Persons: ${val((r.persons || []).filter((p) => Number(p.amount) > 0).map((p) => `${p.name} ${inr(p.amount)}`).join(" | "))}`,
+      `Total Other Amount: ${inr(r.totalAmount)}`,
+      resubmitted ? resubmitLines(r) : null,
+      byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
+    ),
+  // ✅ NEW — CMD decision on the Other Amounts
+  otherAmountDecision: ({ request: r, action }) =>
+    lines(
+      `*License ${r.parentRequestId ? "Additional " : ""}Other Amounts - ${action === 1 ? "Approved" : "Rejected"} by CMD*`,
+      mediaLine(r),
+      `Total Other Amount: ${inr(r.totalAmount)}`,
+      decisionLines(r, action),
+      `Next: ${action === 1 ? "Update status and send the license amount request" : "Edit and resubmit"}`,
+    ),
   // L13 — license issued / renewed
   issued: ({ license: l }) => {
     const history = l.licenseHistory || [];
@@ -124,7 +152,7 @@ async function licenseChatText(event, ctx) {
 }
 
 /** which space gets the event: requests waiting for CMD → CMD space; the rest → License space */
-const licenseSpaceOf = (event) => (["application", "amount"].includes(event) ? "cmd" : "license");
+const licenseSpaceOf = (event) => (["application", "amount", "otherAmount"].includes(event) ? "cmd" : "license");
 
 /** send a license event message (snapshot taken now, sent in the background) */
 const notifyLicenseChat = (event, ctx) => {

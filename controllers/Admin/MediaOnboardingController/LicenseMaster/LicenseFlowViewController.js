@@ -12,6 +12,31 @@ const { successResponse, errorResponse } = require("../../../../utils/response")
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
 const H = require("../../../../utils/licenseFlowHelpers");
 const { toApplicationResponse, toAmountResponse, toLicenseResponse } = require("./LicenseFlowController");
+const OAC = require("./LicenseOtherAmountController"); // ✅ NEW — Other Amounts step
+const OA = require("../../../../utils/licenseOtherAmounts");
+
+/** ✅ NEW — list-row summary of the face's newest Other Amount request (null: none); all = every request of the face */
+const otherAmountSummary = (r, all = []) => {
+  if (!r) return null;
+  const main = r.parentRequestId ? all.find((x) => String(x._id) === String(r.parentRequestId)) : r;
+  const extras = all.filter((a) => String(a.parentRequestId || "") === String(main?._id || r._id));
+  const mainTotal = Number(main?.totalAmount) || 0;
+  const approvedExtras = H.round2(extras.filter((a) => a.status === "Approved").reduce((s, a) => s + (Number(a.totalAmount) || 0), 0));
+  const pendingExtras = H.round2(extras.filter((a) => a.status === "Pending").reduce((s, a) => s + (Number(a.totalAmount) || 0), 0));
+  const cumulativeTotal = mainTotal + approvedExtras + (r.parentRequestId ? Number(r.totalAmount) || 0 : pendingExtras);
+  return {
+    otherAmountRequestId: r._id,
+    status: r.status,
+    totalAmount: cumulativeTotal,
+    approvedTotalAmount: H.round2(mainTotal + approvedExtras),
+    pendingAdditionalCount: extras.filter((a) => a.status === "Pending").length,
+    workStatus: main?.workStatus || r.workStatus || "",
+    workStatusAt: main?.workStatusAt || r.workStatusAt || null,
+    cmdApprovedAt: r.cmdApprovedAt || main?.cmdApprovedAt || null,
+    locked: OA.isOtherAmountLocked(main || r),
+    amountRequestId: main?.amountRequestId || r.amountRequestId || null,
+  };
+};
 
 const { badRequest, notFound, isId, isSent, escapeRegex } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
@@ -65,7 +90,7 @@ const faceYears = ({ app, lic, reqs }) => {
   return ys;
 };
 // ✅ NEW — CMD tab filter: application → application waiting for CMD; amount → amount request waiting for CMD
-const PENDING_APPROVALS = ["application", "amount"];
+const PENDING_APPROVALS = ["application", "amount", "otheramount"]; // ✅ CHANGED — + otherAmount (CMD "Other amount approvals" tab)
 const APPLICATION_TYPE_NAMES = { 1: "New", 2: "Renewal", 3: "Existing", 4: "Renewal Application" };
 const lc = (v) => String(v ?? "").trim().toLowerCase();
 const sortedUnique = (vals) => [...new Set(vals.map((v) => String(v || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -157,7 +182,9 @@ const listLicenseApplications = async (req, res) => {
     const search = String(body.search ?? "").trim();
     // ✅ NEW — CMD tabs + attribute filters (all optional, AND-ed)
     const pendingApproval = lc(body.pendingApproval);
-    if (pendingApproval && !PENDING_APPROVALS.includes(pendingApproval)) throw badRequest("pendingApproval must be application or amount");
+    if (pendingApproval && !PENDING_APPROVALS.includes(pendingApproval)) throw badRequest("pendingApproval must be application, amount or otherAmount");
+    // ✅ NEW — Other Amount status (person the file is with, e.g. AE) of the current cycle
+    const otherAmountPersonIn = OA.keyOf(body.otherAmountPerson ?? body.otherAmountStatus);
     const cityIn = lc(body.city);
     const stateIn = lc(body.state);
     const mediaTypeIn = lc(body.mediaType ?? body.type);
@@ -176,11 +203,18 @@ const listLicenseApplications = async (req, res) => {
       faceFilter.mediaDetailId = new mongoose.Types.ObjectId(String(body.mediaDetailId));
     }
 
-    const [apps, licenses, requests] = await Promise.all([
+    const [apps, licenses, requests, otherAmounts] = await Promise.all([
       LicenseApplication.find(faceFilter).lean(),
       LicenseMaster.find(faceFilter).lean(),
       LicenseAmountRequest.find(faceFilter).sort({ requestedAt: -1, _id: -1 }).lean(),
+      OAC.store.allLive(faceFilter), // ✅ NEW
     ]);
+    const otherAmountsByFace = new Map(); // ✅ NEW — mediaDetailId → [Other Amount requests]
+    (otherAmounts || []).forEach((o) => {
+      const k = String(o.mediaDetailId);
+      if (!otherAmountsByFace.has(k)) otherAmountsByFace.set(k, []);
+      otherAmountsByFace.get(k).push(o);
+    });
     const faces = new Map(); // mediaDetailId → { app, lic, req }
     const at = (id) => {
       const k = String(id);
@@ -202,6 +236,8 @@ const listLicenseApplications = async (req, res) => {
       const src = app || lic || latest;
       const renewalOpen = isRenewalOpen(app, reqs); // ✅ NEW
       const st = faceStage(app, latest, lic, renewalOpen);
+      const faceOas = otherAmountsByFace.get(String(src.mediaDetailId)) || []; // ✅ NEW
+      const oa = OA.latestLiveOf(faceOas);
       return {
         licenseApplicationId: app?._id || lic?.licenseApplicationId || null,
         licenseId: lic?._id || null,
@@ -210,6 +246,10 @@ const listLicenseApplications = async (req, res) => {
         applicationAmount: Number(app?.applicationAmount ?? lic?.applicationAmount ?? 0) || 0, // ✅ NEW
         pendingApplicationApproval: app?.status === "Pending", // ✅ NEW — CMD tab 1
         pendingAmountApproval: (reqs || []).some((x) => x.status === "Pending"), // ✅ NEW — CMD tab 2
+        // ✅ NEW — CMD tab "Other amount approvals": the main request or an additional one waits for the CMD
+        pendingOtherAmountApproval: faceOas.some((o) => o.status === "Pending" && !o.amountRequestId),
+        otherAmountRequest: otherAmountSummary(oa, faceOas), // ✅ NEW
+        otherAmountStatus: oa?.workStatus || "", // ✅ NEW — person the file is with (AE, AEE, …)
         renewalApplicationOpen: renewalOpen, // ✅ NEW
         mediaId: src.mediaId,
         mediaDetailId: src.mediaDetailId,
@@ -270,6 +310,8 @@ const listLicenseApplications = async (req, res) => {
       financialYears: sortedUnique(rows.flatMap((r) => [...r._years])),
       applicationTypes: Object.entries(APPLICATION_TYPE_NAMES).map(([value, label]) => ({ value: Number(value), label })),
       pendingApprovals: PENDING_APPROVALS,
+      // ✅ NEW — Other Amount status filter: default persons + every person used as a status
+      otherAmountPersons: [...new Set([...OA.DEFAULT_OTHER_AMOUNT_PERSONS, ...sortedUnique(rows.map((r) => r.otherAmountStatus))])],
     };
     if (rx) {
       rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber, r.city].some((v) => v && rx.test(v)));
@@ -279,6 +321,7 @@ const listLicenseApplications = async (req, res) => {
     if (mediaTypeIn) rows = rows.filter((r) => lc(r.mediaType) === mediaTypeIn);
     if (fyIn) rows = rows.filter((r) => r._years.has(fyIn));
     if (applicationTypeIn) rows = rows.filter((r) => r.applicationType === applicationTypeIn);
+    if (otherAmountPersonIn) rows = rows.filter((r) => OA.keyOf(r.otherAmountStatus) === otherAmountPersonIn); // ✅ NEW
 
     // ✅ NEW — count per licenseStatusType (after search / mediaDetailId, before the stage / status / type filters)
     const licenseStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
@@ -305,6 +348,7 @@ const listLicenseApplications = async (req, res) => {
       readyToIssue: 0, // amount approved, license not issued yet
       pendingLicenseAmount: 0, // total of the amount requests waiting for CMD
       pendingApplicationAmount: 0, // application amount of the applications waiting for CMD
+      pendingOtherAmountApprovals: rows.filter((r) => r.pendingOtherAmountApproval).length, // ✅ NEW
     };
     rows.forEach(({ stage, _src: { app, lic, reqs } }) => {
       if (app?.status === "Pending") {
@@ -342,6 +386,7 @@ const listLicenseApplications = async (req, res) => {
       all: rows.length,
       pendingApplication: rows.filter((r) => r.pendingApplicationApproval).length,
       pendingAmount: rows.filter((r) => r.pendingAmountApproval).length,
+      pendingOtherAmount: rows.filter((r) => r.pendingOtherAmountApproval).length, // ✅ NEW
     };
 
     const summary = {
@@ -371,6 +416,7 @@ const listLicenseApplications = async (req, res) => {
 
     if (pendingApproval === "application") rows = rows.filter((r) => r.pendingApplicationApproval);
     if (pendingApproval === "amount") rows = rows.filter((r) => r.pendingAmountApproval);
+    if (pendingApproval === "otheramount") rows = rows.filter((r) => r.pendingOtherAmountApproval); // ✅ NEW
     if (statusType) rows = rows.filter((r) => r.licenseStatusType === statusType);
     if (licenseStatus) rows = rows.filter((r) => Number(r.currentLicense?.licenseStatus) === licenseStatus);
     if (stage) rows = rows.filter((r) => r.stage === stage);
@@ -456,11 +502,20 @@ const getLicenseApplicationDetail = async (req, res) => {
  * Every application of the face (oldest first); the newest one unless one was asked for.
  */
 async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
-  const [apps, license, requests] = await Promise.all([
+  const [apps, license, requests, otherAmounts] = await Promise.all([
     LicenseApplication.find({ mediaDetailId }).sort({ createdAt: 1, _id: 1 }).lean(),
     LicenseMaster.findOne({ mediaDetailId }).lean(),
     LicenseAmountRequest.find({ mediaDetailId }).sort({ requestedAt: -1, _id: -1 }).lean(),
+    OAC.store.liveOfFace(mediaDetailId), // ✅ NEW — Other Amount requests (newest first)
   ]);
+  // ✅ NEW — main requests (newest first) with their additional (extra) requests; the open one = current cycle
+  const mains = (otherAmounts || []).filter((o) => !o.parentRequestId);
+  const extrasOf = (m) => (otherAmounts || []).filter((o) => String(o.parentRequestId || "") === String(m._id));
+  const openOtherAmount = mains.find((o) =>
+    o.status === "Pending" ||
+    o.status === "Rejected" ||
+    extrasOf(o).some((a) => a.status === "Pending" || a.status === "Rejected")
+  ) || mains.find((o) => !o.amountRequestId) || mains[0] || null;
   const appDoc = app || apps[apps.length - 1] || null;
   if (!appDoc && !license && !requests.length) throw notFound(notFoundMessage);
   const lic = toLicenseResponse(license);
@@ -490,7 +545,13 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
     amountRequests: requests.map(toAmountResponse),
     currentLicense: lic ? { ...lic, licenseHistory: undefined } : null,
     licenseHistory: lic ? lic.licenseHistory : [],
-    timeline: buildTimeline(apps.length ? apps : appDoc, requests),
+    // ✅ NEW — Other Amounts: every request (each linked to its amount request once that is sent) + the open one
+    otherAmountRequests: mains.map((m) => OA.toOtherAmountResponse(m, extrasOf(m))),
+    currentOtherAmountRequest: openOtherAmount ? OA.toOtherAmountResponse(openOtherAmount, extrasOf(openOtherAmount)) : null,
+    defaultOtherAmountPersons: OA.DEFAULT_OTHER_AMOUNT_PERSONS,
+    timeline: [...buildTimeline(apps.length ? apps : appDoc, requests), ...OA.otherAmountTimeline(otherAmounts)].sort(
+      (a, b) => new Date(a.at || 0) - new Date(b.at || 0),
+    ),
   };
 }
 

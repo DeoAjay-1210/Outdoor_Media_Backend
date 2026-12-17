@@ -131,7 +131,9 @@ const existingBody = (extra = {}) => ({
   licenseNumber: "LIC/CBE/2024/088", validFrom: "2024-04-01", validTill: "2027-03-31",
   receiptNumber: "RCPT-501", receiptDate: "2024-03-20", ...extra,
 });
-const existingFiles = [pdf("licensePDF"), pdf("ddPDF"), pdf("flagAmountPDF"), pdf("receiptPDF")];
+// ✅ New (1) / Existing (3): every application document is mandatory
+const APP_DOCS = Object.keys(H.APPLICATION_DOCUMENTS).map((k) => pdf(k));
+const existingFiles = [...APP_DOCS, pdf("licensePDF"), pdf("ddPDF"), pdf("flagAmountPDF"), pdf("receiptPDF")];
 
 test("LT2 type 3 Existing create: application + Licensed request + License Master at once, no approval; checks", async () => {
   let app = null;
@@ -173,9 +175,9 @@ test("LT2 type 3 Existing create: application + Licensed request + License Maste
   const bad = [
     [{ licenseNumber: "" }, existingFiles, /licenseNumber is required \(applicationType 3\)/],
     [{ financialYearAmounts: undefined }, existingFiles, /financialYearAmounts is required \(applicationType 3\)/],
-    [{}, [pdf("ddPDF"), pdf("flagAmountPDF")], /licensePDF is required \(applicationType 3\)/],
-    [{}, [pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
-    [{}, [pdf("licensePDF"), pdf("ddPDF")], /flagAmountPDF is required when flagAmountEnabled is 1/],
+    [{}, [...APP_DOCS, pdf("ddPDF"), pdf("flagAmountPDF")], /licensePDF is required \(applicationType 3\)/],
+    [{}, [...APP_DOCS, pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
+    [{}, [...APP_DOCS, pdf("licensePDF"), pdf("ddPDF")], /flagAmountPDF is required when flagAmountEnabled is 1/],
     [{ validTill: "2024-01-01" }, existingFiles, /validTill must be after validFrom/],
     [{ paymentType: "Cash" }, existingFiles, /paymentType must be Online or DD/],
     [{ applicationType: "5" }, existingFiles, /applicationType must be 1 \(New\), 2 \(Renewal\), 3 \(Existing\) or 4 \(Renewal Application\)/], // ✅ 4 is now the Renewal Application

@@ -54,5 +54,20 @@ router.post("/license-excel", protect, downloadLicenseExcel);
 // ✅ NEW — saved person names of the "Other Amount" distribution
 router.post("/license-distribution-name-list", protect, listDistributionNames);
 router.post("/license-distribution-name", protect, saveDistributionName);
+// ✅ NEW — Other Amounts step (after the Payment Receipt, before the License Amount Request)
+const {
+  saveLicenseOtherAmountRequest,
+  approveLicenseOtherAmountRequest,
+  updateLicenseOtherAmountStatus,
+  withdrawLicenseOtherAmountRequest,
+  listLicenseOtherAmountRequests,
+  getLicenseOtherAmountRequest,
+} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseOtherAmountController");
+router.post("/license-other-amount-request", protect, saveLicenseOtherAmountRequest);
+router.post("/license-other-amount-approval", protect, approveLicenseOtherAmountRequest);
+router.post("/license-other-amount-status", protect, updateLicenseOtherAmountStatus);
+router.post("/license-other-amount-withdraw", protect, withdrawLicenseOtherAmountRequest);
+router.post("/license-other-amount-list", protect, listLicenseOtherAmountRequests);
+router.get("/license-other-amount-request/:id", protect, getLicenseOtherAmountRequest);
 
 module.exports = router;

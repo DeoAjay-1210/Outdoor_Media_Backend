@@ -54,7 +54,7 @@ test("L2 download: xlsx with 2 sheets, FY groups + grand total; bad year → 400
     await X.downloadLicenseExcel({ body: {} }, res);
     assert.match(res.headers["Content-Disposition"], /License_Report_All_Years\.xlsx/);
     const wb = XLSX.read(res.body, { type: "buffer" });
-    assert.deepStrictEqual(wb.SheetNames, ["License Details", "Year-wise Amounts"]);
+    assert.deepStrictEqual(wb.SheetNames, ["License Details", "Year-wise Amounts", "Other Amounts - Site-wise", "Other Amounts - Month-wise", "Other Amounts - Persons"]); // ✅ CHANGED — + Other Amounts sheets
     const y = XLSX.utils.sheet_to_json(wb.Sheets["Year-wise Amounts"], { header: 1, defval: "" });
     assert.strictEqual(y[0][0], "LICENSE REPORT - YEAR-WISE AMOUNTS");
     assert.strictEqual(y[1][0], "Financial Year: All financial years");

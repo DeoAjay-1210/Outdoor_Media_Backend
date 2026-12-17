@@ -157,7 +157,8 @@ test("RA2 Step 1 renewal checks: documents, license, open renewal / amount reque
 
 test("RA3 a new (type 1) application on a licensed face is still refused — renewal goes with licenseId", async () => {
   const res = await call(C.saveLicenseApplication, {
-    body: { mediaId: String(MEDIA_ID), mediaDetailId: String(FACE_ID), applicationNumber: "A1", applicationAmount: "1", noOfYears: "1", propertyOwners: JSON.stringify([{ name: "KK" }]) },
+    body: { mediaId: String(MEDIA_ID), mediaDetailId: String(FACE_ID), applicationNumber: "A1", applicationAmount: "1", noOfYears: "1", propertyOwners: JSON.stringify([{ name: "KK" }]), length: "20", breadth: "10", width: "2" },
+    files: Object.keys(H.APPLICATION_DOCUMENTS).map((k) => pdf(k)), // ✅ type 1 needs every document
   }, [
     [MediaOnboarding, "findById", () => q({ _id: MEDIA_ID, mediaDetails: [{ _id: FACE_ID, mediaCode: "ADINMDU050" }] })],
     [LicenseApplication, "findOne", () => q(null)],

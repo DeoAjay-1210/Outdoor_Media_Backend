@@ -16,6 +16,8 @@ const H = require("../../../../utils/licenseFlowHelpers");
 const V = require("./LicenseFlowViewController");
 const { styledSheet, dash, day, dayTime, round2 } = require("../../EbMasterController/EbExcelController");
 const { freezeHeaderInXlsxBuffer } = require("../RentalOOHExcelController");
+const OA = require("../../../../utils/licenseOtherAmounts"); // ✅ NEW — Other Amounts sheets
+const OAC = require("./LicenseOtherAmountController");
 
 const readYear = (body, key) => {
   const v = String(body[key] ?? "").trim();
@@ -150,8 +152,162 @@ function buildLicenseExcelRows({ apps = [], licenses = [], requests = [], info =
   return { details, years };
 }
 
-/** workbook buffer of buildLicenseExcelRows() */
-function licenseWorkbook({ details, years, period }) {
+// ── ✅ NEW — Other Amounts sheets (CMD approved Other Amount requests) ────────────────────────────────────────
+// Month = the month CMD approved (sanctioned) the other amounts. Persons: AE … ADDITIONAL, then added persons.
+const fyOfMonth = (key) => {
+  const m = /^(\d{4})-(\d{2})$/.exec(key || "");
+  if (!m) return "";
+  const y = Number(m[2]) >= 4 ? Number(m[1]) : Number(m[1]) - 1;
+  return `${y}-${y + 1}`;
+};
+/**
+ * pure: { otherAmounts, apps, info } → { columns, sites, months, persons }
+ * person: only sites whose current Other Amount status is that person (list filter)
+ */
+function buildOtherAmountExcelRows({ otherAmounts = [], apps = [], info = new Map() }, { fromYear = "", toYear = "", person = "" } = {}) {
+  const inRange = (y) => y && (!fromYear || y >= fromYear) && (!toYear || y <= toYear);
+  const personKey = OA.keyOf(person);
+  const appOf = new Map(apps.map((a) => [String(a._id), a]));
+  const byId = new Map(otherAmounts.map((r) => [String(r._id), r]));
+  // ✅ a request and its additional (extra) requests belong to the main request (one site row)
+  const rootOf = (r) => byId.get(String(r.parentRequestId || r._id)) || r;
+  // every CMD approved request (main / additional) in its own approval month
+  const docs = otherAmounts
+    .filter((r) => r.status === "Approved")
+    .filter((r) => (!fromYear && !toYear) || inRange(fyOfMonth(OA.monthKeyOf(r.cmdApprovedAt))))
+    .filter((r) => !personKey || OA.keyOf(rootOf(r).workStatus) === personKey);
+  const columns = OA.personColumnsOf(docs);
+  const amountsOf = (r) => columns.map((c) => OA.personAmountOf(r, c));
+  const sumAmounts = (list) => columns.map((c) => round2(list.reduce((s, r) => s + OA.personAmountOf(r, c), 0)));
+
+  // site-wise: one row per main request (its amounts + its approved additional requests)
+  const groups = new Map();
+  docs.forEach((r) => {
+    const root = rootOf(r);
+    const k = String(root._id);
+    if (!groups.has(k)) groups.set(k, { root, list: [] });
+    groups.get(k).list.push(r);
+  });
+  const sites = [...groups.values()]
+    .sort((a, b) => OA.monthKeyOf(a.root.cmdApprovedAt).localeCompare(OA.monthKeyOf(b.root.cmdApprovedAt)) || String(a.root.mediaName || "").localeCompare(String(b.root.mediaName || "")))
+    .map(({ root: r, list }, i) => {
+      const app = appOf.get(String(r.licenseApplicationId)) || {};
+      const fi = info.get(String(r.mediaDetailId)) || {};
+      const amounts = sumAmounts(list);
+      return [
+        i + 1,
+        OA.monthLabelOf(OA.monthKeyOf(r.cmdApprovedAt)),
+        r.mediaName || "",
+        r.mediaCode || "",
+        fi.mediaType || "",
+        r.city || "",
+        app.applicationNumber || "",
+        V.APPLICATION_TYPE_NAMES[Number(r.applicationType) || 1] || "",
+        dayTime(r.cmdApprovedAt),
+        r.workStatus || "Not updated",
+        dayTime(r.workStatusAt),
+        r.amountRequestId ? "Sent" : "Not sent",
+        list.filter((x) => OA.isAdditionalRequest(x)).length,
+        ...amounts,
+        round2(amounts.reduce((s, a) => s + a, 0)),
+      ];
+    });
+
+  // month-wise: each approved request in the month CMD approved it
+  const monthMap = new Map();
+  docs.forEach((r) => {
+    const k = OA.monthKeyOf(r.cmdApprovedAt);
+    if (!monthMap.has(k)) monthMap.set(k, { sites: new Set(), amounts: columns.map(() => 0) });
+    const m = monthMap.get(k);
+    m.sites.add(String(rootOf(r)._id));
+    amountsOf(r).forEach((a, i) => (m.amounts[i] = round2(m.amounts[i] + a)));
+  });
+  const months = [...monthMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, m], i) => [i + 1, OA.monthLabelOf(k), m.sites.size, ...m.amounts, round2(m.amounts.reduce((s, a) => s + a, 0))]);
+
+  const grand = round2(docs.reduce((s, r) => s + amountsOf(r).reduce((t, a) => t + a, 0), 0));
+  const groupList = [...groups.values()];
+  const persons = columns.map((c, i) => {
+    const total = round2(docs.reduce((s, r) => s + OA.personAmountOf(r, c), 0));
+    const count = groupList.filter((g) => g.list.some((r) => OA.personAmountOf(r, c) > 0)).length;
+    return [i + 1, c, OA.isDefaultPerson(c) ? "Default" : "Added", count, total, grand > 0 ? `${round2((total / grand) * 100)}%` : "0%"];
+  });
+  return { columns, sites, months, persons };
+}
+
+/** the 3 Other Amounts sheets of buildOtherAmountExcelRows() */
+function otherAmountSheets(XLSX, { columns, sites, months, persons }, period) {
+  const SITE_HEAD = [
+    "S.No", "Approved Month", "Site Name", "Media Code", "Media Type", "City", "Application No.", "Application Type",
+    "CMD Approved At", "Current Status", "Status Updated At", "Amount Request", "Extra Requests", ...columns, "Total Other Amount",
+  ];
+  const MONTH_HEAD = ["S.No", "Month", "Sites", ...columns, "Total Other Amount"];
+  const PERSON_HEAD = ["S.No", "Person", "Type", "Sites", "Total Amount", "Share of Total"];
+  const sum = (list, c) => round2(list.reduce((t, r) => t + (Number(r[c]) || 0), 0));
+  const range = (from, n) => Array.from({ length: n }, (_, i) => from + i);
+
+  const siteAmountCols = range(SITE_HEAD.length - columns.length - 1, columns.length + 1);
+  const siteRows = sites.map((r) => ({ kind: "data", cells: dash(r) }));
+  if (sites.length) {
+    const g = [`GRAND TOTAL (${sites.length} ${sites.length === 1 ? "site" : "sites"})`, ...Array(SITE_HEAD.length - 1).fill("")];
+    siteAmountCols.forEach((c) => (g[c] = sum(sites, c)));
+    siteRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: g, mergeTo: siteAmountCols[0] - 1 });
+  } else siteRows.push({ kind: "none", cells: ["No CMD approved other amounts found"], mergeTo: "all" });
+
+  const monthAmountCols = range(3, columns.length + 1);
+  const monthRows = months.map((r) => ({ kind: "data", cells: dash(r) }));
+  if (months.length) {
+    const g = ["GRAND TOTAL", "", sum(months, 2), ...Array(MONTH_HEAD.length - 3).fill("")];
+    monthAmountCols.forEach((c) => (g[c] = sum(months, c)));
+    monthRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: g, mergeTo: 1 });
+  } else monthRows.push({ kind: "none", cells: ["No CMD approved other amounts found"], mergeTo: "all" });
+
+  const personRows = persons.map((r) => ({ kind: "data", cells: dash(r) }));
+  const grand = sum(persons, 4);
+  personRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: ["ALL PERSONS TOTAL", "", "", sites.length, grand, grand > 0 ? "100%" : "0%"], mergeTo: 2 });
+
+  const personWidths = columns.map(() => 14);
+  const wsSites = styledSheet(XLSX, {
+    title: "LICENSE REPORT - OTHER AMOUNTS (SITE-WISE)",
+    period: `Financial Year: ${period}`,
+    note: "Note: CMD approved other amounts of every site (main request + approved extra requests), one column per person (AE, AEE, EE, ZO, RI, AC, DC, ADDITIONAL + added persons). Current Status = the person the file is with now.",
+    head: SITE_HEAD,
+    widths: [7, 15, 34, 18, 14, 14, 20, 18, 22, 16, 22, 13, 10, ...personWidths, 18],
+    rows: siteRows,
+    amountCols: siteAmountCols,
+    centerCols: [0, 1, 7, 8, 9, 10, 11, 12],
+    statusCol: SITE_HEAD.indexOf("Amount Request"),
+    statusColors: { Sent: "38761D", "Not sent": "C55A11" },
+    freezeCols: 3,
+  });
+  const wsMonths = styledSheet(XLSX, {
+    title: "LICENSE REPORT - OTHER AMOUNTS (MONTH-WISE)",
+    period: `Financial Year: ${period}`,
+    note: "Note: amount each person gets per month (month in which CMD approved the other amounts), with the month total and the grand total.",
+    head: MONTH_HEAD,
+    widths: [7, 16, 9, ...personWidths, 18],
+    rows: monthRows,
+    amountCols: monthAmountCols,
+    centerCols: [0, 1, 2],
+    freezeCols: 2,
+  });
+  const wsPersons = styledSheet(XLSX, {
+    title: "LICENSE REPORT - OTHER AMOUNTS (PERSON TOTALS)",
+    period: `Financial Year: ${period}`,
+    note: "Note: total amount per person across all sites, and the total of all persons.",
+    head: PERSON_HEAD,
+    widths: [7, 22, 12, 10, 18, 16],
+    rows: personRows,
+    amountCols: [4],
+    centerCols: [0, 2, 3, 5],
+    freezeCols: 2,
+  });
+  return [[wsSites, "Other Amounts - Site-wise"], [wsMonths, "Other Amounts - Month-wise"], [wsPersons, "Other Amounts - Persons"]];
+}
+
+/** workbook buffer of buildLicenseExcelRows() (+ ✅ NEW optional Other Amounts sheets) */
+function licenseWorkbook({ details, years, period, otherAmounts = null }) {
   const XLSX = require("xlsx-js-style");
   const AMT = YEAR_HEAD.indexOf("FY Amount");
   const MERGE_TO = YEAR_HEAD.indexOf("Payment Type");
@@ -224,6 +380,7 @@ function licenseWorkbook({ details, years, period }) {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws1, "License Details");
   XLSX.utils.book_append_sheet(wb, ws2, "Year-wise Amounts");
+  if (otherAmounts) otherAmountSheets(XLSX, otherAmounts, period).forEach(([ws, name]) => XLSX.utils.book_append_sheet(wb, ws, name)); // ✅ NEW
   const raw = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
   try {
     return freezeHeaderInXlsxBuffer(raw, 4, 3);
@@ -239,17 +396,29 @@ const downloadLicenseExcel = async (req, res) => {
     let toYear = readYear(body, "toYear");
     if (fromYear && toYear && toYear < fromYear) [fromYear, toYear] = [toYear, fromYear];
 
-    const [apps, licenses, requests] = await Promise.all([
+    const otherAmountPerson = String(body.otherAmountPerson ?? body.otherAmountStatus ?? "").trim(); // ✅ NEW — list filter
+    const [apps, licenses, requests, otherAmountDocs] = await Promise.all([
       LicenseApplication.find({}).lean(),
       LicenseMaster.find({}).lean(),
       LicenseAmountRequest.find({}).lean(),
+      OAC.store.allLive(), // ✅ NEW
     ]);
     const info = await V.faceInfoOf([...apps, ...licenses, ...requests].map((x) => x.mediaDetailId));
-    const { details, years } = buildLicenseExcelRows({ apps, licenses, requests, info }, { fromYear, toYear });
+    // ✅ NEW — Other Amount status filter: only the sites whose newest other amount request is with that person
+    let faceRows = { apps, licenses, requests, info };
+    if (otherAmountPerson) {
+      const byFace = new Map();
+      otherAmountDocs.forEach((o) => byFace.set(String(o.mediaDetailId), [...(byFace.get(String(o.mediaDetailId)) || []), o]));
+      const keep = new Set([...byFace].filter(([, list]) => OA.keyOf(OA.latestLiveOf(list)?.workStatus) === OA.keyOf(otherAmountPerson)).map(([k]) => k));
+      const inKeep = (x) => keep.has(String(x.mediaDetailId));
+      faceRows = { apps: apps.filter(inKeep), licenses: licenses.filter(inKeep), requests: requests.filter(inKeep), info };
+    }
+    const { details, years } = buildLicenseExcelRows(faceRows, { fromYear, toYear });
+    const otherAmounts = buildOtherAmountExcelRows({ otherAmounts: otherAmountDocs, apps, info }, { fromYear, toYear, person: otherAmountPerson }); // ✅ NEW
     const period = fromYear || toYear
       ? `${fromYear || toYear}${toYear && toYear !== fromYear ? ` to ${toYear}` : ""}`
       : "All financial years";
-    const buffer = licenseWorkbook({ details, years, period });
+    const buffer = licenseWorkbook({ details, years, period: otherAmountPerson ? `${period} | Other Amount Status: ${otherAmountPerson}` : period, otherAmounts });
 
     const tag = fromYear || toYear ? `FY_${fromYear || toYear}_to_${toYear || fromYear}` : "All_Years";
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -263,4 +432,4 @@ const downloadLicenseExcel = async (req, res) => {
   }
 };
 
-module.exports = { downloadLicenseExcel, buildLicenseExcelRows, licenseWorkbook };
+module.exports = { downloadLicenseExcel, buildLicenseExcelRows, licenseWorkbook, buildOtherAmountExcelRows };

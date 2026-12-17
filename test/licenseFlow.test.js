@@ -32,6 +32,8 @@ const mockRes = () => {
   return r;
 };
 const pdf = (fieldname, name = `${fieldname}.pdf`) => ({ fieldname, originalname: name, mimetype: name.endsWith(".pdf") ? "application/pdf" : "image/png", size: 1000 });
+// ✅ New (1) / Existing (3): every application document is mandatory
+const APP_DOCS = () => Object.keys(H.APPLICATION_DOCUMENTS).map((k) => pdf(k));
 const processFile = (f) => ({ originalName: f.originalname, fileName: f.originalname, filePath: `https://cdn/${f.originalname}`, mimeType: f.mimetype, size: f.size, fileType: "pdf", uploadedAt: new Date() });
 
 const withStubs = async (stubs, fn) => {
@@ -81,8 +83,10 @@ test("LF1 helpers: financialYearAmounts / otherAmounts / flag / totals / action"
 
   const other = H.readOtherAmounts({ otherAmounts: JSON.stringify([{ name: "Ravi", phoneNumber: "9876543210", amount: 10000, distribution: [{ name: "A", amount: 6000 }, { name: "B", amount: 4000 }] }]) });
   assert.strictEqual(other[0].distribution.length, 2);
-  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ name: "Ravi", amount: 10000, distribution: [{ name: "A", amount: 9000 }] }] }), /otherAmounts\[0\]: distribution total \(9000\) must equal amount \(10000\)/);
-  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ amount: 10 }] }), /otherAmounts\[0\]: name and amount are required/);
+  // ✅ a distribution may be less than the amount, but never more
+  assert.doesNotThrow(() => H.readOtherAmounts({ otherAmounts: [{ name: "Ravi", amount: 10000, distribution: [{ name: "A", amount: 9000 }] }] }));
+  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ name: "Ravi", amount: 10000, distribution: [{ name: "A", amount: 6000 }, { name: "B", amount: 5000 }] }] }), /otherAmounts\[0\]: .*\(11000\) cannot be more than the total amount \(10000\)/);
+  assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ amount: 10 }] }), /otherAmounts\[0\]: name and total amount are required/);
   assert.throws(() => H.readOtherAmounts({ otherAmounts: [{ name: "R", amount: 10, phoneNumber: "123" }] }), /phoneNumber must be 10 digits/);
 
   assert.deepStrictEqual(H.readFlag({ flagAmountEnabled: "1", flagAmount: "5000" }), { flagAmountEnabled: 1, flagAmount: 5000 });
@@ -95,7 +99,7 @@ test("LF1 helpers: financialYearAmounts / otherAmounts / flag / totals / action"
 });
 
 // ── Step 1 ───────────────────────────────────────────────────
-test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / duplicate / PDF checks", async () => {
+test("LF2 Step 1 create: PDFs required, owners cleaned, sqft, steps; role / duplicate / PDF checks", async () => {
   let created = null;
   const stubs = [
     [MediaOnboarding, "findById", () => q(media)],
@@ -103,7 +107,7 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
     [LicenseMaster, "findOne", () => q(null)],
     [LicenseApplication, "create", async (o) => (created = mk({ _id: oid(), ...o }))],
   ];
-  let res = await call(C.saveLicenseApplication, { body: appBody, files: [pdf("topoSketchPDF")] }, stubs);
+  let res = await call(C.saveLicenseApplication, { body: appBody, files: APP_DOCS() }, stubs);
   assert.strictEqual(res.code, 200, JSON.stringify(res.body));
   const d = res.body.data;
   assert.strictEqual(res.body.message, "License application sent for CMD approval");
@@ -111,7 +115,10 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
   assert.strictEqual(d.totalSqFt, 200);
   assert.deepStrictEqual(d.propertyOwners, [{ name: "Kumar" }, { name: "Selvi" }]);
   assert.strictEqual(d.documents.topoSketchPDF.originalName, "topoSketchPDF.pdf");
-  assert.strictEqual(d.documents.noObjectionPDF, null); // optional
+  assert.strictEqual(d.documents.noObjectionPDF.originalName, "noObjectionPDF.pdf");
+  // ✅ a missing application document is refused
+  let miss = await call(C.saveLicenseApplication, { body: appBody, files: [pdf("topoSketchPDF")] }, stubs);
+  assert.strictEqual(miss.code, 400); assert.match(miss.body.message, /\(noObjectionPDF\) is required/);
   assert.deepStrictEqual(d.approvalSteps.map((s) => [s.role, s.status]), [[1, "Created"], [3, "Pending"]]); // ✅ submitter: Created, only CMD approves
   // ✅ old records stored the submitter step as Approved → responses read Created; CMD step untouched
   assert.deepStrictEqual(
@@ -121,9 +128,9 @@ test("LF2 Step 1 create: PDFs optional, owners cleaned, sqft, steps; role / dupl
   assert.strictEqual(d.nextAction, "Waiting for CMD approval (application)");
   assert.strictEqual(created.mediaCode, "ADINMDU050");
 
-  res = await call(C.saveLicenseApplication, { body: appBody }, [...stubs.slice(0, 1), [LicenseApplication, "findOne", () => q({ _id: oid() })], stubs[2]]);
+  res = await call(C.saveLicenseApplication, { body: appBody, files: APP_DOCS() }, [...stubs.slice(0, 1), [LicenseApplication, "findOne", () => q({ _id: oid() })], stubs[2]]);
   assert.strictEqual(res.code, 400); assert.match(res.body.message, /Application already exists for this face — use renewal/);
-  res = await call(C.saveLicenseApplication, { body: appBody }, [...stubs.slice(0, 2), [LicenseMaster, "findOne", () => q({ _id: oid() })]]);
+  res = await call(C.saveLicenseApplication, { body: appBody, files: APP_DOCS() }, [...stubs.slice(0, 2), [LicenseMaster, "findOne", () => q({ _id: oid() })]]);
   assert.match(res.body.message, /use renewal/);
   res = await call(C.saveLicenseApplication, { body: appBody, files: [pdf("noObjectionPDF", "noc.png")] }, stubs);
   assert.strictEqual(res.code, 400); assert.match(res.body.message, /noObjectionPDF must be a PDF file/);
@@ -458,7 +465,7 @@ test("LF11 faceStage + list summary / filters", async () => {
       totalLicenses: 2, activeLicenses: 1, expiringSoon: 1, expiredLicenses: 0, pendingAppApprovals: 1, pendingLicenseApprovals: 1,
       totalLicenseAmount: 96000, totalLicenseAmountSplit: { applicationAmount: 7000, licenseAmount: 74000, otherAmount: 10000, flagAmount: 5000 },
       totalRecords: 4, approvedApplications: 1, rejectedApplications: 0, approvedLicenseRequests: 0, rejectedLicenseRequests: 0,
-      readyToIssue: 0, pendingLicenseAmount: 1, pendingApplicationAmount: 7000,
+      readyToIssue: 0, pendingLicenseAmount: 1, pendingApplicationAmount: 7000, pendingOtherAmountApprovals: 0,
     };
     let dr = await call(V.listLicenseApplications, { body: {} }, dStubs);
     assert.deepStrictEqual(dr.body.data.dashboard, expected);
@@ -499,7 +506,7 @@ test("LF11 faceStage + list summary / filters", async () => {
     const cStubs = [[LicenseApplication, "find", () => q(cApps)], [LicenseMaster, "find", () => q(cLics)], [LicenseAmountRequest, "find", () => q(cReqs)]];
     const codes = async (body) => (await call(V.listLicenseApplications, { body }, cStubs)).body.data.list.map((r) => r.mediaCode || r.mediaDetailId);
     let cr = await call(V.listLicenseApplications, { body: {} }, cStubs);
-    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 3, pendingApplication: 1, pendingAmount: 1 });
+    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 3, pendingApplication: 1, pendingAmount: 1, pendingOtherAmount: 0 });
     assert.deepStrictEqual(cr.body.data.filterOptions.cities, ["Chennai", "Coimbatore"]);
     assert.deepStrictEqual(cr.body.data.filterOptions.states, ["Kerala", "Tamil Nadu"]);
     assert.deepStrictEqual(cr.body.data.filterOptions.mediaTypes, ["Hoarding", "Unipole"]);
@@ -518,7 +525,7 @@ test("LF11 faceStage + list summary / filters", async () => {
     assert.deepStrictEqual(await codes({ financialYear: "2027-2028" }), ["C2"]);
     assert.deepStrictEqual(await codes({ financialYear: "2026-2027" }), ["C1"]);
     cr = await call(V.listLicenseApplications, { body: { city: "Chennai", pendingApproval: "application" } }, cStubs);
-    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 2, pendingApplication: 1, pendingAmount: 0 }); // filters narrow the badges, the tab does not
+    assert.deepStrictEqual(cr.body.data.tabCounts, { all: 2, pendingApplication: 1, pendingAmount: 0, pendingOtherAmount: 0 }); // filters narrow the badges, the tab does not
     cr = await call(V.listLicenseApplications, { body: { pendingApproval: "x" } }, cStubs);
     assert.strictEqual(cr.code, 400);
     cr = await call(V.listLicenseApplications, { body: { applicationType: 9 } }, cStubs);

@@ -116,7 +116,7 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   err(await call(C.saveEbApplication, newBody, { files: DOCS.slice(0, 3) }), 400,
     /Upload the mandatory documents: Copy of Applicant ID$/);
   assert.strictEqual(store.length, 0);
-  err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only Rental Executive/);
+  err(await call(C.saveEbApplication, newBody, { files: DOCS, user: CMD }), 403, /Only License & EB Executive or Rental Executive/);
   err(await call(C.saveEbApplication, { ...newBody, mediaDetailIds: JSON.stringify([String(oid())]) }, { files: DOCS }), 400, /does not belong to this media/);
   err(await call(C.saveEbApplication, { ...newBody, phase: "2" }, { files: DOCS }), 400, /phase must be 1 or 3/);
   // ✅ NEW — Connection / Supply Type: required, one of the 6 types
