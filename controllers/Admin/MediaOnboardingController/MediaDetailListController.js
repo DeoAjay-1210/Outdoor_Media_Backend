@@ -3,13 +3,16 @@
 // One row per face (mediaDetails item), paged. search → mediaCode / mediaName /
 // mediaType (case-insensitive, part match). Sorted by mediaCode A → Z.
 // Read only; /media-list is unchanged.
+// ✅ NEW — excludeEbLines: 1 → faces that already have an EB line (any status) are left out (EB line create form).
 // ─────────────────────────────────────────────────────────────
 const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const LicenseMaster = require("../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema"); // ✅ NEW — licensePDF
+const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema"); // ✅ NEW — excludeEbLines
 const { successResponse, errorResponse } = require("../../../utils/response");
 
 const escapeRegex = (str) => String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MAX_COUNT = 500;
+const isOn = (v) => v === true || v === 1 || v === "1" || v === "true";
 
 const mediaDetailList = async (req, res) => {
   try {
@@ -21,6 +24,11 @@ const mediaDetailList = async (req, res) => {
     const search = String(body.search ?? "").trim();
 
     const pipeline = [{ $unwind: "$mediaDetails" }];
+    // ✅ NEW — EB line create form: hide faces already on an EB line
+    if (isOn(body.excludeEbLines)) {
+      const taken = await EbMaster.distinct("mediaDetailIds");
+      if (taken.length) pipeline.push({ $match: { "mediaDetails._id": { $nin: taken } } });
+    }
     if (search) {
       const rx = new RegExp(escapeRegex(search), "i");
       pipeline.push({

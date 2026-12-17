@@ -17,6 +17,7 @@ const LicenseAmountRequest = require("../../../../models/Admin/MediaOnboardingSc
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const { successResponse, errorResponse } = require("../../../../utils/response");
 const { notifyLicenseChat } = require("./licenseChat");
+const { sendLicenseCmdMail } = require("./licenseCmdMail"); // ✅ NEW — CMD approved mail (main + additional requests)
 const H = require("../../../../utils/licenseFlowHelpers");
 const OA = require("../../../../utils/licenseOtherAmounts");
 
@@ -262,11 +263,12 @@ const approveLicenseOtherAmountRequest = async (req, res) => {
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();
     notifyLicenseChat("otherAmountDecision", { request: doc, action });
+    const mail = action === 1 ? await sendLicenseCmdMail({ stage: "otherAmount", request: doc }) : null; // ✅ NEW — never throws
     const extra = OA.isAdditionalRequest(doc);
     return successResponse(
       res,
       `${extra ? "Additional other amount" : "Other amount"} request ${action === 1 ? "approved" : "rejected"}`,
-      await respond(doc),
+      { ...(await respond(doc)), ...(mail ? { mail } : {}) },
       200,
     );
   } catch (error) {

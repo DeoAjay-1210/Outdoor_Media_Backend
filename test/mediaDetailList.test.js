@@ -55,3 +55,23 @@ test("MD3 defaults, bad values, empty result", async () => {
   ({ res } = await run({ count: 100000 }));
   assert.strictEqual(res.body.data.pagination.count, 500);
 });
+
+// ✅ NEW — EB line create form: excludeEbLines hides faces already on an EB line
+test("MD5 excludeEbLines → $nin of EB line faces right after $unwind; off by default", async () => {
+  const EbMaster = require("../models/Admin/EbMasterSchema/EbMasterSchema");
+  const orig = EbMaster.distinct;
+  let asked = null;
+  EbMaster.distinct = async (field) => { asked = field; return ["f1", "f2"]; };
+  try {
+    let { pipeline } = await run({ search: "gem", excludeEbLines: 1 });
+    assert.strictEqual(asked, "mediaDetailIds");
+    assert.deepStrictEqual(pipeline[1], { $match: { "mediaDetails._id": { $nin: ["f1", "f2"] } } });
+    asked = null;
+    ({ pipeline } = await run({ search: "gem" }));
+    assert.strictEqual(asked, null); // not asked when the flag is off (License search unchanged)
+    assert.ok(!pipeline.some((s) => s.$match && s.$match["mediaDetails._id"]));
+    EbMaster.distinct = async () => [];
+    ({ pipeline } = await run({ excludeEbLines: "true" }));
+    assert.ok(!pipeline.some((s) => s.$match)); // no EB lines yet → nothing to exclude
+  } finally { EbMaster.distinct = orig; }
+});

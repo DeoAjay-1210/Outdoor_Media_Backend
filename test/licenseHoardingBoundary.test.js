@@ -89,3 +89,11 @@ test("HB3 edit: a changed boundary is listed in changedFields; the same boundary
   assert.deepStrictEqual(res.body.data.changedFields, ["hoardingBoundary"]);
   assert.strictEqual(res.body.data.hoardingBoundary.ward, "Ward 13");
 });
+
+test("HB-chat application chat: Hoarding Boundary one line per field (Zone -> …), empty fields skipped", async () => {
+  const { licenseChatText } = require("../controllers/Admin/MediaOnboardingController/LicenseMaster/licenseChat");
+  const text = await licenseChatText("application", { application: { mediaName: "Gemini flyover", mediaCode: "ADINCHN0003", applicationNumber: "APP1",
+    propertyOwners: [], hoardingBoundary: { zone: "Chennai", ward: "Anna Nagar", area: "", location: "Madurai", street: "Mela Ponnagaram" } } });
+  assert.match(text, /\nHoarding Boundary:\nZone -> Chennai\nWard -> Anna Nagar\nLocation -> Madurai\nStreet -> Mela Ponnagaram\n/);
+  assert.doesNotMatch(text, /Area ->/);
+});

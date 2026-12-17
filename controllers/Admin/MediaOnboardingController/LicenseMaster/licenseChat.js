@@ -18,13 +18,16 @@ const decisionLines = (b, action) => {
     ? [step.remark ? `CMD Remark: ${step.remark}` : null, byLine("Approved By", step.by, step.at)]
     : [`Reason: ${val(step.remark || b?.rejectReason)}`, byLine("Rejected By", step.by, step.at)];
 };
-// ✅ NEW — "Hoarding Boundary: Zone 5, Ward 12, …" (null when nothing is filled)
+// ✅ CHANGED — one line per field so each value is clear (null when nothing is filled):
+//   Hoarding Boundary:
+//   Zone -> Chennai
+//   Ward -> Anna Nagar …
 const boundaryLine = (a) => {
   const b = a?.hoardingBoundary || {};
   const parts = [["Zone", b.zone], ["Ward", b.ward], ["Area", b.area], ["Location", b.location], ["Street", b.street]]
     .filter(([, v]) => String(v ?? "").trim())
-    .map(([k, v]) => `${k} ${String(v).trim()}`);
-  return parts.length ? `Hoarding Boundary: ${parts.join(", ")}` : null;
+    .map(([k, v]) => `${k} -> ${String(v).trim()}`);
+  return parts.length ? ["Hoarding Boundary:", ...parts] : null;
 };
 const statusName = (s) => (s ? LICENSE_STATUS_NAMES[s] || "" : "");
 const isRenewal = (r) => r?.requestType === "Renewal";
