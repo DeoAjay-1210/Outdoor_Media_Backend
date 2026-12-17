@@ -254,7 +254,6 @@ const computeLicenseReport = ({ media, licenses, applications, requests }, f, to
 // ═════════════════════════════════════════════════════════════
 // EB REPORT
 // ═════════════════════════════════════════════════════════════
-const MISSING_BILL_DAYS = 35; // an active line without a bill for this many days
 const TOP_SITES = 10;
 const EB_STAGES = {
   1: "Application - Waiting for CMD Approval",
@@ -431,20 +430,6 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
   const perUnit = (c) => (c.units > 0 ? r2(c.amount / c.units) : 0);
   const sites = [...bySite.values()].map((s) => ({ ...money(s), perUnit: perUnit(s) })).sort(sortByAmount);
 
-  // ── active lines without a recent bill ──
-  const missing = [];
-  for (const { d, faces } of picked) {
-    if (d.lineStatus !== "Active") continue;
-    const billed = (d.bills || []).filter((b) => COUNTED_BILL.includes(b.status)).map((b) => toDate(b.billToDate)).filter(Boolean);
-    const lastBillTo = billed.length ? new Date(Math.max(...billed.map((x) => x.getTime()))) : null;
-    const from = lastBillTo || toDate(d.connection?.activatedAt) || toDate(d.createdAt);
-    if (!from) continue;
-    const daysSince = daysBetween(from, today);
-    if (daysSince < MISSING_BILL_DAYS) continue;
-    missing.push({ ...lineRow(d, faces), lastBillTo: dayKey(lastBillTo), activatedAt: dayKey(toDate(d.connection?.activatedAt)), daysSince });
-  }
-  missing.sort((a, b) => b.daysSince - a.daysSince);
-
   // ── new connections: stages (in progress, no rejected) + cost of lines applied in the period ──
   const stages = new Map(Object.entries(EB_STAGES).map(([type, label]) => [Number(type), { type: Number(type), label, lines: 0, amount: 0 }]));
   const progressRows = [];
@@ -529,6 +514,12 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
   for (const k of ["applicationFee", "advanceAmount", "advanceTotal", "balanceAmount", "grandTotal"]) exCost[k] = r2(exCost[k]);
   exRows.sort((a, b) => String(b.enteredOn).localeCompare(String(a.enteredOn)) || a.mediaName.localeCompare(b.mediaName));
 
+  // ✅ NEW — one "EB connections" panel: new (applied in the period) + existing (entered in the period) together
+  const connCost = { totalLines: newCost.lines + exCost.lines, newLines: newCost.lines, existingLines: exCost.lines, inProgress: progressRows.length };
+  for (const k of ["applicationFee", "advanceAmount", "balanceAmount", "grandTotal"]) connCost[k] = r2(newCost[k] + exCost[k]);
+  // one stage list: the 7 new-line stages (as on today) + Existing Lines (entered in the period) as the last stage
+  const connStages = [...stages.values(), { type: "existing", label: "Existing Lines", lines: exCost.lines, amount: exCost.grandTotal }];
+
   return {
     filters: reportFilters(f),
     today: dayKey(today),
@@ -543,10 +534,10 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
       sites,
       rows: billRows.sort((a, b) => String(b.billToDate).localeCompare(String(a.billToDate)) || a.mediaName.localeCompare(b.mediaName)),
     },
-    missingBills: { thresholdDays: MISSING_BILL_DAYS, rows: missing },
     newConnections: { stages: [...stages.values()], rows: progressRows, cost: newCost, costRows },
     existingConnections: { groups: [...exGroups.values()], cost: exCost, rows: exRows }, // ✅ NEW
+    connections: { cost: connCost, stages: connStages }, // ✅ NEW — combined totals (new + existing) + one stage list
   };
 };
 
-module.exports = { computeLicenseReport, computeEbReport, MISSING_BILL_DAYS, LICENSE_STAGES, EB_STAGES, EB_EXISTING_GROUPS };
+module.exports = { computeLicenseReport, computeEbReport, LICENSE_STAGES, EB_STAGES, EB_EXISTING_GROUPS };

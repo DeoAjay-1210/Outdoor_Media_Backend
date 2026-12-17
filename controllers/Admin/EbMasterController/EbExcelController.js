@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — 16 eb-excel: EB Excel download (2 sheets)
 //   Sheet 1 "EB Details"        — every EB line: site, application, advance / balance, connection,
-//                                 + its bills / bill amount in the chosen months
+//                                 + balance distribution (who gets how much of the balance)
 //   Sheet 2 "Bills Month-wise"  — every bill whose bill month is in the chosen months
 //                                 (bill month = month of billToDate, IST), month as a name ("November 2026"),
 //                                 amount, status, meter photo URL; month rows + month totals + grand total
@@ -56,12 +56,29 @@ const PHASES = { 1: "Single Phase", 3: "Three Phase" };
 const supplyOf = (a) => a.supplyType || [a.categoryOfSupply, a.tariffApplied].filter(Boolean).join(" / ");
 const codesOf = (l) => (l.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", ");
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const inr = (n) => `₹${round2(n).toLocaleString("en-IN")}`;
+// ✅ NEW — balance distribution: receiver (+ share) and each item, one per line
+//   "Paid To: Ramesh - ₹8,000 (20%)\nAD - ₹2,000 (50%)\nWireman - ₹3,000"
+const distributionOf = (r) => {
+  if (!r || (!r.payeeName && !(r.items || []).length)) return "";
+  const pct = (p) => (Number(p) > 0 ? ` (${p}%)` : "");
+  return [
+    r.payeeName ? `Paid To: ${r.payeeName}${Number(r.payeePercent) > 0 ? ` - ${inr(r.payeeAmount)}${pct(r.payeePercent)}` : ""}` : null,
+    ...(r.items || []).filter((it) => it.name || it.amount).map((it) => `${it.name || "-"} - ${inr(it.amount)}${pct(it.percent)}`),
+  ].filter(Boolean).join("\n");
+};
+// ✅ NEW — advance details: who it was paid to, one per line — "Paid To: Arun\nPhone: 98…"
+const advanceDetailsOf = (r) => {
+  if (!r || (!r.payeeName && !r.payeePhone)) return "";
+  return [`Paid To: ${r.payeeName || "-"}`, r.payeePhone ? `Phone: ${r.payeePhone}` : null].filter(Boolean).join("\n");
+};
 
 const DETAIL_HEAD = [
   "S.No", "Site Name", "Media Codes", "City", "Entry Type", "EB Status", "Applicant Name", "Address",
   "Application Ref No.", "Application Date", "Connection / Supply Type", "Load Applied", "Phase", "Application Fee",
-  "Advance Amount", "Total Amount", "Balance Amount", "SC No.", "Meter No.", "Account Holder", "Bank", "Account No.", "IFSC",
-  "Activated At", "Bills (selected months)", "Bill Amount (selected months)", "Created By", "Created At",
+  "Advance Amount", "Advance Details", "Total Amount", "Balance Amount", "Balance Distribution", "SC No.",
+  "Meter No.", "Account Holder", "Bank", "Account No.", "IFSC", // ✅ CHANGED — Activated At / Created By / Created At removed
+  // ✅ CHANGED — + Advance Details, + Balance Distribution; Bills / Bill Amount (selected months) removed
 ];
 const BILL_HEAD = [
   "S.No", "Bill Month", "Site Name", "Media Codes", "SC No.", "Meter No.", "Bill From", "Bill To", "Days", "Units",
@@ -94,19 +111,16 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
       PHASES[a.phase] || "",
       round2(a.applicationFee),
       round2(l.advanceRequest?.amount),
+      advanceDetailsOf(l.advanceRequest), // ✅ NEW
       round2(l.advanceRequest?.totalAmount),
       round2(l.balanceRequest?.balanceAmount),
+      distributionOf(l.balanceRequest), // ✅ NEW
       c.serviceConnectionNumber || "",
       c.meterNumber || "",
       c.accountHolderName || "",
       c.bankName || "",
       c.accountNumber || "",
       c.ifsc || "",
-      day(c.activatedAt),
-      bills.length,
-      round2(bills.reduce((t, b) => t + (Number(b.amount) || 0), 0)),
-      l.createdBy || "",
-      dayTime(l.createdAt),
     ]);
   });
   details.sort((x, y) => String(x[1]).localeCompare(String(y[1])));
@@ -226,26 +240,25 @@ function ebWorkbook({ details, bills, period }) {
   if (bills.length) billRows.push({ kind: "grand", cells: totalRow(`GRAND TOTAL (${bills.length} ${bills.length === 1 ? "bill" : "bills"})`, bills), mergeTo: DAYS });
   else billRows.push({ kind: "none", cells: ["No EB bills found for these months"], mergeTo: "all" });
 
-  // ── sheet 1: one row per EB line + grand total of the bill columns
-  const BCOUNT = DETAIL_HEAD.indexOf("Bills (selected months)");
-  const BAMT = DETAIL_HEAD.indexOf("Bill Amount (selected months)");
+  // ── sheet 1: one row per EB line + grand total of the amount columns
+  // ✅ CHANGED — bill count / amount columns removed; total = Application Fee / Advance / Total / Balance
+  const DETAIL_AMOUNTS = ["Application Fee", "Advance Amount", "Total Amount", "Balance Amount"].map((h) => DETAIL_HEAD.indexOf(h));
   const detailRows = details.map((r) => ({ kind: "data", cells: dash(r) }));
   if (details.length) {
     const g = [`GRAND TOTAL (${details.length} EB ${details.length === 1 ? "line" : "lines"})`, ...Array(DETAIL_HEAD.length - 1).fill("")];
-    g[BCOUNT] = details.reduce((t, r) => t + (Number(r[BCOUNT]) || 0), 0);
-    g[BAMT] = round2(details.reduce((t, r) => t + (Number(r[BAMT]) || 0), 0));
-    detailRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: g, mergeTo: BCOUNT - 1 });
+    DETAIL_AMOUNTS.forEach((c) => (g[c] = round2(details.reduce((t, r) => t + (Number(r[c]) || 0), 0))));
+    detailRows.push({ kind: "gap", cells: [] }, { kind: "grand", cells: g, mergeTo: DETAIL_AMOUNTS[0] - 1 });
   } else detailRows.push({ kind: "none", cells: ["No EB lines found"], mergeTo: "all" });
 
   const ws1 = styledSheet(XLSX, {
     title: "EB REPORT - EB DETAILS",
     period: `Bill Month: ${period}`,
-    note: "Note: one row per EB line (all EB lines). Bills / Bill Amount = the bills of the selected months.",
+    note: "Note: one row per EB line (all EB lines). Advance Details = who the advance was paid to (name + phone). Balance Distribution = who gets how much of the balance (Paid To + each item).",
     head: DETAIL_HEAD,
-    widths: [7, 34, 26, 14, 11, 28, 22, 30, 20, 15, 24, 13, 13, 15, 15, 15, 15, 16, 16, 22, 20, 20, 14, 15, 13, 18, 16, 24],
+    widths: [7, 34, 26, 14, 11, 28, 22, 30, 20, 15, 24, 13, 13, 15, 15, 38, 15, 15, 36, 16, 16, 22, 20, 20, 14],
     rows: detailRows,
-    amountCols: ["Application Fee", "Advance Amount", "Total Amount", "Balance Amount", "Bill Amount (selected months)"].map((h) => DETAIL_HEAD.indexOf(h)),
-    centerCols: [0, 3, 4, 9, 12, 23, BCOUNT],
+    amountCols: DETAIL_AMOUNTS,
+    centerCols: [0, 3, 4, 9, 12],
     freezeCols: 2,
   });
   const ws2 = styledSheet(XLSX, {
@@ -299,4 +312,4 @@ const downloadEbExcel = async (req, res) => {
 };
 
 // ✅ CHANGED — styledSheet / dash / day / dayTime / round2 shared with the License Excel
-module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, monthName, monthKeyOf, styledSheet, dash, day, dayTime, round2 };
+module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, DETAIL_HEAD, distributionOf, advanceDetailsOf, monthName, monthKeyOf, styledSheet, dash, day, dayTime, round2 };

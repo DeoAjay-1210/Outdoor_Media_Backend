@@ -57,7 +57,7 @@ test("LR1 license report: coverage, expiry, pipeline (no rejected), cost by vali
   assert.strictEqual(mdu.cost.summary.totalAmount, 30000);
 });
 
-test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, missing bills, new connections", () => {
+test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, new connections", () => {
   const lines = [
     { _id: "E1", entryType: 2, mediaName: "Site One", mediaDetailIds: ["f1", "f2"], faces: [{ mediaCode: "C1" }, { mediaCode: "C2" }], lineStatus: "Active",
       connection: { serviceConnectionNumber: "SC-1", activatedAt: D("2026-01-01") },
@@ -93,9 +93,11 @@ test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, mis
   assert.deepStrictEqual(r.bills.cards.pendingManager, { bills: 1, amount: 2000, units: 90 });
   assert.strictEqual(r.bills.perUnit, 21.43);
   assert.deepStrictEqual(r.bills.topSites.map((s) => [s.mediaName, s.amount, s.mediaCodes]), [["Combined Sites (2)", 10500, ["C1", "C2"]]]);
-  assert.deepStrictEqual(r.missingBills.rows.map((x) => [x.serviceConnectionNumber, x.lastBillTo, x.daysSince]), [["SC-1", "2026-10-31", 37]]);
+  assert.strictEqual(r.missingBills, undefined); // ✅ CHANGED — Missing EB bills section removed
   assert.deepStrictEqual(r.newConnections.stages.filter((s) => s.lines).map((s) => [s.type, s.lines]), [[4, 1]]); // rejected line left out
   assert.deepStrictEqual(r.newConnections.cost, { lines: 1, applicationFee: 1500, advanceAmount: 0, balanceAmount: 0, grandTotal: 1500 });
+  // ✅ NEW — combined EB connections (new + existing)
+  assert.deepStrictEqual(r.connections.cost, { totalLines: 1, newLines: 1, existingLines: 0, inProgress: r.newConnections.rows.length, applicationFee: 1500, advanceAmount: 0, balanceAmount: 0, grandTotal: 1500 });
   assert.strictEqual(r.newConnections.rows[0].daysWaiting, 10);
   assert.deepStrictEqual(r.newConnections.costRows.map((x) => [x.mediaName, x.stageLabel, x.grandTotal]), [["Site Two", "Advance - Waiting for CMD Approval", 1500]]);
 });
@@ -149,4 +151,7 @@ test("LR-EX existing connections: cost of Existing lines entered in the period, 
   ]);
   // New connections untouched by Existing lines
   assert.strictEqual(r.newConnections.cost.lines, 0);
+  assert.deepStrictEqual(r.connections.cost, { totalLines: 3, newLines: 0, existingLines: 3, inProgress: r.newConnections.rows.length, applicationFee: 1000, advanceAmount: 15000, balanceAmount: 40000, grandTotal: 56000 }); // ✅ NEW
+  assert.deepStrictEqual(r.connections.stages.at(-1), { type: "existing", label: "Existing Lines", lines: 3, amount: 56000 });
+  assert.strictEqual(r.connections.stages.length, 8); // 7 new stages + Existing Lines
 });

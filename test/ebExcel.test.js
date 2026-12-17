@@ -10,7 +10,8 @@ const LINES = [
   {
     _id: "l1", entryType: 2, mediaName: "Parrys Junction", city: "Chennai", faces: [{ mediaCode: "ADINCHN0013" }],
     application: { applicantName: "Ravi", supplyType: "Commercial Supply", phase: 3, applicationFee: 1500 },
-    advanceRequest: { amount: 10000, totalAmount: 50000 },
+    advanceRequest: { amount: 10000, totalAmount: 50000, payeeName: "Arun", payeePhone: "9876543210", remark: "Advance for line", status: "Approved", requestedBy: "ajay", requestedAt: new Date("2026-10-05T04:30:00Z"), approvalSteps: [{ role: 3, status: "Approved", by: "cmd", at: new Date("2026-10-06T06:00:00Z"), remark: "ok" }] },
+    balanceRequest: { payeeName: "Ramesh", payeePercent: 20, payeeAmount: 8000, balanceAmount: 40000, items: [{ name: "AD", amount: 20000, percent: 50 }, { name: "Wireman", amount: 12000, percent: 30 }] },
     connection: { serviceConnectionNumber: "Ser1", meterNumber: "M-1", activatedAt: new Date("2026-09-01T00:00:00Z") },
     bills: [
       { billFromDate: new Date("2026-10-01T00:00:00Z"), billToDate: new Date("2026-10-31T00:00:00Z"), billDays: 31, units: 120, amount: 2500, approvalRole: 2, status: "Approved", approvedAt: new Date("2026-11-02T08:30:00Z"), meterPhoto: photo("oct") },
@@ -27,8 +28,19 @@ test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month
   const parrys = details.find((r) => r[1] === "Parrys Junction");
   assert.strictEqual(parrys[10], "Commercial Supply");
   assert.strictEqual(parrys[12], "Three Phase");
-  assert.deepStrictEqual([parrys[14], parrys[15]], [10000, 50000]);
-  assert.deepStrictEqual([parrys[24], parrys[25]], [2, 6100]); // Oct + Nov only
+  assert.deepStrictEqual([parrys[14], parrys[16]], [10000, 50000]);
+  // ✅ NEW — Advance Details: Paid To + Phone only
+  assert.strictEqual(X.DETAIL_HEAD[15], "Advance Details");
+  assert.strictEqual(parrys[15], "Paid To: Arun\nPhone: 9876543210");
+  assert.strictEqual(details.find((r) => r[1] === "Anna Nagar")[15], "");
+  // ✅ CHANGED — Bills / Bill Amount (selected months) removed; Balance Distribution after Balance Amount
+  assert.strictEqual(X.DETAIL_HEAD[18], "Balance Distribution");
+  assert.ok(!X.DETAIL_HEAD.some((h) => /selected months/.test(h)));
+  assert.strictEqual(parrys[17], 40000);
+  assert.strictEqual(parrys[18], "Paid To: Ramesh - ₹8,000 (20%)\nAD - ₹20,000 (50%)\nWireman - ₹12,000 (30%)");
+  assert.strictEqual(parrys.length, X.DETAIL_HEAD.length);
+  assert.strictEqual(X.DETAIL_HEAD[X.DETAIL_HEAD.length - 1], "IFSC"); // Activated At / Created By / Created At removed
+  assert.strictEqual(details.find((r) => r[1] === "Anna Nagar")[18], ""); // no balance request yet
   assert.deepStrictEqual(details.map((r) => r[0]), [1, 2]);
   assert.deepStrictEqual(bills.map((r) => [r[1], r[10], r[12]]), [["October 2026", 2500, "Approved"], ["November 2026", 3600, "Pending"]]);
   assert.strictEqual(bills[0][6], "01 Oct 2026");
@@ -65,7 +77,8 @@ test("X2 download: xlsx with 2 sheets, total row, meter link; bad month → 400"
     const d = XLSX.utils.sheet_to_json(wb.Sheets["EB Details"], { header: 1, defval: "" });
     assert.strictEqual(d[0][0], "EB REPORT - EB DETAILS");
     assert.deepStrictEqual(d.slice(4, 6).map((r) => r[1]), ["Anna Nagar", "Parrys Junction"]);
-    assert.deepStrictEqual([d[7][0], d[7][24], d[7][25]], ["GRAND TOTAL (2 EB lines)", 3, 7000]);
+    assert.deepStrictEqual([d[7][0], d[7][13], d[7][14], d[7][16], d[7][17]], ["GRAND TOTAL (2 EB lines)", 1500, 10000, 50000, 40000]);
+    assert.strictEqual(d[3][18], "Balance Distribution");
 
     const bad = { ...res, headers: {}, statusCode: 200 };
     await X.downloadEbExcel({ body: { fromMonth: "2026-13" } }, bad);

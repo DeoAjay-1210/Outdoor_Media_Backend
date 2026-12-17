@@ -106,6 +106,16 @@ const BUILDERS = {
     return lines(
       decisionTitle("EB Balance", action, "CMD"),
       siteLine(d),
+      // ✅ NEW — approved: receiver's share + distribution (balance items) + totals
+      action === 1
+        ? [
+            `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`,
+            (r.items || []).length ? "Distribution:" : null,
+            ...(r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`),
+            `Total Amount: ${inr(r.totalAmount)}`,
+            `Less Advance Paid: ${inr(r.advancePaid)}`,
+          ]
+        : null,
       `Balance Amount: ${inr(r.balanceAmount)}`,
       action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Advance ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
       decisionLines(r, action, E.CMD_ROLE),
