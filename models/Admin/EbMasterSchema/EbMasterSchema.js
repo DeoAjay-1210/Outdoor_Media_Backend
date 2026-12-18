@@ -197,6 +197,9 @@ const EbMasterSchema = new mongoose.Schema(
           bankName: { type: String, trim: true, default: "" },
           accountNumber: { type: String, trim: true, default: "" },
           ifsc: { type: String, trim: true, default: "" },
+          // ✅ NEW — how the balance was paid (Step 8, New lines): "Online" (no file) / "DD" (DD PDF required)
+          paymentType: { type: String, enum: ["", "Online", "DD"], default: "" },
+          ddPDF: { type: fileSchema, default: null },
           savedBy: { type: String, default: "" },
           savedByUserId: { type: ObjectId, default: null },
           activatedAt: { type: Date, default: null },

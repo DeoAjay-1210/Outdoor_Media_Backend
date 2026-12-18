@@ -231,9 +231,26 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
 
   // Step 8
   err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123", meterNumber: "M1", bankName: "SBI", accountNumber: "1", ifsc: "X" }), 400, /ifsc is invalid/);
-  res = await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234" });
+  // ✅ NEW — payment type: required; DD needs the DD PDF; Online needs no file
+  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234" }), 400, /paymentType is required/);
+  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "Cash" }), 400, /paymentType must be Online or DD/);
+  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "DD" }), 400, /ddPDF is required/);
+  res = await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "dd" }, { files: [file("ddPDF", "dd.pdf")] });
   ok(res);
   assert.strictEqual(res.body.message, "EB connection saved — line is Active");
+  assert.strictEqual(res.body.data.connection.paymentType, "DD");
+  assert.strictEqual(res.body.data.connection.ddPDF.originalName, "dd.pdf");
+  {
+    // update without a file keeps the DD PDF; switching to Online drops it
+    let upd = await call(C.saveEbConnection, { ebConnectionId: id, meterNumber: "MTR998" });
+    ok(upd);
+    assert.strictEqual(upd.body.message, "EB connection updated");
+    assert.strictEqual(upd.body.data.connection.ddPDF.originalName, "dd.pdf");
+    upd = await call(C.saveEbConnection, { ebConnectionId: id, paymentType: "Online" });
+    ok(upd);
+    assert.strictEqual(upd.body.data.connection.paymentType, "Online");
+    assert.strictEqual(upd.body.data.connection.ddPDF, null);
+  }
   assert.strictEqual(res.body.data.lineStatus, "Active");
   assert.strictEqual(res.body.data.ebStatusType, 8);
   assert.strictEqual(res.body.data.connection.accountHolderName, "Adinn Advertising");

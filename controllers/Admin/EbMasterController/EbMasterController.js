@@ -604,8 +604,25 @@ const saveEbConnection = async (req, res) => {
     const conn = { ...(old || {}), ...E.readConnection(body) };
     if (!conn.accountHolderName) conn.accountHolderName = doc.application?.applicantName || "";
     E.checkConnection(conn);
+    // ✅ NEW — payment type: "Online" (no file) / "DD" (DD PDF required). Required on the first save;
+    // an update that does not send it keeps the saved one (old lines without it stay as they are).
+    const sentType = H.readText(body, "paymentType");
+    let paymentType = old?.paymentType || "";
+    if (sentType !== undefined) {
+      const t = { online: "Online", dd: "DD" }[String(sentType).trim().toLowerCase()];
+      if (!t) throw badRequest("paymentType must be Online or DD");
+      paymentType = t;
+    }
+    if (!old && !paymentType) throw badRequest("paymentType is required (Online / DD)");
+    let ddPDF = null;
+    if (paymentType === "DD") {
+      ddPDF = E.fileFromReq(req, "ddPDF") || H.plainFile(old?.ddPDF) || null;
+      if (!H.plainFile(ddPDF)) throw badRequest("ddPDF is required for payment type DD");
+    }
     setBlock(doc, "connection", {
       ...conn,
+      paymentType,
+      ddPDF, // Online → none
       savedBy: req.user?.userName || "",
       savedByUserId: userIdOf(req.user),
       activatedAt: old?.activatedAt || now,

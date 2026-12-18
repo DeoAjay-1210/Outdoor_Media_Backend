@@ -15,7 +15,7 @@ const CN = require("../../../controllers/Admin/EbMasterController/EbChargeNameCo
 const X = require("../../../controllers/Admin/EbMasterController/EbExcelController"); // ✅ NEW
 
 // files (5 MB): application documents → ebApplication; receipt / meter photo → own folders
-const { upload, processFile } = createUploader("ebApplication", { receiptPDF: "ebReceipt", meterPhoto: "ebBill" }, { maxFileSizeMB: 5 });
+const { upload, processFile } = createUploader("ebApplication", { receiptPDF: "ebReceipt", ddPDF: "ebReceipt", meterPhoto: "ebBill" }, { maxFileSizeMB: 5 });
 const withFiles = [
   upload.any(),
   (req, res, next) => {
@@ -31,7 +31,7 @@ router.post("/eb-advance-request", protect, C.saveEbAdvanceRequest);
 router.post("/eb-advance-approval", protect, C.approveEbAdvance);
 router.post("/eb-balance-request", protect, C.saveEbBalanceRequest);
 router.post("/eb-balance-approval", protect, C.approveEbBalance);
-router.post("/eb-connection", protect, C.saveEbConnection);
+router.post("/eb-connection", protect, ...withFiles, C.saveEbConnection); // ✅ CHANGED — form-data: + paymentType / ddPDF
 router.post("/eb-bill", protect, ...withFiles, C.saveEbBill);
 router.post("/eb-bill-approval", protect, C.approveEbBill);
 router.post("/eb-connection-list", protect, V.listEbConnections);

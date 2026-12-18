@@ -178,6 +178,7 @@ const listEbConnections = async (req, res) => {
         applicationReferenceNo: l.application?.applicationReferenceNo || "",
         serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
         meterNumber: l.connection?.meterNumber || "",
+        paymentType: l.connection?.paymentType || "", // ✅ NEW — balance paid by Online / DD (Step 8)
         // ✅ NEW — receipt (Step 3) in the list row; null when not uploaded / Existing line
         receipt: l.receipt
           ? {
