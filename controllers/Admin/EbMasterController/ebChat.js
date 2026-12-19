@@ -8,6 +8,16 @@ const { notifyChat, inr, val, byLine, lines, plain, fmtDate } = require("../../.
 const E = require("./ebHelpers");
 
 const siteLine = (d) => {
+  // ✅ NEW — faces with DIFFERENT site names (e.g. Left / Right) → every site with its own code, one per line
+  const faces = (d.faces || []).filter((f) => f.mediaName || f.mediaCode);
+  const names = [...new Set(faces.map((f) => f.mediaName || d.mediaName || ""))];
+  if (names.length > 1) {
+    const rows = names.map((n) => {
+      const c = faces.filter((f) => (f.mediaName || d.mediaName || "") === n).map((f) => f.mediaCode).filter(Boolean).join(", ");
+      return `${val(n)}${c ? ` (${c})` : ""}`;
+    });
+    return `Sites:\n${rows.map((r, i) => `${i + 1}. ${r}`).join("\n")}`;
+  }
   const codes = (d.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", ");
   return `Site: ${val(d.mediaName || d.faces?.[0]?.mediaName)}${codes ? ` (${codes})` : ""}`;
 };
