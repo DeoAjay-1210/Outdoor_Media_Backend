@@ -24,11 +24,20 @@ const {
   saveDistributionName,
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseDistributionNameController");
 
-// PDFs (5 MB): application documents → licenseApplication; others → own folders
+// ✅ CHANGED — PDFs max 2 MB (was 5 MB): application documents → licenseApplication; others → own folders
+// ✅ NEW — onlineReceiptPDF (Online payment receipt: application receipt + final license), receiptDdPDF
 const { upload, processFile } = createUploader(
   "licenseApplication",
-  { receiptPDF: "licenseReceipt", ddPDF: "licenseDD", flagAmountPDF: "licenseFlag", licensePDF: "licensePDF" },
-  { maxFileSizeMB: 5 },
+  {
+    receiptPDF: "licenseReceipt",
+    ddPDF: "licenseDD",
+    flagAmountPDF: "licenseFlag",
+    licensePDF: "licensePDF",
+    onlineReceiptPDF: "licenseOnlineReceipt",
+    receiptOnlineReceiptPDF: "licenseOnlineReceipt",
+    receiptDdPDF: "licenseDD",
+  },
+  { maxFileSizeMB: 2 },
 );
 const withFiles = [
   upload.any(),
@@ -69,5 +78,14 @@ router.post("/license-other-amount-status", protect, updateLicenseOtherAmountSta
 router.post("/license-other-amount-withdraw", protect, withdrawLicenseOtherAmountRequest);
 router.post("/license-other-amount-list", protect, listLicenseOtherAmountRequests);
 router.get("/license-other-amount-request/:id", protect, getLicenseOtherAmountRequest);
+// ✅ NEW — Application Status (Not Uploaded / Zone / Police / Committee / Cancelled) + activity
+const {
+  getApplicationStatusOptions,
+  getApplicationStatus,
+  updateApplicationStatus,
+} = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseApplicationStatusController");
+router.get("/license-application-status-options", protect, getApplicationStatusOptions);
+router.get("/license-application-status/:id", protect, getApplicationStatus);
+router.post("/license-application-status", protect, updateApplicationStatus);
 
 module.exports = router;

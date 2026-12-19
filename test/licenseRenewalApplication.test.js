@@ -172,12 +172,13 @@ test("RA4 Step 3 / Step 4: receipt allowed; amount request links licenseId as a 
   // receipt is taken for type 4 like type 1
   const approved = renewalApp({ status: "Approved" });
   let res = await call(C.saveLicenseApplicationReceipt, {
-    body: { licenseApplicationId: String(approved._id), receiptDate: "2026-12-10" }, files: [pdf("receiptPDF")],
+    body: { licenseApplicationId: String(approved._id), paymentType: "Online", receiptDate: "2026-12-10" }, files: [pdf("receiptPDF"), pdf("onlineReceiptPDF")],
   }, [[LicenseApplication, "findById", async () => approved]]);
   assert.strictEqual(res.code, 200, JSON.stringify(res.body));
   assert.strictEqual(approved.status, "Receipt Uploaded");
+  assert.strictEqual(approved.applicationStatus, "Not Uploaded"); // ✅ NEW — set automatically with the receipt
 
-  const app = renewalApp();
+  const app = renewalApp({ applicationStatus: "Committee" }); // ✅ amount request needs Committee
   let created = null;
   const stubs = [
     [LicenseApplication, "findById", () => q(app)],
@@ -222,7 +223,7 @@ test("RA5 Step 6: issuing the renewal request renews the same License Master (hi
   const lic = mk({ ...license, licenseHistory: [] });
   const res = await call(C.issueLicense, {
     body: { amountRequestId: String(request._id), paymentType: "Online", licenseNumber: "LIC-2026-02", validTill: "2029-03-31" },
-    files: [pdf("licensePDF")],
+    files: [pdf("licensePDF"), pdf("onlineReceiptPDF")],
   }, [
     [LicenseAmountRequest, "findById", async () => request],
     [LicenseMaster, "findOne", async () => lic],

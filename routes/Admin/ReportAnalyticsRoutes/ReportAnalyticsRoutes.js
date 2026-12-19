@@ -21,5 +21,6 @@ router.post("/report-analytics/campaign", protect, C.getCampaignAnalytics); // p
 const LE = require("../../../controllers/Admin/ReportAnalyticsController/LicenseEbReportController");
 router.post("/report-analytics/license", protect, LE.getLicenseReport);
 router.post("/report-analytics/eb", protect, LE.getEbReport);
+router.post("/report-analytics/license-dashboard", protect, LE.getLicenseDashboard); // ✅ NEW — Dashboard → License tab
 
 module.exports = router;

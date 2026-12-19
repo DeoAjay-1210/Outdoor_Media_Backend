@@ -25,8 +25,12 @@ const licenseFields = {
   hoardingBoundary: { type: hoardingBoundarySchema, default: () => ({}) }, // ✅ NEW
 
   licenseNumber: { type: String, trim: true, default: "" },
+  licenseDate: { type: Date, default: null }, // ✅ NEW — License Issue Date
   paymentType: { type: String, enum: ["Online", "DD", ""], default: "" },
   ddPDF: { type: licenseFileSchema, default: null },
+  onlineReceiptPDF: { type: licenseFileSchema, default: null }, // ✅ NEW — paymentType Online
+  urnNumber: { type: String, trim: true, default: "" }, // ✅ NEW
+  beneficiaryName: { type: String, trim: true, default: "" }, // ✅ NEW
   validFrom: { type: Date, default: null },
   licenseValidTill: { type: Date, default: null },
 

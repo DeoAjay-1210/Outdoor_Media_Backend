@@ -39,7 +39,7 @@ const PERSONS = [
 const FACE = oid();
 const app = (extra = {}) => ({ _id: oid(), mediaId: oid(), mediaDetailId: FACE, mediaCode: "ADINMDU050", mediaName: "Anna Nagar", city: "Madurai", applicationType: 1, status: "Receipt Uploaded", ...extra });
 
-test("OA1 persons: defaults mandatory (0 allowed), added persons need an amount, unique, ordered, total > 0", () => {
+test("OA1 persons: defaults removable (0 allowed), added persons need an amount, unique, ordered, total > 0", () => {
   const out = OA.readOtherAmountPersons({ persons: JSON.stringify([{ name: "Kumar", amount: "2000" }, ...PERSONS.map((p) => ({ ...p, name: p.name.toLowerCase() }))]) });
   assert.deepStrictEqual(out.map((p) => p.name), [...OA.DEFAULT_OTHER_AMOUNT_PERSONS, "Kumar"]);
   assert.strictEqual(out.find((p) => p.name === "ZO").amount, 0);
@@ -47,7 +47,8 @@ test("OA1 persons: defaults mandatory (0 allowed), added persons need an amount,
   assert.strictEqual(out[0].isDefault, true);
   assert.strictEqual(out[8].isDefault, false);
   assert.strictEqual(OA.readOtherAmountPersons({}), undefined);
-  assert.throws(() => OA.readOtherAmountPersons({ persons: PERSONS.slice(1) }), /Mandatory persons missing: AE/);
+  // ✅ a default person removed by the user is simply not sent
+  assert.deepStrictEqual(OA.readOtherAmountPersons({ persons: PERSONS.slice(1) }).map((p) => p.name), OA.DEFAULT_OTHER_AMOUNT_PERSONS.slice(1));
   assert.throws(() => OA.readOtherAmountPersons({ persons: [...PERSONS, { name: "Kumar", amount: 0 }] }), /Kumar: amount is required/);
   assert.throws(() => OA.readOtherAmountPersons({ persons: [...PERSONS, { name: "ae", amount: 1 }] }), /more than once/);
   assert.throws(() => OA.readOtherAmountPersons({ persons: PERSONS.map((p) => ({ ...p, amount: 0 })) }), /at least one person/);

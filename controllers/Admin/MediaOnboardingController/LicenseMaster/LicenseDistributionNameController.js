@@ -119,16 +119,28 @@ const saveDistributionName = async (req, res) => {
  * ([{ distribution: [{ name }] }]) so they can be picked next time.
  * Best effort: never fails the amount request.
  */
-const rememberDistributionNames = async (otherAmounts, user) => {
+const rememberDistributionNames = async (otherAmounts, user) =>
+  rememberNames(
+    (otherAmounts || []).flatMap((p) => (p?.distribution || []).map((d) => d?.name)),
+    user,
+  );
+
+/**
+ * ✅ NEW — remembers the added persons of an Other Amounts request (common for every site),
+ * so they can be picked in the "Add Person" dialog of any other site. Default persons
+ * (AE, AEE, …) are not stored. Best effort: never fails the request.
+ */
+const rememberOtherAmountPersons = async (persons, user) =>
+  rememberNames((persons || []).filter((p) => p && !p.isDefault).map((p) => p.name), user);
+
+const rememberNames = async (rawNames, user) => {
   try {
     const now = nowIST();
     const names = new Map();
-    (otherAmounts || []).forEach((p) =>
-      (p?.distribution || []).forEach((d) => {
-        const name = cleanName(d?.name);
-        if (name) names.set(name.toLowerCase(), name);
-      }),
-    );
+    (rawNames || []).forEach((n) => {
+      const name = cleanName(n);
+      if (name) names.set(name.toLowerCase(), name);
+    });
     const ops = [...names.entries()].map(([nameKey, name]) => ({
       updateOne: {
         filter: { nameKey },
@@ -142,8 +154,8 @@ const rememberDistributionNames = async (otherAmounts, user) => {
     }));
     if (ops.length) await LicenseDistributionName.bulkWrite(ops, { ordered: false });
   } catch (e) {
-    console.error("rememberDistributionNames failed:", e?.message || e);
+    console.error("rememberNames failed:", e?.message || e);
   }
 };
 
-module.exports = { listDistributionNames, saveDistributionName, rememberDistributionNames };
+module.exports = { listDistributionNames, saveDistributionName, rememberDistributionNames, rememberOtherAmountPersons };

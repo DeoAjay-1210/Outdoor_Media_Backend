@@ -49,9 +49,14 @@ const LicenseApplicationSchema = new mongoose.Schema(
     receipt: {
       type: new mongoose.Schema(
         {
+          // ✅ NEW — how the application fee was paid: Online → onlineReceiptPDF; DD → ddPDF ("" = older receipts)
+          paymentType: { type: String, enum: ["Online", "DD", ""], default: "" },
+          onlineReceiptPDF: { type: licenseFileSchema, default: null },
+          ddPDF: { type: licenseFileSchema, default: null },
+          urnNumber: { type: String, trim: true, default: "" }, // ✅ NEW — URN Number for DD payments
           receiptNumber: { type: String, trim: true, default: "" },
           receiptDate: { type: Date, default: null },
-          receiptPDF: { type: licenseFileSchema, default: null },
+          receiptPDF: { type: licenseFileSchema, default: null }, // application receipt PDF
           remark: { type: String, trim: true, default: "" },
           uploadedBy: { type: String, default: "" },
           uploadedByUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
@@ -60,6 +65,30 @@ const LicenseApplicationSchema = new mongoose.Schema(
         { _id: false },
       ),
       default: null,
+    },
+
+    // ✅ NEW — Application Status (Not Uploaded → Zone / Police / Committee / Cancelled): set to
+    // "Not Uploaded" when the receipt is saved (type 1 / 4) or the renewal is saved (type 2);
+    // "" = not reached yet. Every change (with the user-entered date & time) is in the history.
+    applicationStatus: { type: String, enum: ["", "Not Uploaded", "Zone", "Police", "Committee", "Cancelled"], default: "", index: true },
+    applicationStatusAt: { type: Date, default: null }, // date & time entered for the current status
+    applicationStatusBy: { type: String, default: "" },
+    applicationStatusHistory: {
+      type: [
+        new mongoose.Schema(
+          {
+            status: { type: String, default: "" },
+            previousStatus: { type: String, default: "" },
+            statusAt: { type: Date, default: null }, // date & time entered by the user
+            remark: { type: String, trim: true, default: "" },
+            by: { type: String, default: "" },
+            byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
+            at: { type: Date, default: null }, // saved at
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
     },
 
     remark: { type: String, trim: true, default: "" },

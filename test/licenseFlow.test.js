@@ -198,19 +198,30 @@ test("LF4 Step 2 CMD: action 1 approve (+ mail result), 2 reject needs remark; o
 // ── Step 3 ───────────────────────────────────────────────────
 test("LF5 Step 3 receipt: only after approval, PDF + date required, locked once an amount request exists", async () => {
   const app = pendingApp({ status: "Approved" });
-  const body = { licenseApplicationId: String(app._id), receiptNumber: "RCPT-889", receiptDate: "2026-12-06" };
-  let res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(app)]]);
+  const body = { licenseApplicationId: String(app._id), paymentType: "DD", receiptNumber: "RCPT-889", receiptDate: "2026-12-06" };
+  let res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF"), pdf("ddPDF")] }, [[LicenseApplication, "findById", () => q(app)]]);
   assert.strictEqual(res.code, 200, JSON.stringify(res.body));
   assert.strictEqual(res.body.data.status, "Receipt Uploaded");
   assert.strictEqual(res.body.data.receipt.receiptNumber, "RCPT-889");
   assert.strictEqual(res.body.data.receipt.receiptPDF.originalName, "receiptPDF.pdf");
+  assert.strictEqual(res.body.data.receipt.paymentType, "DD"); // ✅ NEW
+  assert.strictEqual(res.body.data.receipt.ddPDF.originalName, "ddPDF.pdf");
+  assert.strictEqual(res.body.data.receipt.onlineReceiptPDF, null);
   assert.strictEqual(res.body.data.nextAction, "Send amount request");
+
+  // ✅ NEW — payment type + its PDF
+  res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, paymentType: "" }, files: [pdf("receiptPDF"), pdf("ddPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /paymentType must be Online or DD/);
+  res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /ddPDF is required for DD/);
+  res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, paymentType: "Online" }, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  assert.match(res.body.message, /onlineReceiptPDF is required for Online/);
 
   res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp())]]);
   assert.match(res.body.message, /Application not approved by CMD yet/);
   res = await call(C.saveLicenseApplicationReceipt, { body }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
   assert.match(res.body.message, /receiptPDF is required/);
-  res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, receiptDate: "06-12-2026" }, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
+  res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, receiptDate: "06-12-2026" }, files: [pdf("receiptPDF"), pdf("ddPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
   assert.match(res.body.message, /receiptDate must be a valid date/);
   res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [
     [LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded" }))],
@@ -227,7 +238,7 @@ const amountBody = (extra = {}) => ({
 });
 
 test("LF6 Step 4 first + renewal: totals, no GST, flag PDF later; receipt / license / open request checks", async () => {
-  const app = pendingApp({ status: "Receipt Uploaded" });
+  const app = pendingApp({ status: "Receipt Uploaded", applicationStatus: "Committee" }); // ✅ Application Status must be Committee
   const stubs = [
     [LicenseApplication, "findById", () => q(app)],
     [LicenseMaster, "findOne", () => q(null)],
@@ -258,6 +269,13 @@ test("LF6 Step 4 first + renewal: totals, no GST, flag PDF later; receipt / lice
 
   res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
   assert.match(res.body.message, /Application receipt not uploaded yet/);
+  // ✅ NEW — Application Status gate: Not Uploaded / Zone / Police → error; Cancelled → error
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded" }))]]);
+  assert.match(res.body.message, /Application Status is Not Uploaded — change it to Committee/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded", applicationStatus: "Police" }))]]);
+  assert.match(res.body.message, /Application Status is Police/);
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Receipt Uploaded", applicationStatus: "Cancelled" }))]]);
+  assert.match(res.body.message, /application is cancelled/);
   res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [stubs[0], [LicenseMaster, "findOne", () => q({ _id: oid() })]]);
   assert.match(res.body.message, /License already issued for this face — use renewal/);
   res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(app._id) }) }, [stubs[0], stubs[1], [LicenseAmountRequest, "findOne", () => q({ status: "Pending" })]]);
@@ -344,7 +362,7 @@ test("LF9 Step 6 renewal: old license → history, renewalCount +1; Online needs
   const raw = { _id: current._id, mediaId: MEDIA_ID, mediaDetailId: FACE_ID, mediaCode: "ADINMDU050", licenseNumber: "OLD-1", licenseStatus: 2,
     licenseValidTill: new Date("2026-12-31"), applicationNumber: "APP/OLD", yearAmounts: { year1: 20000 }, bribeAmount: 5000, renewalCount: 0, licenseHistory: [] };
   let unset = null;
-  const res = await call(C.issueLicense, { body: issueBody(r, { paymentType: "Online", licenseNumber: "LIC-2" }), files: [pdf("licensePDF")] }, [
+  const res = await call(C.issueLicense, { body: issueBody(r, { paymentType: "Online", licenseNumber: "LIC-2" }), files: [pdf("licensePDF"), pdf("onlineReceiptPDF")] }, [
     [LicenseAmountRequest, "findById", () => q(r)],
     [LicenseMaster, "findOne", () => q(current)],
     [LicenseMaster.collection, "findOne", async () => raw],
@@ -358,6 +376,7 @@ test("LF9 Step 6 renewal: old license → history, renewalCount +1; Online needs
   assert.strictEqual(d.licenseNumber, "LIC-2");
   assert.strictEqual(d.paymentType, "Online");
   assert.strictEqual(d.ddPDF, null);
+  assert.strictEqual(d.onlineReceiptPDF.originalName, "onlineReceiptPDF.pdf"); // ✅ NEW
   assert.strictEqual(d.flagAmountPDF, null);
   assert.strictEqual(d.renewalCount, 1);
   assert.strictEqual(d.applicationNumber, "APP/OLD"); // kept from the current license
@@ -371,6 +390,7 @@ test("LF10 Step 6 checks: approval, paymentType, DD PDF, License No, dates, Lice
     [approvedReq({ status: "Licensed" }), {}, issueFiles, /License already issued for this request/],
     [approvedReq(), { paymentType: "Cash" }, issueFiles, /paymentType must be Online or DD/],
     [approvedReq(), {}, [pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
+    [approvedReq(), { paymentType: "Online" }, [pdf("licensePDF"), pdf("flagAmountPDF")], /onlineReceiptPDF is required for Online/], // ✅ NEW
     [approvedReq(), { licenseNumber: "" }, issueFiles, /licenseNumber is required/],
     [approvedReq(), { validTill: "" }, issueFiles, /validTill is required/],
     [approvedReq(), { validTill: "31-03-2029" }, issueFiles, /validTill must be a valid date/],

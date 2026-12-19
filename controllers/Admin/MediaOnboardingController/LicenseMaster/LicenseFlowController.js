@@ -22,6 +22,7 @@ const { notifyLicenseChat } = require("./licenseChat"); // ✅ NEW — Google Ch
 const { rememberDistributionNames } = require("./LicenseDistributionNameController"); // ✅ NEW — saved distribution names
 const { assertOtherAmountsReady, linkOtherAmountToAmountRequest } = require("./LicenseOtherAmountController"); // ✅ NEW — Other Amounts step
 const H = require("../../../../utils/licenseFlowHelpers");
+const AS = require("../../../../utils/licenseApplicationStatus"); // ✅ NEW — Application Status
 
 const { nowIST, round2, badRequest, forbidden, notFound, isId, isSent, userIdOf, LICENSE_EB_ROLE, CMD_ROLE, APPLICATION_DOCUMENTS } = H;
 
@@ -43,12 +44,34 @@ const APPLICATION_NEXT_ACTION = {
   Saved: "Send amount request", // type 2 Renewal
   Existing: "Licensed", // type 3
 };
-const toApplicationResponse = (doc) => {
+/** ✅ NEW — "Not Uploaded" set automatically (receipt saved / renewal saved); no-op once a status exists */
+const setDefaultApplicationStatus = (doc, user, now, remark) => {
+  if (doc.applicationStatus) return;
+  doc.applicationStatus = AS.DEFAULT_APPLICATION_STATUS;
+  doc.applicationStatusAt = now;
+  doc.applicationStatusBy = user?.userName || "";
+  doc.applicationStatusHistory = [
+    ...(doc.applicationStatusHistory || []),
+    AS.statusHistoryEntry({ status: AS.DEFAULT_APPLICATION_STATUS, previousStatus: "", statusAt: now, remark, user, at: now }),
+  ];
+  if (typeof doc.markModified === "function") doc.markModified("applicationStatusHistory");
+};
+
+// ✅ CHANGED — opts.amountRequestSent: Application Status locked (detail screen passes it)
+const toApplicationResponse = (doc, opts = {}) => {
   const a = plain(doc);
   if (!a) return null;
   const documents = {};
   Object.keys(APPLICATION_DOCUMENTS).forEach((k) => (documents[k] = fileOrNull(a.documents?.[k])));
-  const receipt = a.receipt ? { ...a.receipt, receiptPDF: fileOrNull(a.receipt.receiptPDF) } : null;
+  const receipt = a.receipt
+    ? {
+        ...a.receipt,
+        paymentType: a.receipt.paymentType || "", // ✅ NEW
+        onlineReceiptPDF: fileOrNull(a.receipt.onlineReceiptPDF), // ✅ NEW
+        ddPDF: fileOrNull(a.receipt.ddPDF), // ✅ NEW
+        receiptPDF: fileOrNull(a.receipt.receiptPDF),
+      }
+    : null;
   return {
     licenseApplicationId: a._id,
     mediaId: a.mediaId,
@@ -81,8 +104,11 @@ const toApplicationResponse = (doc) => {
     lastRejectReason: a.lastRejectReason || "",
     resubmitCount: a.resubmitCount || 0,
     receipt,
+    // ✅ NEW — Application Status (own key: `status` above is the approval workflow status)
+    applicationStatusInfo: AS.toApplicationStatusResponse(a, opts),
+    isCancelled: AS.isCancelledApplication(a),
     remark: a.remark || "",
-    nextAction: APPLICATION_NEXT_ACTION[a.status] || "",
+    nextAction: AS.isCancelledApplication(a) ? "Cancelled — create a new application" : APPLICATION_NEXT_ACTION[a.status] || "",
     createdBy: a.createdBy,
     createdAt: a.createdAt,
     updatedBy: a.updatedBy,
@@ -140,7 +166,7 @@ const toAmountResponse = (doc) => {
 
 const LICENSE_KEYS = [
   "licenseApplicationId", "amountRequestId", "requestType", "applicationNumber", "propertyId", "lightingType",
-  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "validFrom", "licenseValidTill",
+  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "onlineReceiptPDF", "validFrom", "licenseValidTill",
   "financialYearAmounts", "licenseAmount", "otherAmounts", "otherAmount", "flagAmountEnabled", "flagAmount",
   "flagAmountPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
 ];
@@ -162,8 +188,10 @@ const licenseView = (l) => ({
   totalSqFt: l.totalSqFt || 0,
   hoardingBoundary: H.plainHoardingBoundary(l.hoardingBoundary), // ✅ NEW
   licenseNumber: l.licenseNumber || "",
+  licenseDate: l.licenseDate || null, // ✅ NEW
   paymentType: l.paymentType || "",
   ddPDF: fileOrNull(l.ddPDF),
+  onlineReceiptPDF: fileOrNull(l.onlineReceiptPDF), // ✅ NEW
   validFrom: l.validFrom || null,
   validTill: l.licenseValidTill || null,
   licenseStatus: l.licenseStatus ?? null,
@@ -288,11 +316,21 @@ const readExistingLicenseFields = (req) => {
   if (validFrom !== undefined) out.validFrom = validFrom;
   const validTill = H.readDate(body, "validTill");
   if (validTill !== undefined) out.licenseValidTill = validTill;
-  ["ddPDF", "licensePDF", "flagAmountPDF"].forEach((k) => {
+  ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF"].forEach((k) => { // ✅ + onlineReceiptPDF
     const f = H.pdfFromReq(req, k);
     if (f !== undefined) out[k] = f;
   });
   const receipt = {};
+  // ✅ NEW — receipt payment type + its PDF (own keys: ddPDF / onlineReceiptPDF are the license's here)
+  if (body.receiptPaymentType !== undefined) {
+    const p = String(body.receiptPaymentType ?? "").trim();
+    if (p && !["Online", "DD"].includes(p)) throw badRequest("receiptPaymentType must be Online or DD");
+    receipt.paymentType = p;
+  }
+  const receiptOnline = H.pdfFromReq(req, "receiptOnlineReceiptPDF");
+  if (receiptOnline !== undefined) receipt.onlineReceiptPDF = receiptOnline;
+  const receiptDd = H.pdfFromReq(req, "receiptDdPDF");
+  if (receiptDd !== undefined) receipt.ddPDF = receiptDd;
   const receiptNumber = H.readText(body, "receiptNumber");
   if (receiptNumber !== undefined) receipt.receiptNumber = receiptNumber;
   const receiptDate = H.readDate(body, "receiptDate");
@@ -414,6 +452,7 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
       licenseNumber: licFields.licenseNumber,
       paymentType: licFields.paymentType || "",
       ddPDF: licFields.paymentType === "DD" ? licFields.ddPDF : null,
+      onlineReceiptPDF: licFields.paymentType === "Online" ? licFields.onlineReceiptPDF || null : null, // ✅ NEW
       validFrom: licFields.validFrom,
       licenseValidTill: licFields.licenseValidTill,
       licenseStatus: licenseStatusOf(licFields.licenseValidTill),
@@ -482,9 +521,9 @@ const editExistingLicense = async (req, res, { doc, fields, documents, user, now
   Object.assign(request, flag, H.amountTotals({ ...plain(request), ...flag, financialYearAmounts: plain({ x: request.financialYearAmounts }).x, otherAmounts: plain({ x: request.otherAmounts }).x }));
 
   // license fields (merged with the current ones for the checks)
-  const LIC_KEYS = { licenseNumber: "licenseNumber", paymentType: "paymentType", validFrom: "validFrom", licenseValidTill: "validTill", ddPDF: "ddPDF", licensePDF: "licensePDF", flagAmountPDF: "flagAmountPDF" };
+  const LIC_KEYS = { licenseNumber: "licenseNumber", paymentType: "paymentType", validFrom: "validFrom", licenseValidTill: "validTill", ddPDF: "ddPDF", onlineReceiptPDF: "onlineReceiptPDF", licensePDF: "licensePDF", flagAmountPDF: "flagAmountPDF" };
   Object.entries(licFields).forEach(([k, v]) => {
-    const isFile = ["ddPDF", "licensePDF", "flagAmountPDF"].includes(k);
+    const isFile = ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF"].includes(k);
     const before = license[k] instanceof Date ? license[k].getTime() : String(license[k] ?? "");
     const after = v instanceof Date ? v.getTime() : String(v ?? "");
     if (isFile || before !== after) {
@@ -494,6 +533,7 @@ const editExistingLicense = async (req, res, { doc, fields, documents, user, now
   });
   if (Number(flag.flagAmountEnabled) !== 1) license.flagAmountPDF = null;
   if (license.paymentType !== "DD") license.ddPDF = null;
+  if (license.paymentType !== "Online") license.onlineReceiptPDF = null; // ✅ NEW
   checkExistingLicense(plain(license), flag.flagAmountEnabled);
 
   const unique = [...new Set(changedFields)];
@@ -548,6 +588,7 @@ const saveLicenseApplication = async (req, res) => {
 
       // type 2 — Renewal: editable until the amount request is sent (no approval)
       if (type === 2) {
+        AS.assertNotCancelled(doc); // ✅ NEW
         if (doc.status !== "Saved" || (await LicenseAmountRequest.exists({ licenseApplicationId: doc._id }))) {
           throw badRequest("Renewal application cannot be edited after the amount request is sent");
         }
@@ -608,8 +649,9 @@ const saveLicenseApplication = async (req, res) => {
     if (!media) throw notFound("Media not found");
     const face = (media.mediaDetails || []).find((d) => String(d._id) === String(mediaDetailId));
     if (!face) throw badRequest("mediaDetailId does not belong to this mediaId");
+    // ✅ CHANGED — a cancelled application does not count: the site can get a new application
     const [existingApp, existingLicense] = await Promise.all([
-      LicenseApplication.findOne({ mediaDetailId }, "_id").lean(),
+      LicenseApplication.findOne({ mediaDetailId, applicationStatus: { $ne: AS.CANCELLED_STATUS } }, "_id").lean(),
       LicenseMaster.findOne({ mediaDetailId }, "_id").lean(),
     ]);
     if (existingApp || existingLicense) throw badRequest("Application already exists for this face — use renewal");
@@ -620,10 +662,20 @@ const saveLicenseApplication = async (req, res) => {
 
     if (type === 3) return await createExistingLicense(req, res, { base, fields, documentsFull, user, now });
 
+    // ✅ NEW — type 2 (Renewal) has no receipt step: its Application Status starts at "Not Uploaded" now
+    const statusStart = type === 2
+      ? {
+          applicationStatus: AS.DEFAULT_APPLICATION_STATUS,
+          applicationStatusAt: now,
+          applicationStatusBy: user?.userName || "",
+          applicationStatusHistory: [AS.statusHistoryEntry({ status: AS.DEFAULT_APPLICATION_STATUS, statusAt: now, remark: "Set automatically when the renewal was saved", user, at: now })],
+        }
+      : {};
     let doc;
     try {
       doc = await LicenseApplication.create({
         ...base,
+        ...statusStart,
         applicationType: type,
         ...fields,
         totalSqFt: sqFt(fields.length, fields.breadth),
@@ -639,7 +691,13 @@ const saveLicenseApplication = async (req, res) => {
         updatedAt: now,
       });
     } catch (e) {
-      if (e?.code === 11000) throw badRequest("Application already exists for this face — use renewal");
+      if (e?.code === 11000) {
+        // the old unique index on mediaDetailId is still in the database and the face has a cancelled application
+        const cancelledApp = await LicenseApplication.exists({ mediaDetailId, applicationStatus: AS.CANCELLED_STATUS });
+        throw badRequest(cancelledApp
+          ? "New application cannot be saved yet — the database index on mediaDetailId must be updated (run the license renewal index migration)"
+          : "Application already exists for this face — use renewal");
+      }
       throw e;
     }
     notifyLicenseChat(type === 2 ? "renewalSaved" : "application", { application: doc });
@@ -663,7 +721,8 @@ const RENEWAL_LICENSE_DEFAULTS = ["propertyId", "lightingType", "length", "bread
 
 /** a type 4 application of this face that has not been licensed yet (one open renewal per face) */
 const openRenewalApplication = async (mediaDetailId) => {
-  const apps = await LicenseApplication.find({ mediaDetailId, applicationType: 4 }, "_id status").lean();
+  // ✅ CHANGED — a cancelled renewal application is closed (a new one can be created)
+  const apps = await LicenseApplication.find({ mediaDetailId, applicationType: 4, applicationStatus: { $ne: AS.CANCELLED_STATUS } }, "_id status").lean();
   for (const a of apps) {
     const licensed = await LicenseAmountRequest.exists({ licenseApplicationId: a._id, status: "Licensed" });
     if (!licensed) return a;
@@ -753,6 +812,7 @@ const approveLicenseApplication = async (req, res) => {
     const doc = await LicenseApplication.findById(body.licenseApplicationId);
     if (!doc) throw notFound("License application not found");
     if (doc.status !== "Pending") throw badRequest("Application is not pending CMD approval");
+    AS.assertNotCancelled(doc); // ✅ NEW
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();
     notifyLicenseChat("applicationDecision", { application: doc, action });
@@ -779,18 +839,33 @@ const saveLicenseApplicationReceipt = async (req, res) => {
     const doc = await LicenseApplication.findById(body.licenseApplicationId);
     if (!doc) throw notFound("License application not found");
     if ([2, 3].includes(Number(doc.applicationType))) throw badRequest("Receipt is not needed for applicationType 2 / 3");
+    AS.assertNotCancelled(doc); // ✅ NEW
     if (!["Approved", "Receipt Uploaded"].includes(doc.status)) throw badRequest("Application not approved by CMD yet");
     if (doc.status === "Receipt Uploaded") {
       const sent = await LicenseAmountRequest.exists({ licenseApplicationId: doc._id });
       if (sent) throw badRequest("Receipt cannot be changed after the amount request is sent");
     }
-    const receiptPDF = H.pdfFromReq(req, "receiptPDF");
+    // ✅ CHANGED — an update keeps the saved PDFs that are not uploaded again
+    const prev = plain(doc.receipt) || {};
+    const receiptPDF = H.pdfFromReq(req, "receiptPDF") || H.plainFile(prev.receiptPDF);
     if (!receiptPDF) throw badRequest("receiptPDF is required");
+    // ✅ NEW — paymentType Online → onlineReceiptPDF / DD → ddPDF (both required by type)
+    const paymentType = String(body.paymentType ?? "").trim();
+    if (!["Online", "DD"].includes(paymentType)) throw badRequest("paymentType must be Online or DD");
+    const onlineReceiptPDF = paymentType === "Online" ? H.pdfFromReq(req, "onlineReceiptPDF") || H.plainFile(prev.onlineReceiptPDF) : null;
+    const ddPDF = paymentType === "DD" ? H.pdfFromReq(req, "ddPDF") || H.plainFile(prev.ddPDF) : null;
+    if (paymentType === "Online" && !onlineReceiptPDF) throw badRequest("onlineReceiptPDF is required for Online");
+    if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
     const receiptDate = H.readDate(body, "receiptDate");
     if (!receiptDate) throw badRequest("receiptDate is required");
+    const urnNumber = H.readText(body, "urnNumber") || ""; // ✅ NEW
     H.assertNotFutureDate(receiptDate, "receiptDate"); // ✅ NEW — up to today only
     const now = nowIST();
     doc.receipt = {
+      paymentType,
+      onlineReceiptPDF,
+      ddPDF,
+      urnNumber, // ✅ NEW
       receiptNumber: H.readText(body, "receiptNumber") || "",
       receiptDate,
       receiptPDF,
@@ -800,6 +875,8 @@ const saveLicenseApplicationReceipt = async (req, res) => {
       uploadedAt: now,
     };
     doc.status = "Receipt Uploaded";
+    // ✅ NEW — Application Status starts at "Not Uploaded" (whether Other Amounts are used or not)
+    setDefaultApplicationStatus(doc, req.user, now, "Set automatically when the payment receipt was saved");
     doc.updatedBy = req.user?.userName || "";
     doc.updatedAt = now;
     await doc.save();
@@ -887,6 +964,7 @@ const saveLicenseAmountRequest = async (req, res) => {
       const appType = Number(app.applicationType) || 1;
       if (appType === 3) throw badRequest("Existing license — use renewal (licenseId)");
       if ([1, 4].includes(appType) && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet"); // ✅ CHANGED — + type 4
+      AS.assertApplicationStatusReady(app); // ✅ NEW — Application Status must be Committee (never Cancelled)
       const license = await LicenseMaster.findOne({ mediaDetailId: app.mediaDetailId }, "_id").lean();
       if (appType === 4) {
         // ✅ NEW — Renewal Application: renews the license it was raised for
@@ -993,8 +1071,13 @@ const issueLicense = async (req, res) => {
     if (!["Online", "DD"].includes(paymentType)) throw badRequest("paymentType must be Online or DD");
     const ddPDF = H.pdfFromReq(req, "ddPDF");
     if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
+    const onlineReceiptPDF = H.pdfFromReq(req, "onlineReceiptPDF"); // ✅ NEW
+    if (paymentType === "Online" && !onlineReceiptPDF) throw badRequest("onlineReceiptPDF is required for Online");
     const licenseNumber = H.readText(body, "licenseNumber");
     if (!licenseNumber) throw badRequest("licenseNumber is required");
+    const licenseDate = H.readDate(body, "licenseDate"); // ✅ NEW
+    const urnNumber = H.readText(body, "urnNumber") || ""; // ✅ NEW
+    const beneficiaryName = H.readText(body, "beneficiaryName") || ""; // ✅ NEW
     // ✅ CHANGED — validFrom removed from license-issue (validTill only)
     const validTill = H.readDate(body, "validTill");
     if (!validTill) throw badRequest("validTill is required");
@@ -1058,8 +1141,12 @@ const issueLicense = async (req, res) => {
       totalSqFt: snap.totalSqFt || 0,
       hoardingBoundary: H.plainHoardingBoundary(snap.hoardingBoundary), // ✅ NEW
       licenseNumber,
+      licenseDate: licenseDate || null, // ✅ NEW
       paymentType,
       ddPDF: paymentType === "DD" ? ddPDF : null,
+      onlineReceiptPDF: paymentType === "Online" ? onlineReceiptPDF : null, // ✅ NEW
+      urnNumber,
+      beneficiaryName,
       validFrom: null, // ✅ CHANGED — not taken at license issue any more
       licenseValidTill: validTill,
       licenseStatus: licenseStatusOf(validTill),

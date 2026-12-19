@@ -18,6 +18,7 @@ const { styledSheet, dash, day, dayTime, round2 } = require("../../EbMasterContr
 const { freezeHeaderInXlsxBuffer } = require("../RentalOOHExcelController");
 const OA = require("../../../../utils/licenseOtherAmounts"); // ✅ NEW — Other Amounts sheets
 const OAC = require("./LicenseOtherAmountController");
+const AS = require("../../../../utils/licenseApplicationStatus"); // ✅ NEW — Application Status filter
 
 const readYear = (body, key) => {
   const v = String(body[key] ?? "").trim();
@@ -396,16 +397,33 @@ const downloadLicenseExcel = async (req, res) => {
     let toYear = readYear(body, "toYear");
     if (fromYear && toYear && toYear < fromYear) [fromYear, toYear] = [toYear, fromYear];
 
-    const otherAmountPerson = String(body.otherAmountPerson ?? body.otherAmountStatus ?? "").trim(); // ✅ NEW — list filter
-    const [apps, licenses, requests, otherAmountDocs] = await Promise.all([
+    const otherAmountPerson = String(body.otherAmountPerson ?? body.otherAmountStatus ?? "").trim(); // legacy list filter
+    // ✅ NEW — Application Status filter (same as the list)
+    const applicationStatusIn = H.isSent(body.applicationStatusName) ? AS.matchApplicationStatus(body.applicationStatusName) : null;
+    if (H.isSent(body.applicationStatusName) && !applicationStatusIn) throw H.badRequest(`applicationStatusName must be one of: ${AS.APPLICATION_STATUSES.join(", ")}`);
+    const [allApps, licenses, requests, otherAmountDocs] = await Promise.all([
       LicenseApplication.find({}).lean(),
       LicenseMaster.find({}).lean(),
       LicenseAmountRequest.find({}).lean(),
       OAC.store.allLive(), // ✅ NEW
     ]);
+    // ✅ NEW — a cancelled application of a licensed face is not its current application
+    const licensedFaces = new Set(licenses.map((l) => String(l.mediaDetailId)));
+    let apps = allApps.filter((a) => !(AS.isCancelledApplication(a) && licensedFaces.has(String(a.mediaDetailId))));
+    if (applicationStatusIn) {
+      const newest = new Map();
+      apps.forEach((a) => newest.set(String(a.mediaDetailId), V.newerApp(newest.get(String(a.mediaDetailId)) || null, a)));
+      const keep = new Set([...newest].filter(([, a]) => AS.applicationStatusOf(a) === applicationStatusIn).map(([k]) => k));
+      apps = apps.filter((a) => keep.has(String(a.mediaDetailId)));
+    }
     const info = await V.faceInfoOf([...apps, ...licenses, ...requests].map((x) => x.mediaDetailId));
     // ✅ NEW — Other Amount status filter: only the sites whose newest other amount request is with that person
     let faceRows = { apps, licenses, requests, info };
+    if (applicationStatusIn) {
+      const keepFaces = new Set(apps.map((a) => String(a.mediaDetailId)));
+      const inFaces = (x) => keepFaces.has(String(x.mediaDetailId));
+      faceRows = { apps, licenses: licenses.filter(inFaces), requests: requests.filter(inFaces), info };
+    }
     if (otherAmountPerson) {
       const byFace = new Map();
       otherAmountDocs.forEach((o) => byFace.set(String(o.mediaDetailId), [...(byFace.get(String(o.mediaDetailId)) || []), o]));
@@ -418,7 +436,8 @@ const downloadLicenseExcel = async (req, res) => {
     const period = fromYear || toYear
       ? `${fromYear || toYear}${toYear && toYear !== fromYear ? ` to ${toYear}` : ""}`
       : "All financial years";
-    const buffer = licenseWorkbook({ details, years, period: otherAmountPerson ? `${period} | Other Amount Status: ${otherAmountPerson}` : period, otherAmounts });
+    const periodLabel = applicationStatusIn ? `${period} | Application Status: ${applicationStatusIn}` : otherAmountPerson ? `${period} | Other Amount Status: ${otherAmountPerson}` : period;
+    const buffer = licenseWorkbook({ details, years, period: periodLabel, otherAmounts });
 
     const tag = fromYear || toYear ? `FY_${fromYear || toYear}_to_${toYear || fromYear}` : "All_Years";
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

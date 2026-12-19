@@ -9,10 +9,12 @@ const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/Med
 const LicenseMaster = require("../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const LicenseApplication = require("../../../models/Admin/MediaOnboardingSchema/LicenseApplicationSchema");
 const LicenseAmountRequest = require("../../../models/Admin/MediaOnboardingSchema/LicenseAmountRequestSchema");
+const LicenseOtherAmountRequest = require("../../../models/Admin/MediaOnboardingSchema/LicenseOtherAmountRequestSchema"); // ✅ NEW — License Dashboard (person amounts)
 const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
 const RA = require("../../../utils/reportAnalytics");
 const { computeLicenseReport, computeEbReport } = require("../../../utils/licenseEbReport");
+const { computeLicenseDashboard } = require("../../../utils/licenseDashboard"); // ✅ NEW
 
 const REPORT_ROLES = [1, 2, 3, 4, 5, 6, 7];
 const allowed = (req) => REPORT_ROLES.includes(Number(req.user?.userType));
@@ -34,6 +36,19 @@ const db = {
   applications: () => LicenseApplication.find({ status: { $ne: "Rejected" } }).select(SELECT.application).maxTimeMS(25000).lean(),
   requests: () => LicenseAmountRequest.find({ status: { $ne: "Rejected" } }).select(SELECT.request).maxTimeMS(25000).lean(),
   ebLines: () => EbMaster.find({}).select(SELECT.eb).maxTimeMS(25000).lean(),
+  // ✅ NEW — License Dashboard: rejected records included (CMD "not approved" counts)
+  allApplications: () =>
+    LicenseApplication.find({})
+      .select(`${SELECT.application} licenseId rejectReason lastRejectReason applicationStatus applicationStatusAt applicationStatusHistory.status applicationStatusHistory.statusAt applicationStatusHistory.at`)
+      .maxTimeMS(25000)
+      .lean(),
+  allRequests: () => LicenseAmountRequest.find({}).select(`${SELECT.request} rejectReason lastRejectReason createdAt licensedAt`).maxTimeMS(25000).lean(),
+  dashboardLicenses: () => LicenseMaster.find({}).select(`${SELECT.license} licenseApplicationId applicationNumber licenseHistory.licenseApplicationId`).maxTimeMS(25000).lean(),
+  otherAmounts: () =>
+    LicenseOtherAmountRequest.find({ status: { $nin: ["Rejected", "Withdrawn"] } })
+      .select("licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city parentRequestId sequence persons totalAmount status workStatus requestedAt cmdApprovedAt")
+      .maxTimeMS(25000)
+      .lean(),
 };
 
 const handler = (message, build) => async (req, res) => {
@@ -57,4 +72,27 @@ const getEbReport = handler("EB report fetched", async (f) => {
   return computeEbReport({ media, lines }, f, nowIST());
 });
 
-module.exports = { getLicenseReport, getEbReport, db, REPORT_ROLES };
+// ✅ NEW — POST /admin/report-analytics/license-dashboard  Body: { city?, mediaType? } (no period: current state)
+const getLicenseDashboard = async (req, res) => {
+  try {
+    if (!allowed(req)) return errorResponse(res, "Forbidden", null, 403);
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    const pick = (v) => (typeof v === "string" && v.trim() && !/^all\b/i.test(v.trim()) ? v.trim() : undefined);
+    const [media, licenses, applications, requests, otherAmounts] = await Promise.all([db.media(), db.dashboardLicenses(), db.allApplications(), db.allRequests(), db.otherAmounts()]);
+    const data = computeLicenseDashboard({ media, licenses, applications, requests, otherAmounts }, { city: pick(body.city), mediaType: pick(body.mediaType) }, nowIST());
+    // echoed like every report-analytics answer: the app checks source / siteStatus before showing it
+    const parsed = RA.parseFilters(body);
+    const pf = parsed.error ? {} : parsed.filters;
+    data.filters = {
+      source: pf.source || body.source || "rentalMaster",
+      siteStatus: pf.siteStatus || body.siteStatus || "all",
+      city: pick(body.city) || null,
+      mediaType: pick(body.mediaType) || null,
+    };
+    return successResponse(res, "License dashboard fetched", data);
+  } catch (error) {
+    return errorResponse(res, "Failed to build license dashboard", error.message, 500);
+  }
+};
+
+module.exports = { getLicenseReport, getEbReport, getLicenseDashboard, db, REPORT_ROLES };

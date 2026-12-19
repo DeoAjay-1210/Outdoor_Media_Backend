@@ -14,6 +14,7 @@ const H = require("../../../../utils/licenseFlowHelpers");
 const { toApplicationResponse, toAmountResponse, toLicenseResponse } = require("./LicenseFlowController");
 const OAC = require("./LicenseOtherAmountController"); // ✅ NEW — Other Amounts step
 const OA = require("../../../../utils/licenseOtherAmounts");
+const AS = require("../../../../utils/licenseApplicationStatus"); // ✅ NEW — Application Status
 
 /** ✅ NEW — list-row summary of the face's newest Other Amount request (null: none); all = every request of the face */
 const otherAmountSummary = (r, all = []) => {
@@ -46,10 +47,10 @@ const fail = (res, error) => errorResponse(res, error.message, null, error.statu
 const lookups = {
   mediaFaces: (faceIds) =>
     MediaOnboarding.find({ "mediaDetails._id": { $in: faceIds } })
-      .select("mediaDetails._id mediaDetails.mediaType mediaDetails.state")
+      .select("mediaDetails._id mediaDetails.mediaType mediaDetails.state mediaDetails.location")
       .lean(),
 };
-// ✅ CHANGED — mediaDetailId → { mediaType, state } of the face (one query; failed lookup → empty map)
+// ✅ CHANGED — mediaDetailId → { mediaType, state, location } of the face (one query; failed lookup → empty map)
 const faceInfoOf = async (faceIds) => {
   const ids = [...new Set(faceIds.map((id) => String(id || "")).filter((id) => isId(id)))];
   const out = new Map();
@@ -59,12 +60,16 @@ const faceInfoOf = async (faceIds) => {
     (await lookups.mediaFaces(ids.map((id) => new mongoose.Types.ObjectId(id)))).forEach((m) =>
       (m.mediaDetails || []).forEach((d) => {
         if (want.has(String(d._id))) {
-          out.set(String(d._id), { mediaType: String(d.mediaType || "").trim(), state: String(d.state || "").trim() });
+          out.set(String(d._id), {
+            mediaType: String(d.mediaType || "").trim(),
+            state: String(d.state || "").trim(),
+            location: String(d.location || "").trim(),
+          });
         }
       }),
     );
   } catch (_) {
-    /* mediaType / state stay "" */
+    /* mediaType / state / location stay "" */
   }
   return out;
 };
@@ -94,8 +99,8 @@ const PENDING_APPROVALS = ["application", "amount", "otheramount"]; // ✅ CHANG
 const APPLICATION_TYPE_NAMES = { 1: "New", 2: "Renewal", 3: "Existing", 4: "Renewal Application" };
 const lc = (v) => String(v ?? "").trim().toLowerCase();
 const sortedUnique = (vals) => [...new Set(vals.map((v) => String(v || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-const STAGES = ["application", "receipt", "amount", "issue", "licensed"];
-const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed"];
+const STAGES = ["application", "receipt", "amount", "issue", "licensed", "cancelled"]; // ✅ + cancelled
+const STATUSES = ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Licensed", "Cancelled"];
 // ✅ NEW — licenseStatusType (one number per step) for the list filter / tabs
 const LICENSE_STATUS_TYPES = {
   1: "Application waiting for CMD approval", // application Pending (+ Rejected → edit & resubmit)
@@ -135,6 +140,8 @@ function faceStage(app, req, lic, renewalOpen = false) {
     return { stage: "licensed", status: "Licensed", nextAction: renew ? "Renew" : "Active" };
   }
   if (!app) return { stage: "application", status: "", nextAction: "Create application" };
+  // ✅ NEW — newest application cancelled (no license): the site needs a new application
+  if (AS.isCancelledApplication(app)) return { stage: "cancelled", status: "Cancelled", nextAction: "Create new application" };
   if (app.status === "Pending") return { stage: "application", status: "Pending", nextAction: "Waiting for CMD approval (application)" };
   if (app.status === "Rejected") return { stage: "application", status: "Rejected", nextAction: "Edit & resubmit" };
   if (app.status === "Approved") return { stage: "receipt", status: "Approved", nextAction: "Upload receipt" };
@@ -149,7 +156,7 @@ const appTime = (a) => new Date(a.createdAt || 0).getTime();
 const newerApp = (a, b) => (!a ? b : appTime(b) > appTime(a) || (appTime(b) === appTime(a) && String(b._id) > String(a._id)) ? b : a);
 /** type 4 application with no Licensed amount request of its own */
 const isRenewalOpen = (app, reqs) =>
-  !!app && Number(app.applicationType) === 4 &&
+  !!app && Number(app.applicationType) === 4 && !AS.isCancelledApplication(app) && // ✅ cancelled → closed
   !(reqs || []).some((r) => String(r.licenseApplicationId) === String(app._id) && r.status === "Licensed");
 
 // ─────────────────────────────────────────────────────────────
@@ -185,6 +192,9 @@ const listLicenseApplications = async (req, res) => {
     if (pendingApproval && !PENDING_APPROVALS.includes(pendingApproval)) throw badRequest("pendingApproval must be application, amount or otherAmount");
     // ✅ NEW — Other Amount status (person the file is with, e.g. AE) of the current cycle
     const otherAmountPersonIn = OA.keyOf(body.otherAmountPerson ?? body.otherAmountStatus);
+    // ✅ NEW — Application Status filter (Not Uploaded / Zone / Police / Committee / Cancelled)
+    const applicationStatusIn = isSent(body.applicationStatusName) ? AS.matchApplicationStatus(body.applicationStatusName) : null;
+    if (isSent(body.applicationStatusName) && !applicationStatusIn) throw badRequest(`applicationStatusName must be one of: ${AS.APPLICATION_STATUSES.join(", ")}`);
     const cityIn = lc(body.city);
     const stateIn = lc(body.state);
     const mediaTypeIn = lc(body.mediaType ?? body.type);
@@ -226,6 +236,17 @@ const listLicenseApplications = async (req, res) => {
       f.app = newerApp(f.app, a); // ✅ CHANGED — newest application of the face
     });
     licenses.forEach((l) => (at(l.mediaDetailId).lic = l));
+    // ✅ NEW — licensed face whose newest application was cancelled: the newest live application is current
+    apps.forEach((a) => {
+      const f = at(a.mediaDetailId);
+      if (f.lic && f.app && AS.isCancelledApplication(f.app) && !AS.isCancelledApplication(a)) {
+        f.live = newerApp(f.live || null, a);
+      }
+    });
+    faces.forEach((f) => {
+      if (f.lic && f.app && AS.isCancelledApplication(f.app) && f.live) f.app = f.live;
+      delete f.live;
+    });
     requests.forEach((r) => {
       const f = at(r.mediaDetailId);
       if (!f.req) f.req = r; // newest first
@@ -257,9 +278,15 @@ const listLicenseApplications = async (req, res) => {
         mediaName: src.mediaName || "",
         mediaType: "", // ✅ NEW — filled from the face below
         state: "", // ✅ NEW — filled from the face below
+        siteBasedState: "",
+        location: "",
         city: src.city || "",
         applicationNumber: app?.applicationNumber || lic?.applicationNumber || "",
         applicationStatus: app?.status || "",
+        // ✅ NEW — Application Status of the newest application ("" = not reached yet)
+        applicationStatusName: AS.applicationStatusOf(app),
+        applicationStatusAt: app?.applicationStatusAt || null,
+        applicationCancelled: AS.isCancelledApplication(app),
         stage: st.stage,
         status: st.status,
         latestAmountRequest: latest
@@ -300,6 +327,8 @@ const listLicenseApplications = async (req, res) => {
       const fi = info.get(String(r.mediaDetailId));
       r.mediaType = fi?.mediaType || "";
       r.state = fi?.state || "";
+      r.siteBasedState = fi?.state || "";
+      r.location = fi?.location || "";
       r._years = faceYears(r._src);
     });
     // options from every row (before any filter) so the dropdowns never lose the selected value
@@ -312,6 +341,7 @@ const listLicenseApplications = async (req, res) => {
       pendingApprovals: PENDING_APPROVALS,
       // ✅ NEW — Other Amount status filter: default persons + every person used as a status
       otherAmountPersons: [...new Set([...OA.DEFAULT_OTHER_AMOUNT_PERSONS, ...sortedUnique(rows.map((r) => r.otherAmountStatus))])],
+      applicationStatuses: AS.APPLICATION_STATUSES, // ✅ NEW
     };
     if (rx) {
       rows = rows.filter((r) => [r.mediaCode, r.mediaName, r.applicationNumber, r.currentLicense?.licenseNumber, r.city].some((v) => v && rx.test(v)));
@@ -322,6 +352,7 @@ const listLicenseApplications = async (req, res) => {
     if (fyIn) rows = rows.filter((r) => r._years.has(fyIn));
     if (applicationTypeIn) rows = rows.filter((r) => r.applicationType === applicationTypeIn);
     if (otherAmountPersonIn) rows = rows.filter((r) => OA.keyOf(r.otherAmountStatus) === otherAmountPersonIn); // ✅ NEW
+    if (applicationStatusIn) rows = rows.filter((r) => r.applicationStatusName === applicationStatusIn); // ✅ NEW
 
     // ✅ NEW — count per licenseStatusType (after search / mediaDetailId, before the stage / status / type filters)
     const licenseStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
@@ -454,6 +485,15 @@ function buildTimeline(appOrApps, requests) {
     t.push({ action: renewal ? "Renewal application created" : "Application created", by: app.createdBy || "", at: app.createdAt || null, remark: "" });
     (app.approvalHistory || []).forEach((h) => t.push({ action: APP_HISTORY_TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
     if (app.receipt?.uploadedAt) t.push({ action: "Receipt uploaded", by: app.receipt.uploadedBy || "", at: app.receipt.uploadedAt, remark: app.receipt.remark || "" });
+    // ✅ NEW — Application Status changes (date & time entered by the user)
+    (app.applicationStatusHistory || []).forEach((h) =>
+      t.push({
+        action: h.status === AS.CANCELLED_STATUS ? "Application cancelled" : `Application status: ${h.status}`,
+        by: h.by || "",
+        at: h.statusAt || h.at || null,
+        remark: h.remark || "",
+      }),
+    );
   }
   (requests || []).forEach((r) => {
     if (r.requestType === "Existing") {
@@ -502,27 +542,53 @@ const getLicenseApplicationDetail = async (req, res) => {
  * Every application of the face (oldest first); the newest one unless one was asked for.
  */
 async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
-  const [apps, license, requests, otherAmounts] = await Promise.all([
+  const [apps, license, requests, otherAmounts, info] = await Promise.all([
     LicenseApplication.find({ mediaDetailId }).sort({ createdAt: 1, _id: 1 }).lean(),
     LicenseMaster.findOne({ mediaDetailId }).lean(),
     LicenseAmountRequest.find({ mediaDetailId }).sort({ requestedAt: -1, _id: -1 }).lean(),
     OAC.store.liveOfFace(mediaDetailId), // ✅ NEW — Other Amount requests (newest first)
+    faceInfoOf([mediaDetailId]),
   ]);
   // ✅ NEW — main requests (newest first) with their additional (extra) requests; the open one = current cycle
   const mains = (otherAmounts || []).filter((o) => !o.parentRequestId);
   const extrasOf = (m) => (otherAmounts || []).filter((o) => String(o.parentRequestId || "") === String(m._id));
+  // ✅ CHANGED — a request linked to an amount request that is already Licensed belongs to a finished
+  // cycle: it is not the current one any more, so a renewal starts with a fresh Other Amounts form
+  // (the old request stays in otherAmountRequests for the previous-cycle view).
+  const amountStatus = new Map(requests.map((r) => [String(r._id), r.status]));
+  const inCurrentCycle = (o) => !o.amountRequestId || amountStatus.get(String(o.amountRequestId)) !== "Licensed";
   const openOtherAmount = mains.find((o) =>
     o.status === "Pending" ||
     o.status === "Rejected" ||
     extrasOf(o).some((a) => a.status === "Pending" || a.status === "Rejected")
-  ) || mains.find((o) => !o.amountRequestId) || mains[0] || null;
-  const appDoc = app || apps[apps.length - 1] || null;
+  ) || mains.find((o) => !o.amountRequestId) || mains.find(inCurrentCycle) || null;
+  let appDoc = app || apps[apps.length - 1] || null;
+  // ✅ NEW — a cancelled application of a licensed face is not the current one (the license's
+  // application stays current; the cancelled one is listed in cancelledApplications)
+  if (appDoc && license && AS.isCancelledApplication(appDoc)) {
+    appDoc = [...apps].reverse().find((a) => !AS.isCancelledApplication(a)) || appDoc;
+  }
   if (!appDoc && !license && !requests.length) throw notFound(notFoundMessage);
+  // ✅ NEW — Application Status is locked once the application's amount request is sent
+  const sentFor = (a) => requests.some((r) => String(r.licenseApplicationId || "") === String(a?._id || "-") && r.requestType !== "Existing");
+  const appResponse = (a) => toApplicationResponse(a, { amountRequestSent: sentFor(a) });
+  // ✅ NEW — cancelled applications (details + PDFs + their withdrawn other amounts), newest first;
+  // they are not part of the license cycles / past values
+  const cancelled = apps.filter(AS.isCancelledApplication);
+  const cancelledOas = cancelled.length ? await OAC.store.ofApplications(cancelled.map((a) => a._id)) : [];
+  const cancelledApplications = [...cancelled].reverse().map((a) => {
+    const oas = cancelledOas.filter((o) => String(o.licenseApplicationId) === String(a._id));
+    const mainsOf = oas.filter((o) => !o.parentRequestId);
+    return {
+      ...appResponse(a),
+      otherAmountRequests: mainsOf.map((m) => OA.toOtherAmountResponse(m, oas.filter((o) => String(o.parentRequestId || "") === String(m._id)))),
+    };
+  });
   const lic = toLicenseResponse(license);
   const renewalOpen = isRenewalOpen(appDoc, requests);
   const st = faceStage(appDoc, requests[0] || null, license, renewalOpen);
   const src = appDoc || license || requests[0];
-  const types = await mediaTypesOf([src.mediaDetailId]); // ✅ NEW
+  const fi = info.get(String(src.mediaDetailId)) || {};
   return {
     // ✅ NEW — face header (same keys as the list row)
     licenseApplicationId: appDoc?._id || license?.licenseApplicationId || null,
@@ -533,15 +599,22 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
     mediaDetailId: src.mediaDetailId,
     mediaCode: src.mediaCode || "",
     mediaName: src.mediaName || "",
-    mediaType: types.get(String(src.mediaDetailId)) || "", // ✅ NEW
+    mediaType: fi.mediaType || "",
+    state: fi.state || "",
+    siteBasedState: fi.state || "",
+    location: fi.location || "",
     city: src.city || "",
     stage: st.stage,
     status: st.status,
     nextAction: st.nextAction,
     licenseStatusType: licenseStatusTypeOf(st),
     licenseStatusTypeName: LICENSE_STATUS_TYPES[licenseStatusTypeOf(st)] || "",
-    application: toApplicationResponse(appDoc),
-    applications: apps.map(toApplicationResponse), // every application of the face (first + renewals)
+    application: appResponse(appDoc),
+    // ✅ CHANGED — cancelled applications are left out (past values / cycles); see cancelledApplications
+    applications: apps.filter((a) => !AS.isCancelledApplication(a)).map(appResponse), // every application of the face (first + renewals)
+    cancelledApplications, // ✅ NEW
+    applicationStatusInfo: appDoc ? AS.toApplicationStatusResponse(appDoc, { amountRequestSent: sentFor(appDoc) }) : null, // ✅ NEW
+    applicationStatusOptions: AS.APPLICATION_STATUSES, // ✅ NEW
     amountRequests: requests.map(toAmountResponse),
     currentLicense: lic ? { ...lic, licenseHistory: undefined } : null,
     licenseHistory: lic ? lic.licenseHistory : [],

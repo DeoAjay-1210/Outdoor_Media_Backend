@@ -20,8 +20,9 @@ const cleanPersonName = (name) => {
 
 /**
  * persons: [{ name, amount }] (array or JSON string) → [{ name, amount, isDefault }]
- * Every default person is mandatory (amount 0 allowed, e.g. "-" for ZO); an added person needs a name
- * and an amount > 0; names are unique (case-insensitive); the total must be more than 0.
+ * Default persons are shown by default but can be removed by the user (a sent default person may have
+ * amount 0, e.g. "-" for ZO); an added person needs a name and an amount > 0; names are unique
+ * (case-insensitive); the total must be more than 0.
  * Defaults come first in their fixed order, then the added persons in the sent order.
  * Not sent → undefined.
  */
@@ -51,9 +52,8 @@ const readOtherAmountPersons = (body, { requireDefaults = true } = {}) => {
     if (!persons.length) throw badRequest("Enter the extra amount of at least one person");
     return persons;
   }
-  const missing = DEFAULT_OTHER_AMOUNT_PERSONS.filter((d) => !seen.has(d));
-  if (missing.length) throw badRequest(`Mandatory persons missing: ${missing.join(", ")}`);
-  const defaults = DEFAULT_OTHER_AMOUNT_PERSONS.map((d) => seen.get(d));
+  // ✅ default persons are no longer mandatory — the user can remove them from the form
+  const defaults = DEFAULT_OTHER_AMOUNT_PERSONS.filter((d) => seen.has(d)).map((d) => seen.get(d));
   const added = [...seen.values()].filter((p) => !p.isDefault);
   const persons = [...defaults, ...added];
   if (!(otherAmountTotal(persons) > 0)) throw badRequest("Enter the other amount of at least one person");

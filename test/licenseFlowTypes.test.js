@@ -103,6 +103,14 @@ test("LT1 type 2 Renewal: saved without approval → amount request (Renewal) �
   res = await call(C.saveLicenseApplicationReceipt, { body: { licenseApplicationId: String(created._id), receiptDate: "2026-12-06" }, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(created)]]);
   assert.match(res.body.message, /Receipt is not needed for applicationType 2 \/ 3/);
 
+  // ✅ NEW — type 2 starts at Application Status "Not Uploaded"; the amount request needs Committee
+  assert.strictEqual(created.applicationStatus, "Not Uploaded");
+  res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(created._id), flagAmountEnabled: 0 }) }, [
+    [LicenseApplication, "findById", () => q(created)],
+  ]);
+  assert.match(res.body.message, /change it to Committee/);
+  created.applicationStatus = "Committee";
+
   res = await call(C.saveLicenseAmountRequest, { body: amountBody({ licenseApplicationId: String(created._id), flagAmountEnabled: 0 }) }, [
     [LicenseApplication, "findById", () => q(created)], [LicenseMaster, "findOne", () => q(null)],
     [LicenseAmountRequest, "findOne", () => q(null)], [LicenseAmountRequest, "create", async (o) => mk({ _id: oid(), ...o })],
@@ -112,7 +120,7 @@ test("LT1 type 2 Renewal: saved without approval → amount request (Renewal) �
   assert.strictEqual(res.body.data.licenseId, null);
 
   const r = approvedReq({ requestType: "Renewal", licenseId: null, licenseApplicationId: created._id, flagAmountEnabled: 0, flagAmount: 0 });
-  res = await call(C.issueLicense, { body: issueBody(r, { paymentType: "Online" }), files: [pdf("licensePDF")] }, [
+  res = await call(C.issueLicense, { body: issueBody(r, { paymentType: "Online" }), files: [pdf("licensePDF"), pdf("onlineReceiptPDF")] }, [
     [LicenseAmountRequest, "findById", () => q(r)], [LicenseMaster, "findOne", () => q(null)],
     [LicenseApplication, "findById", () => q(created)], [LicenseMaster.prototype, "save", async function () { return this; }],
   ]);

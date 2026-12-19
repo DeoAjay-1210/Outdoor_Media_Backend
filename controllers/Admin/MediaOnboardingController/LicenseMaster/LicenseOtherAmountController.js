@@ -2,11 +2,12 @@
 // ✅ NEW — License "Other Amounts" step (after the Payment Receipt, before the License Amount Request)
 //   POST /admin/license-other-amount-request    userType 1  create / edit (+ resubmit after reject)
 //   POST /admin/license-other-amount-approval   CMD         action 1 approve / 2 reject
-//   POST /admin/license-other-amount-status     userType 1  status = one of the persons (dated history)
+//   POST /admin/license-other-amount-status     userType 1  (legacy — replaced by the Application Status, not used by the app)
 //   POST /admin/license-other-amount-withdraw   userType 1  Other Amounts switched off (Pending / Rejected only)
 //   POST /admin/license-other-amount-list       list (CMD "Other amount approvals" tab, filters)
 //   GET  /admin/license-other-amount-request/:id
-// Persons AE, AEE, EE, ZO, RI, AC, DC, ADDITIONAL are mandatory; more persons can be added.
+// Persons AE, AEE, EE, ZO, RI, AC, DC, ADDITIONAL are shown by default (removable); more persons can be added.
+// Added persons are saved to the common persons list (LicenseDistributionName) for every site.
 // Once the License Amount Request of the cycle is sent, the request is linked (amountRequestId) and locked.
 // Applies to New (1), Renewal (2), Existing (3) and Renewal Application (4) applications.
 // ─────────────────────────────────────────────────────────────
@@ -18,8 +19,10 @@ const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/Li
 const { successResponse, errorResponse } = require("../../../../utils/response");
 const { notifyLicenseChat } = require("./licenseChat");
 const { sendLicenseCmdMail } = require("./licenseCmdMail"); // ✅ NEW — CMD approved mail (main + additional requests)
+const { rememberOtherAmountPersons } = require("./LicenseDistributionNameController"); // ✅ NEW — common persons list
 const H = require("../../../../utils/licenseFlowHelpers");
 const OA = require("../../../../utils/licenseOtherAmounts");
+const AS = require("../../../../utils/licenseApplicationStatus"); // ✅ NEW — cancelled application: no other amounts
 
 const { nowIST, badRequest, forbidden, notFound, isId, isSent, userIdOf, escapeRegex, LICENSE_EB_ROLE, CMD_ROLE } = H;
 
@@ -27,6 +30,10 @@ const requireRole = (req, role, message) => {
   if (Number(req.user?.userType) !== role) throw forbidden(message);
 };
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
+/** ✅ NEW — added persons are saved to the common persons list (picked on any site); best effort */
+const rememberPersons = (persons, user) => {
+  if (persons && dbReady()) rememberOtherAmountPersons(persons, user);
+};
 const OPEN_AMOUNT_STATUSES = ["Pending", "Approved", "Rejected"];
 
 // ─────────────────────────────────────────────────────────────
@@ -49,6 +56,11 @@ const store = {
     dbReady()
       ? LicenseOtherAmountRequest.findOne({ mediaDetailId, parentRequestId: null, amountRequestId: null, status: { $in: OA.LIVE_OTHER_AMOUNT_STATUSES } }).sort({ requestedAt: -1, _id: -1 })
       : null,
+  /** ✅ NEW — every request (withdrawn too) of the given applications (cancelled-application view) */
+  ofApplications: async (licenseApplicationIds) =>
+    dbReady() && licenseApplicationIds?.length
+      ? LicenseOtherAmountRequest.find({ licenseApplicationId: { $in: licenseApplicationIds } }).sort({ requestedAt: 1, _id: 1 }).lean()
+      : [],
   /** ✅ live additional (extra) requests of a main request */
   additionalOf: async (parentRequestId) =>
     dbReady() && parentRequestId
@@ -100,6 +112,7 @@ const linkOtherAmountToAmountRequest = async (open, amountRequest, user) => {
 // after the save (type 2) or for an Existing license (type 3)
 // ─────────────────────────────────────────────────────────────
 const assertApplicationReady = (app) => {
+  AS.assertNotCancelled(app); // ✅ NEW
   const type = Number(app.applicationType) || 1;
   if ([1, 4].includes(type) && app.status !== "Receipt Uploaded") throw badRequest("Upload the application payment receipt first");
   if (type === 2 && app.status !== "Saved") throw badRequest("Renewal application is not saved yet");
@@ -124,6 +137,7 @@ const saveLicenseOtherAmountRequest = async (req, res) => {
       if (!doc) throw notFound("Other amount request not found");
       if (!["Pending", "Rejected"].includes(doc.status)) throw badRequest("Only Pending / Rejected other amount request can be edited");
       const persons = OA.readOtherAmountPersons(body, { requireDefaults: !OA.isAdditionalRequest(doc) });
+      rememberPersons(persons, user);
       const changedFields = [];
       if (persons && OA.personsKey(persons) !== OA.personsKey(doc.persons)) {
         doc.persons = persons;
@@ -162,6 +176,7 @@ const saveLicenseOtherAmountRequest = async (req, res) => {
       if (open) throw badRequest(`An additional request is already open (${open.status}) — edit it with otherAmountRequestId`);
       const persons = OA.readOtherAmountPersons(body, { requireDefaults: false });
       if (!persons) throw badRequest("persons is required");
+      rememberPersons(persons, user);
       const doc = await LicenseOtherAmountRequest.create({
         parentRequestId: parent._id,
         sequence: extras.length + 1,
@@ -193,6 +208,7 @@ const saveLicenseOtherAmountRequest = async (req, res) => {
     }
 
     const persons = OA.readOtherAmountPersons(body);
+    rememberPersons(persons, user);
 
     // ── create ──
     if (!isSent(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
