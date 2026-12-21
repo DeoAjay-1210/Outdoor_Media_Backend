@@ -15,6 +15,7 @@ const { successResponse, errorResponse } = require("../../../utils/response");
 const RA = require("../../../utils/reportAnalytics");
 const { computeLicenseReport, computeEbReport } = require("../../../utils/licenseEbReport");
 const { computeLicenseDashboard } = require("../../../utils/licenseDashboard"); // ✅ NEW
+const { computeEbDashboard } = require("../../../utils/ebDashboard"); // ✅ NEW — Dashboard → EB tab
 
 const REPORT_ROLES = [1, 2, 3, 4, 5, 6, 7];
 const allowed = (req) => REPORT_ROLES.includes(Number(req.user?.userType));
@@ -49,6 +50,34 @@ const db = {
       .select("licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city parentRequestId sequence persons totalAmount status workStatus requestedAt cmdApprovedAt")
       .maxTimeMS(25000)
       .lean(),
+  // ✅ NEW — EB Dashboard (no reject flow: rejected bills / lines are left out in utils/ebDashboard)
+  dashboardEbLines: () =>
+    EbMaster.find({})
+      .select(
+        "entryType mediaId mediaName city mediaDetailIds lineStatus createdAt " +
+          "application.status application.applicationFee application.supplyType application.categoryOfSupply application.phase application.applicationDate application.createdAt application.approvedAt " +
+          "receipt.uploadedAt " +
+          "advanceRequest.status advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt " +
+          "balanceRequest.status balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt " +
+          "connection.serviceConnectionNumber connection.meterNumber connection.activatedAt " +
+          "bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole bills.createdAt",
+      )
+      .maxTimeMS(25000)
+      .lean(),
+};
+
+/** city / mediaType of a dashboard body ("All …" = no filter) */
+const pickFilter = (v) => (typeof v === "string" && v.trim() && !/^all\b/i.test(v.trim()) ? v.trim() : undefined);
+/** echoed like every report-analytics answer: the app checks source / siteStatus before showing it */
+const echoFilters = (body) => {
+  const parsed = RA.parseFilters(body);
+  const pf = parsed.error ? {} : parsed.filters;
+  return {
+    source: pf.source || body.source || "rentalMaster",
+    siteStatus: pf.siteStatus || body.siteStatus || "all",
+    city: pickFilter(body.city) || null,
+    mediaType: pickFilter(body.mediaType) || null,
+  };
 };
 
 const handler = (message, build) => async (req, res) => {
@@ -77,22 +106,36 @@ const getLicenseDashboard = async (req, res) => {
   try {
     if (!allowed(req)) return errorResponse(res, "Forbidden", null, 403);
     const body = { ...(req.query || {}), ...(req.body || {}) };
-    const pick = (v) => (typeof v === "string" && v.trim() && !/^all\b/i.test(v.trim()) ? v.trim() : undefined);
     const [media, licenses, applications, requests, otherAmounts] = await Promise.all([db.media(), db.dashboardLicenses(), db.allApplications(), db.allRequests(), db.otherAmounts()]);
-    const data = computeLicenseDashboard({ media, licenses, applications, requests, otherAmounts }, { city: pick(body.city), mediaType: pick(body.mediaType) }, nowIST());
-    // echoed like every report-analytics answer: the app checks source / siteStatus before showing it
-    const parsed = RA.parseFilters(body);
-    const pf = parsed.error ? {} : parsed.filters;
-    data.filters = {
-      source: pf.source || body.source || "rentalMaster",
-      siteStatus: pf.siteStatus || body.siteStatus || "all",
-      city: pick(body.city) || null,
-      mediaType: pick(body.mediaType) || null,
-    };
+    const data = computeLicenseDashboard({ media, licenses, applications, requests, otherAmounts }, { city: pickFilter(body.city), mediaType: pickFilter(body.mediaType) }, nowIST());
+    data.filters = echoFilters(body);
     return successResponse(res, "License dashboard fetched", data);
   } catch (error) {
     return errorResponse(res, "Failed to build license dashboard", error.message, 500);
   }
 };
 
-module.exports = { getLicenseReport, getEbReport, getLicenseDashboard, db, REPORT_ROLES };
+// ✅ NEW — POST /admin/report-analytics/eb-dashboard
+// Body: { fy? | startDate? + endDate?, city?, mediaType? } — ✅ CHANGED: + period (same rules as the other report-analytics
+// endpoints). No fy / startDate sent → no period (every line / bill). Sites are always as on today (all sites, no Sites filter).
+const getEbDashboard = async (req, res) => {
+  try {
+    if (!allowed(req)) return errorResponse(res, "Forbidden", null, 403);
+    const body = { ...(req.query || {}), ...(req.body || {}) };
+    const sent = (v) => v !== undefined && v !== null && v !== "";
+    let period = {};
+    if (sent(body.fy) || sent(body.startDate) || sent(body.endDate)) {
+      const parsed = RA.parseFilters(body);
+      if (parsed.error) return errorResponse(res, parsed.error, null, 400);
+      period = { start: parsed.filters.start, end: parsed.filters.end };
+    }
+    const [media, lines] = await Promise.all([db.media(), db.dashboardEbLines()]);
+    const data = computeEbDashboard({ media, lines }, { city: pickFilter(body.city), mediaType: pickFilter(body.mediaType), ...period }, nowIST());
+    data.filters = echoFilters(body);
+    return successResponse(res, "EB dashboard fetched", data);
+  } catch (error) {
+    return errorResponse(res, "Failed to build EB dashboard", error.message, 500);
+  }
+};
+
+module.exports = { getLicenseReport, getEbReport, getLicenseDashboard, getEbDashboard, db, REPORT_ROLES };
