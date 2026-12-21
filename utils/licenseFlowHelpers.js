@@ -10,12 +10,16 @@ const badRequest = (message) => Object.assign(new Error(message), { statusCode: 
 const forbidden = (message) => Object.assign(new Error(message), { statusCode: 403 });
 const notFound = (message) => Object.assign(new Error(message), { statusCode: 404 });
 const isId = (v) => !!v && mongoose.Types.ObjectId.isValid(String(v));
-const userIdOf = (user) => (isId(user?._id) ? user._id : null);
+// ✅ FIXED — authMiddleware sets req.user.userId (not _id), so the id was always saved as null
+const userIdOf = (user) => (isId(user?._id) ? user._id : isId(user?.userId) ? user.userId : null);
 const isSent = (v) => v !== undefined && v !== null && v !== "";
 
 // ✅ CHANGED — the License & EB Executive login (7) is removed; the Rental Executive (1) creates / edits License + EB.
 const LICENSE_EB_ROLE = 1;
 const CMD_ROLE = 3;
+// ✅ NEW — Rental Manager approves license applications (type 1 New / 4 Renewal Application)
+// between the Rental Executive and the CMD; the CMD can still decide first (Manager step → Skipped).
+const RENTAL_MANAGER_ROLE = 2;
 // 7 stays only so older approval steps / history saved by the removed login still show a name
 const ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD", 4: "Other", 5: "Accounts", 6: "Admin", 7: "License & EB Executive" };
 const ACTION_LABELS = { 1: "Approved", 2: "Rejected", 3: "Resubmitted", 4: "Edited" };
@@ -28,6 +32,8 @@ const APPLICATION_DOCUMENTS = {
   topoSketchPDF: "Topo Sketch",
   siteStabilityPDF: "Site Stability Certificate",
   hoardingPlanPDF: "Plan Showing the Hoarding",
+  settledDuesPropertyTaxPDF: "Settled Dues/Property Tax PDF",
+  pattaPDF: "Patta PDF",
 };
 
 // ── body readers ─────────────────────────────────────────────
@@ -322,13 +328,83 @@ const submittedSteps = (user, at) => [
 /**
  * ✅ NEW — approval steps for a response: the submitter (non-CMD) step reads "Created"
  * (records saved before the change stored "Approved"); the CMD step is unchanged.
+ * ✅ CHANGED — the Rental Manager step keeps its own status (Approved is a real approval).
  */
 const presentSteps = (steps) =>
   (steps || []).map((s) => {
     const o = s && s.toObject ? s.toObject() : { ...s };
-    if (Number(o.role) !== CMD_ROLE && o.status === "Approved") o.status = "Created";
+    if (![CMD_ROLE, RENTAL_MANAGER_ROLE].includes(Number(o.role)) && o.status === "Approved") o.status = "Created";
     return o;
   });
+
+// ── ✅ NEW — Rental Manager approval (license applications type 1 / 4 only) ──
+const managerPendingStep = () => ({
+  role: RENTAL_MANAGER_ROLE, roleName: ROLE_NAMES[RENTAL_MANAGER_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "",
+});
+/** application types that go through the Rental Manager step */
+const hasManagerApproval = (app) => [1, 4].includes(Number(app?.applicationType) || 1);
+/** steps on submit of an application: Rental Executive Created → Rental Manager Pending → CMD Pending */
+const submittedApplicationSteps = (user, at) => {
+  const [exec, cmd] = submittedSteps(user, at);
+  return [exec, managerPendingStep(), cmd];
+};
+const plainSteps = (steps) => (steps || []).map((s) => (s && s.toObject ? s.toObject() : { ...s }));
+/** steps with a Rental Manager step (inserted before the CMD step when missing — older records) */
+const withManagerStep = (steps) => {
+  const out = plainSteps(steps);
+  if (out.some((s) => Number(s.role) === RENTAL_MANAGER_ROLE)) return out;
+  const cmdAt = out.findIndex((s) => Number(s.role) === CMD_ROLE);
+  out.splice(cmdAt < 0 ? out.length : cmdAt, 0, managerPendingStep());
+  return out;
+};
+/**
+ * Rental Manager status of an application: Pending / Approved / Rejected / Skipped,
+ * "" when the application has no Manager step (type 2 / 3, or decided before this step existed).
+ * A Pending application saved before the step existed reads Pending (the Manager can still approve).
+ */
+const managerApprovalStatusOf = (app) => {
+  if (!app || !hasManagerApproval(app)) return "";
+  const step = (app.approvalSteps || []).find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  if (step) return step.status || "";
+  return app.status === "Pending" ? "Pending" : "";
+};
+/** response steps of an application: + a virtual Manager step for an older Pending application */
+const presentApplicationSteps = (app) => {
+  const steps = presentSteps(app?.approvalSteps);
+  if (!app || !hasManagerApproval(app) || app.status !== "Pending") return steps;
+  return withManagerStep(steps);
+};
+/**
+ * Rental Manager decision on a Pending application whose Manager step is Pending, in place.
+ * action 1 → Manager Approved (application stays Pending for the CMD);
+ * action 2 → Rejected (remark required) — back to the Rental Executive like a CMD reject.
+ */
+const applyManagerDecision = (doc, action, remark, user, at) => {
+  if (action === 2 && !remark) throw badRequest("remark is required to reject");
+  const steps = withManagerStep(doc.approvalSteps);
+  const mgr = steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  Object.assign(mgr, {
+    status: action === 1 ? "Approved" : "Rejected",
+    by: user?.userName || ROLE_NAMES[RENTAL_MANAGER_ROLE],
+    byUserId: userIdOf(user),
+    at,
+    remark: remark || "",
+  });
+  doc.approvalSteps = steps;
+  doc.approvalHistory = [...(doc.approvalHistory || []), { ...historyEntry(action, user, at, remark), role: RENTAL_MANAGER_ROLE }];
+  if (action === 2) {
+    doc.status = "Rejected";
+    doc.rejectReason = remark;
+    doc.rejectedAt = at;
+    doc.lastRejectReason = remark;
+  }
+  doc.updatedBy = user?.userName || "";
+  doc.updatedAt = at;
+  if (typeof doc.markModified === "function") {
+    doc.markModified("approvalSteps");
+    doc.markModified("approvalHistory");
+  }
+};
 const historyEntry = (action, user, at, remark = "", changedFields) => ({
   action,
   actionLabel: ACTION_LABELS[action],
@@ -343,12 +419,18 @@ const historyEntry = (action, user, at, remark = "", changedFields) => ({
 /**
  * CMD decision on a Pending doc (application / amount request), in place.
  * action 1 → Approved; 2 → Rejected (remark required).
+ * ✅ NEW — opts.managerStep (applications type 1 / 4): the CMD does not wait for the Rental
+ * Manager; a Manager step still Pending is marked Skipped (the Manager can no longer act).
  */
-const applyCmdDecision = (doc, action, remark, user, at) => {
+const applyCmdDecision = (doc, action, remark, user, at, opts = {}) => {
   if (action === 2 && !remark) throw badRequest("remark is required to reject");
-  const steps = (doc.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
+  const steps = opts.managerStep ? withManagerStep(doc.approvalSteps) : plainSteps(doc.approvalSteps);
   const cmd = steps.find((s) => Number(s.role) === CMD_ROLE);
   if (cmd) Object.assign(cmd, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || "CMD", byUserId: userIdOf(user), at, remark: remark || "" });
+  const mgr = opts.managerStep ? steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) : null;
+  if (mgr && mgr.status === "Pending") {
+    Object.assign(mgr, { status: "Skipped", by: "", byUserId: null, at, remark: `Skipped — CMD ${action === 1 ? "approved" : "rejected"} before the Rental Manager` });
+  }
   doc.approvalSteps = steps;
   doc.approvalHistory = [...(doc.approvalHistory || []), historyEntry(action, user, at, remark)];
   if (action === 1) {
@@ -371,7 +453,7 @@ const applyCmdDecision = (doc, action, remark, user, at) => {
 };
 
 /** edit of a Pending / Rejected doc: Rejected → Pending + resubmitCount (history 3), Pending → history 4 */
-const applyResubmit = (doc, user, at, remark, changedFields) => {
+const applyResubmit = (doc, user, at, remark, changedFields, opts = {}) => {
   const wasRejected = doc.status === "Rejected";
   if (wasRejected) {
     doc.resubmitCount = (Number(doc.resubmitCount) || 0) + 1;
@@ -380,7 +462,7 @@ const applyResubmit = (doc, user, at, remark, changedFields) => {
   }
   doc.status = "Pending";
   doc.cmdApprovedAt = null;
-  doc.approvalSteps = submittedSteps(user, at);
+  doc.approvalSteps = opts.managerStep ? submittedApplicationSteps(user, at) : submittedSteps(user, at); // ✅ CHANGED — + Rental Manager step
   doc.approvalHistory = [...(doc.approvalHistory || []), historyEntry(wasRejected ? 3 : 4, user, at, remark, changedFields)];
   doc.updatedBy = user?.userName || "";
   doc.updatedAt = at;
@@ -404,8 +486,10 @@ const fmtDateTime = (d) => {
 
 module.exports = {
   nowIST, round2, escapeRegex, badRequest, forbidden, notFound, isId, userIdOf, isSent,
-  LICENSE_EB_ROLE, CMD_ROLE, ROLE_NAMES, ACTION_LABELS, APPLICATION_TYPES, APPLICATION_DOCUMENTS,
+  LICENSE_EB_ROLE, CMD_ROLE, RENTAL_MANAGER_ROLE, ROLE_NAMES, ACTION_LABELS, APPLICATION_TYPES, APPLICATION_DOCUMENTS,
   readAmount, readText, readJson, readDate, assertNotFutureDate, readAction, pdfFromReq, plainFile,
   readPropertyOwners, HOARDING_BOUNDARY_KEYS, plainHoardingBoundary, readHoardingBoundary, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
   submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
+  submittedApplicationSteps, hasManagerApproval, withManagerStep, managerApprovalStatusOf, presentApplicationSteps, applyManagerDecision, // ✅ NEW
+
 };

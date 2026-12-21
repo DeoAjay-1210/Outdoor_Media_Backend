@@ -215,7 +215,7 @@ test("LF5 Step 3 receipt: only after approval, PDF + date required, locked once 
   res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
   assert.match(res.body.message, /ddPDF is required for DD/);
   res = await call(C.saveLicenseApplicationReceipt, { body: { ...body, paymentType: "Online" }, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp({ status: "Approved" }))]]);
-  assert.match(res.body.message, /onlineReceiptPDF is required for Online/);
+  assert.strictEqual(res.code, 200, JSON.stringify(res.body));
 
   res = await call(C.saveLicenseApplicationReceipt, { body, files: [pdf("receiptPDF")] }, [[LicenseApplication, "findById", () => q(pendingApp())]]);
   assert.match(res.body.message, /Application not approved by CMD yet/);
@@ -390,7 +390,6 @@ test("LF10 Step 6 checks: approval, paymentType, DD PDF, License No, dates, Lice
     [approvedReq({ status: "Licensed" }), {}, issueFiles, /License already issued for this request/],
     [approvedReq(), { paymentType: "Cash" }, issueFiles, /paymentType must be Online or DD/],
     [approvedReq(), {}, [pdf("licensePDF"), pdf("flagAmountPDF")], /ddPDF is required for DD/],
-    [approvedReq(), { paymentType: "Online" }, [pdf("licensePDF"), pdf("flagAmountPDF")], /onlineReceiptPDF is required for Online/], // ✅ NEW
     [approvedReq(), { licenseNumber: "" }, issueFiles, /licenseNumber is required/],
     [approvedReq(), { validTill: "" }, issueFiles, /validTill is required/],
     [approvedReq(), { validTill: "31-03-2029" }, issueFiles, /validTill must be a valid date/],

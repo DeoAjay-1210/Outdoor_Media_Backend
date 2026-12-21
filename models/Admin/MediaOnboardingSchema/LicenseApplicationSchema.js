@@ -35,6 +35,8 @@ const LicenseApplicationSchema = new mongoose.Schema(
       topoSketchPDF: { type: licenseFileSchema, default: null },
       siteStabilityPDF: { type: licenseFileSchema, default: null },
       hoardingPlanPDF: { type: licenseFileSchema, default: null },
+      settledDuesPropertyTaxPDF: { type: licenseFileSchema, default: null },
+      pattaPDF: { type: licenseFileSchema, default: null },
     },
 
     status: { type: String, enum: ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Existing"], default: "Pending", index: true }, // Saved = type 2, Existing = type 3

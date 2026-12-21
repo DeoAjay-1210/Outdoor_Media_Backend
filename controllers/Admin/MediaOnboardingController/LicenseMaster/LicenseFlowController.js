@@ -96,9 +96,11 @@ const toApplicationResponse = (doc, opts = {}) => {
     hoardingBoundary: H.plainHoardingBoundary(a.hoardingBoundary), // ✅ NEW
     documents,
     status: a.status,
-    approvalSteps: H.presentSteps(a.approvalSteps), // ✅ CHANGED — submitter step reads Created
+    approvalSteps: H.presentApplicationSteps(a), // ✅ CHANGED — submitter step reads Created; ✅ + Rental Manager step
     approvalHistory: a.approvalHistory || [],
     cmdApprovedAt: a.cmdApprovedAt || null,
+    managerApprovalStatus: H.managerApprovalStatusOf(a), // ✅ NEW — Pending / Approved / Rejected / Skipped / ""
+    pendingManagerApproval: a.status === "Pending" && H.managerApprovalStatusOf(a) === "Pending", // ✅ NEW
     rejectReason: a.rejectReason || "",
     rejectedAt: a.rejectedAt || null,
     lastRejectReason: a.lastRejectReason || "",
@@ -610,7 +612,7 @@ const saveLicenseApplication = async (req, res) => {
       if (!changedFields.length && doc.status === "Pending") {
         return successResponse(res, "No changes to update", { ...toApplicationResponse(doc), changedFields: [] }, 200);
       }
-      const resubmitted = H.applyResubmit(doc, user, now, fields.remark ?? "", changedFields);
+      const resubmitted = H.applyResubmit(doc, user, now, fields.remark ?? "", changedFields, { managerStep: H.hasManagerApproval(doc) }); // ✅ CHANGED — + Rental Manager step
       await doc.save();
       if (resubmitted) notifyLicenseChat("application", { application: doc, resubmitted: true, changedFields });
       return successResponse(
@@ -682,7 +684,7 @@ const saveLicenseApplication = async (req, res) => {
         documents: documentsFull,
         // type 2 (Renewal): no application approval / receipt → straight to the amount request
         status: type === 2 ? "Saved" : "Pending",
-        approvalSteps: type === 2 ? [] : H.submittedSteps(user, now),
+        approvalSteps: type === 2 ? [] : H.submittedApplicationSteps(user, now), // ✅ CHANGED — + Rental Manager step
         approvalHistory: [],
         createdBy: user?.userName || "",
         createdByUserId: userIdOf(user),
@@ -773,7 +775,7 @@ const createRenewalApplication = async (req, res, { body, fields, documents, use
       totalSqFt: sqFt(all.length, all.breadth),
       documents: documentsFull,
       status: "Pending",
-      approvalSteps: H.submittedSteps(user, now),
+      approvalSteps: H.submittedApplicationSteps(user, now), // ✅ CHANGED — + Rental Manager step
       approvalHistory: [],
       createdBy: user?.userName || "",
       createdByUserId: userIdOf(user),
@@ -801,9 +803,14 @@ const createRenewalApplication = async (req, res, { body, fields, documents, use
 // ─────────────────────────────────────────────────────────────
 // Step 2 — POST /admin/license-application-approval { licenseApplicationId, action, remark }
 // ─────────────────────────────────────────────────────────────
+// ✅ CHANGED — Rental Manager (2) or CMD (3). The Manager acts only while the application is
+// Pending and the Manager step is Pending (approve → stays Pending for the CMD). The CMD does
+// not wait for the Manager: a Manager step still Pending becomes Skipped.
 const approveLicenseApplication = async (req, res) => {
   try {
-    requireRole(req, CMD_ROLE, "Only CMD can approve");
+    const role = Number(req.user?.userType);
+    if (![CMD_ROLE, H.RENTAL_MANAGER_ROLE].includes(role)) throw forbidden("Only Rental Manager or CMD can approve");
+    if (role === H.RENTAL_MANAGER_ROLE) return await approveLicenseApplicationByManager(req, res);
     const body = req.body || {};
     if (!isSent(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
     if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
@@ -813,7 +820,7 @@ const approveLicenseApplication = async (req, res) => {
     if (!doc) throw notFound("License application not found");
     if (doc.status !== "Pending") throw badRequest("Application is not pending CMD approval");
     AS.assertNotCancelled(doc); // ✅ NEW
-    H.applyCmdDecision(doc, action, remark, req.user, nowIST());
+    H.applyCmdDecision(doc, action, remark, req.user, nowIST(), { managerStep: H.hasManagerApproval(doc) }); // ✅ CHANGED — Manager step Skipped
     await doc.save();
     notifyLicenseChat("applicationDecision", { application: doc, action });
     const mail = action === 1 ? await sendLicenseCmdMail({ stage: "application", application: doc }) : null;
@@ -826,6 +833,30 @@ const approveLicenseApplication = async (req, res) => {
   } catch (error) {
     return fail(res, error);
   }
+};
+
+// ✅ NEW — Rental Manager decision (POST /admin/license-application-approval with userType 2)
+const approveLicenseApplicationByManager = async (req, res) => {
+  const body = req.body || {};
+  if (!isSent(body.licenseApplicationId)) throw badRequest("licenseApplicationId is required");
+  if (!isId(body.licenseApplicationId)) throw badRequest("licenseApplicationId is not valid");
+  const action = H.readAction(body);
+  const remark = H.readText(body, "remark") || "";
+  const doc = await LicenseApplication.findById(body.licenseApplicationId);
+  if (!doc) throw notFound("License application not found");
+  if (!H.hasManagerApproval(doc)) throw badRequest("This application has no Rental Manager approval");
+  if (doc.status !== "Pending") throw badRequest("Application is no longer pending — CMD has already decided");
+  const mgrStatus = H.managerApprovalStatusOf(doc);
+  if (mgrStatus !== "Pending") throw badRequest(`Rental Manager approval is already ${mgrStatus || "closed"}`);
+  AS.assertNotCancelled(doc);
+  H.applyManagerDecision(doc, action, remark, req.user, nowIST());
+  await doc.save();
+  return successResponse(
+    res,
+    action === 1 ? "License application approved by Rental Manager — sent to CMD" : "License application rejected by Rental Manager",
+    toApplicationResponse(doc),
+    200,
+  );
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -854,7 +885,6 @@ const saveLicenseApplicationReceipt = async (req, res) => {
     if (!["Online", "DD"].includes(paymentType)) throw badRequest("paymentType must be Online or DD");
     const onlineReceiptPDF = paymentType === "Online" ? H.pdfFromReq(req, "onlineReceiptPDF") || H.plainFile(prev.onlineReceiptPDF) : null;
     const ddPDF = paymentType === "DD" ? H.pdfFromReq(req, "ddPDF") || H.plainFile(prev.ddPDF) : null;
-    if (paymentType === "Online" && !onlineReceiptPDF) throw badRequest("onlineReceiptPDF is required for Online");
     if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
     const receiptDate = H.readDate(body, "receiptDate");
     if (!receiptDate) throw badRequest("receiptDate is required");
@@ -1072,7 +1102,6 @@ const issueLicense = async (req, res) => {
     const ddPDF = H.pdfFromReq(req, "ddPDF");
     if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
     const onlineReceiptPDF = H.pdfFromReq(req, "onlineReceiptPDF"); // ✅ NEW
-    if (paymentType === "Online" && !onlineReceiptPDF) throw badRequest("onlineReceiptPDF is required for Online");
     const licenseNumber = H.readText(body, "licenseNumber");
     if (!licenseNumber) throw badRequest("licenseNumber is required");
     const licenseDate = H.readDate(body, "licenseDate"); // ✅ NEW

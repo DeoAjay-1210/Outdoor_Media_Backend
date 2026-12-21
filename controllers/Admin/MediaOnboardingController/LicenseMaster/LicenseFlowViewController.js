@@ -142,7 +142,11 @@ function faceStage(app, req, lic, renewalOpen = false) {
   if (!app) return { stage: "application", status: "", nextAction: "Create application" };
   // ✅ NEW — newest application cancelled (no license): the site needs a new application
   if (AS.isCancelledApplication(app)) return { stage: "cancelled", status: "Cancelled", nextAction: "Create new application" };
-  if (app.status === "Pending") return { stage: "application", status: "Pending", nextAction: "Waiting for CMD approval (application)" };
+  if (app.status === "Pending") {
+    // ✅ CHANGED — Rental Manager step still open → says so (the CMD can still approve first)
+    const mgrPending = H.managerApprovalStatusOf(app) === "Pending";
+    return { stage: "application", status: "Pending", nextAction: mgrPending ? "Waiting for Rental Manager / CMD approval (application)" : "Waiting for CMD approval (application)" };
+  }
   if (app.status === "Rejected") return { stage: "application", status: "Rejected", nextAction: "Edit & resubmit" };
   if (app.status === "Approved") return { stage: "receipt", status: "Approved", nextAction: "Upload receipt" };
   if (app.status === "Saved") return { stage: "amount", status: "Saved", nextAction: "Send amount request" }; // type 2 Renewal
@@ -189,6 +193,12 @@ const listLicenseApplications = async (req, res) => {
     const search = String(body.search ?? "").trim();
     // ✅ NEW — CMD tabs + attribute filters (all optional, AND-ed)
     const pendingApproval = lc(body.pendingApproval);
+    // ✅ NEW — approvalLogin: whose approval the pending application waits for
+    //   "" / all → every pending application; manager → Rental Manager step Pending;
+    //   cmd → Rental Manager done (Approved / no Manager step) and waiting for the CMD
+    const approvalLoginIn = lc(body.approvalLogin);
+    const approvalLogin = approvalLoginIn === "all" ? "" : approvalLoginIn;
+    if (approvalLogin && !["manager", "cmd"].includes(approvalLogin)) throw badRequest("approvalLogin must be all, manager or cmd");
     if (pendingApproval && !PENDING_APPROVALS.includes(pendingApproval)) throw badRequest("pendingApproval must be application, amount or otherAmount");
     // ✅ NEW — Other Amount status (person the file is with, e.g. AE) of the current cycle
     const otherAmountPersonIn = OA.keyOf(body.otherAmountPerson ?? body.otherAmountStatus);
@@ -266,6 +276,10 @@ const listLicenseApplications = async (req, res) => {
         applicationTypeName: app ? APPLICATION_TYPE_NAMES[Number(app.applicationType) || 1] : lic ? "Existing" : "", // ✅ NEW
         applicationAmount: Number(app?.applicationAmount ?? lic?.applicationAmount ?? 0) || 0, // ✅ NEW
         pendingApplicationApproval: app?.status === "Pending", // ✅ NEW — CMD tab 1
+        // ✅ NEW — Rental Manager step of the pending application
+        managerApprovalStatus: H.managerApprovalStatusOf(app),
+        pendingManagerApproval: app?.status === "Pending" && H.managerApprovalStatusOf(app) === "Pending",
+        pendingCmdApplicationApproval: app?.status === "Pending" && H.managerApprovalStatusOf(app) !== "Pending",
         pendingAmountApproval: (reqs || []).some((x) => x.status === "Pending"), // ✅ NEW — CMD tab 2
         // ✅ NEW — CMD tab "Other amount approvals": the main request or an additional one waits for the CMD
         pendingOtherAmountApproval: faceOas.some((o) => o.status === "Pending" && !o.amountRequestId),
@@ -416,6 +430,8 @@ const listLicenseApplications = async (req, res) => {
     const tabCounts = {
       all: rows.length,
       pendingApplication: rows.filter((r) => r.pendingApplicationApproval).length,
+      pendingApplicationManager: rows.filter((r) => r.pendingManagerApproval).length, // ✅ NEW — waiting for the Rental Manager
+      pendingApplicationCmd: rows.filter((r) => r.pendingCmdApplicationApproval).length, // ✅ NEW — Manager done, waiting for the CMD
       pendingAmount: rows.filter((r) => r.pendingAmountApproval).length,
       pendingOtherAmount: rows.filter((r) => r.pendingOtherAmountApproval).length, // ✅ NEW
     };
@@ -446,6 +462,8 @@ const listLicenseApplications = async (req, res) => {
     });
 
     if (pendingApproval === "application") rows = rows.filter((r) => r.pendingApplicationApproval);
+    if (approvalLogin === "manager") rows = rows.filter((r) => r.pendingManagerApproval); // ✅ NEW
+    if (approvalLogin === "cmd") rows = rows.filter((r) => r.pendingCmdApplicationApproval); // ✅ NEW
     if (pendingApproval === "amount") rows = rows.filter((r) => r.pendingAmountApproval);
     if (pendingApproval === "otheramount") rows = rows.filter((r) => r.pendingOtherAmountApproval); // ✅ NEW
     if (statusType) rows = rows.filter((r) => r.licenseStatusType === statusType);
@@ -483,7 +501,15 @@ function buildTimeline(appOrApps, requests) {
   for (const app of apps) {
     const renewal = Number(app.applicationType) === 4;
     t.push({ action: renewal ? "Renewal application created" : "Application created", by: app.createdBy || "", at: app.createdAt || null, remark: "" });
-    (app.approvalHistory || []).forEach((h) => t.push({ action: APP_HISTORY_TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
+    // ✅ CHANGED — decisions by the Rental Manager read "… by Rental Manager"
+    (app.approvalHistory || []).forEach((h) => {
+      const byManager = Number(h.role) === H.RENTAL_MANAGER_ROLE && [1, 2].includes(Number(h.action));
+      const text = byManager ? `Application ${Number(h.action) === 1 ? "approved" : "rejected"} by Rental Manager` : APP_HISTORY_TEXT[h.action] || h.actionLabel;
+      t.push({ action: text, by: h.by || "", at: h.at || null, remark: h.remark || "" });
+    });
+    // ✅ NEW — Rental Manager step skipped because the CMD decided first
+    const skipped = (app.approvalSteps || []).find((s) => Number(s.role) === H.RENTAL_MANAGER_ROLE && s.status === "Skipped");
+    if (skipped) t.push({ action: "Rental Manager approval skipped (CMD decided first)", by: "", at: skipped.at || null, remark: "" });
     if (app.receipt?.uploadedAt) t.push({ action: "Receipt uploaded", by: app.receipt.uploadedBy || "", at: app.receipt.uploadedAt, remark: app.receipt.remark || "" });
     // ✅ NEW — Application Status changes (date & time entered by the user)
     (app.applicationStatusHistory || []).forEach((h) =>

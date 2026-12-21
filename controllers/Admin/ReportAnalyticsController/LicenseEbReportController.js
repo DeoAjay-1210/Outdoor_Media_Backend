@@ -14,7 +14,7 @@ const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
 const RA = require("../../../utils/reportAnalytics");
 const { computeLicenseReport, computeEbReport } = require("../../../utils/licenseEbReport");
-const { computeLicenseDashboard } = require("../../../utils/licenseDashboard"); // ✅ NEW
+const { computeLicenseDashboard, parseDashboardFilters } = require("../../../utils/licenseDashboard"); // ✅ NEW
 const { computeEbDashboard } = require("../../../utils/ebDashboard"); // ✅ NEW — Dashboard → EB tab
 
 const REPORT_ROLES = [1, 2, 3, 4, 5, 6, 7];
@@ -40,14 +40,18 @@ const db = {
   // ✅ NEW — License Dashboard: rejected records included (CMD "not approved" counts)
   allApplications: () =>
     LicenseApplication.find({})
-      .select(`${SELECT.application} licenseId rejectReason lastRejectReason applicationStatus applicationStatusAt applicationStatusHistory.status applicationStatusHistory.statusAt applicationStatusHistory.at`)
+      .select(`${SELECT.application} licenseId rejectReason lastRejectReason applicationStatus applicationStatusAt applicationStatusHistory.status applicationStatusHistory.statusAt applicationStatusHistory.at createdBy createdByUserId hoardingBoundary.zone`)
       .maxTimeMS(25000)
       .lean(),
-  allRequests: () => LicenseAmountRequest.find({}).select(`${SELECT.request} rejectReason lastRejectReason createdAt licensedAt`).maxTimeMS(25000).lean(),
+  allRequests: () =>
+    LicenseAmountRequest.find({})
+      .select(`${SELECT.request} rejectReason lastRejectReason createdAt licensedAt licenseAmount otherAmount flagAmountEnabled flagAmount requestedBy requestedByUserId`)
+      .maxTimeMS(25000)
+      .lean(),
   dashboardLicenses: () => LicenseMaster.find({}).select(`${SELECT.license} licenseApplicationId applicationNumber licenseHistory.licenseApplicationId`).maxTimeMS(25000).lean(),
   otherAmounts: () =>
     LicenseOtherAmountRequest.find({ status: { $nin: ["Rejected", "Withdrawn"] } })
-      .select("licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city parentRequestId sequence persons totalAmount status workStatus requestedAt cmdApprovedAt")
+      .select("licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city parentRequestId sequence persons totalAmount status workStatus requestedAt requestedBy cmdApprovedAt")
       .maxTimeMS(25000)
       .lean(),
   // ✅ NEW — EB Dashboard (no reject flow: rejected bills / lines are left out in utils/ebDashboard)
@@ -101,14 +105,42 @@ const getEbReport = handler("EB report fetched", async (f) => {
   return computeEbReport({ media, lines }, f, nowIST());
 });
 
-// ✅ NEW — POST /admin/report-analytics/license-dashboard  Body: { city?, mediaType? } (no period: current state)
+// ✅ Users who may see every user's applications on the License Dashboard (Rental Manager, CMD, Admin);
+// everyone else is always limited to the applications they created.
+const DASHBOARD_ALL_USER_ROLES = [2, 3, 6];
+
+// ✅ NEW — POST /admin/report-analytics/license-dashboard
+// Body: { period, month, fy, fromDate, toDate, userId, applicationStatus, progressStatus, applicationType, zone, city, state, mediaType }
+// (see parseDashboardFilters). Every card, chart and row of the answer uses the same filters.
 const getLicenseDashboard = async (req, res) => {
   try {
     if (!allowed(req)) return errorResponse(res, "Forbidden", null, 403);
     const body = { ...(req.query || {}), ...(req.body || {}) };
+    const pick = (v) => (typeof v === "string" && v.trim() && !/^all\b/i.test(v.trim()) ? v.trim() : undefined);
+    const today = nowIST();
+    const parsedDash = parseDashboardFilters(body, today);
+    if (parsedDash.error) return errorResponse(res, parsedDash.error, null, 400);
+    const allUsers = DASHBOARD_ALL_USER_ROLES.includes(Number(req.user?.userType));
+    const ownId = String(req.user?.userId || req.user?._id || ""); // authMiddleware sets userId
+    const ownName = String(req.user?.userName || "").trim();
+    const dash = {
+      ...parsedDash.filters,
+      allUsers,
+      userId: allUsers ? parsedDash.filters.userId : ownId || (ownName ? `name:${ownName}` : "__none__"),
+      ownName: allUsers ? undefined : ownName || undefined, // name fallback for applications saved without a user id
+    };
     const [media, licenses, applications, requests, otherAmounts] = await Promise.all([db.media(), db.dashboardLicenses(), db.allApplications(), db.allRequests(), db.otherAmounts()]);
-    const data = computeLicenseDashboard({ media, licenses, applications, requests, otherAmounts }, { city: pickFilter(body.city), mediaType: pickFilter(body.mediaType) }, nowIST());
-    data.filters = echoFilters(body);
+    const data = computeLicenseDashboard({ media, licenses, applications, requests, otherAmounts }, dash, today);
+    data.access = { allUsers, userId: allUsers ? dash.userId || null : ownId, userName: String(req.user?.userName || "") };
+    // echoed like every report-analytics answer: the app checks source / siteStatus before showing it
+    const parsed = RA.parseFilters(body);
+    const pf = parsed.error ? {} : parsed.filters;
+    data.filters = {
+      source: pf.source || body.source || "rentalMaster",
+      siteStatus: pf.siteStatus || body.siteStatus || "all",
+      city: pick(body.city) || null,
+      mediaType: pick(body.mediaType) || null,
+    };
     return successResponse(res, "License dashboard fetched", data);
   } catch (error) {
     return errorResponse(res, "Failed to build license dashboard", error.message, 500);
