@@ -7,7 +7,10 @@
 //  16 eb-excel (✅ NEW — EB Excel: EB Details + Bills Month-wise, fromMonth / toMonth)
 const express = require("express");
 const router = express.Router();
-const protect = require("../../../middleware/authMiddleware");
+const authProtect = require("../../../middleware/authMiddleware");
+// ✅ NEW — every EB Master API needs the "eb" permission (User Access Management)
+const { requirePermission } = require("../../../middleware/permissionMiddleware");
+const protect = [authProtect, requirePermission("eb", "You do not have EB Master access")];
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const C = require("../../../controllers/Admin/EbMasterController/EbMasterController");
 const V = require("../../../controllers/Admin/EbMasterController/EbMasterViewController");

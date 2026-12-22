@@ -9,6 +9,8 @@ const {
 } = require("../../../controllers/Admin/landOwnerMasterController/landOwnerMasterController");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const protect = require("../../../middleware/authMiddleware");
+const { requirePermission } = require("../../../middleware/permissionMiddleware"); // ✅ NEW
+const canLandlord = requirePermission("landlord", "You do not have Landlord Master access");
 
 // Same folder as mediaRoutes.js — "mediaImages" — not a new folder.
 const { upload, processFile } = createUploader("mediaImages", {
@@ -22,6 +24,7 @@ const { upload, processFile } = createUploader("mediaImages", {
 router.post(
   "/landowner/save",
   protect,
+  canLandlord, // ✅ NEW
   upload.any(),
   (req, res, next) => {
     req.processFile = processFile; // 👈 pass to controller
@@ -33,7 +36,7 @@ router.post(
 router.post("/landowner/list", protect, landOwnerList);
 router.post("/landowner/site-filter", protect, landOwnerSiteFilter);
 // ✅ NEW — permanently delete a landowner (body: { landOwnerMasterId })
-router.post("/landowner/delete", protect, landOwnerDelete);
+router.post("/landowner/delete", protect, canLandlord, landOwnerDelete);
 
 // ✅ NEW — landowner Excel: GET /admin/landowner/download-excel?landOwnerMasterId=&search=
 const { downloadLandOwnerExcel } = require("../../../controllers/Admin/landOwnerMasterController/LandOwnerExcelController");

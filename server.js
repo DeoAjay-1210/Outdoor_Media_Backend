@@ -141,6 +141,7 @@ initFirebase();
 startOverdueScheduler();
 
 app.use("/admin", authRoutes);
+app.use("/admin", require("./routes/Admin/UserRoutes/UserAccessRoutes")); // ✅ NEW — user access management
 app.use("/admin", mediaRoutes);
 app.use("/admin", ledgerRoutes);
 app.use("/admin", RentalDue);

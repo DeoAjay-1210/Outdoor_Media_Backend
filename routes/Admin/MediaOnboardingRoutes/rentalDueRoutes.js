@@ -41,6 +41,10 @@ const { updateCampaignStatus } = require("../../../controllers/Admin/MediaOnboar
 // const  authenticate  = require("../../../middleware/authMiddleware");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const protect = require("../../../middleware/authMiddleware");
+// ✅ NEW — Rental Master approval is per user now (User Access Management)
+const { requirePermission } = require("../../../middleware/permissionMiddleware");
+const canApprove = requirePermission("rental.approve", "You do not have Rental approval access");
+const canRentalWrite = requirePermission(["rental.approve", "rental.newBill"], "You do not have Rental Master access");
 // Create uploader for rental due campaign proofs and invoices
 const { upload, processFile } = createUploader("rentalDueProofs", {
   proofOfCampaign: "rentalDueProofs",
@@ -57,7 +61,7 @@ const overdueRemarksUploader = createUploader("overdueRemarks");
 router.post("/rental-due-list", protect, getRentalDueListWithStats);
 
 router.post(
-  "/rental-due-save", protect,
+  "/rental-due-save", protect, canApprove, // ✅ NEW
    upload.any(),
   (req, res, next) => {
     req.processFile = processFile;
@@ -71,6 +75,7 @@ router.post(
 router.post(
   "/rental-due-save-draft",
   protect,
+  canRentalWrite, // ✅ NEW
   upload.any(),
   (req, res, next) => {
     req.processFile = processFile;
@@ -81,10 +86,10 @@ router.post(
 
 // ✅ NEW — campaignName / reason / proofOfCampaign / invoice change history (body: mediaId, pageNumber, count)
 router.post("/rental-due-history", protect, getRentalDueHistory);
-router.post("/verify-agreement", protect, verifyAgreementDoc);
-router.post("/gst-paid",protect, GstAmountPaid);
-router.post("/revert-Agreement",protect, revertAgreementDocVerification);
-router.post("/revert-Approval",protect, revertRentalApproval);
+router.post("/verify-agreement", protect, canApprove, verifyAgreementDoc);
+router.post("/gst-paid",protect, canApprove, GstAmountPaid);
+router.post("/revert-Agreement",protect, canApprove, revertAgreementDocVerification);
+router.post("/revert-Approval",protect, canApprove, revertRentalApproval);
 router.post("/overdue-history-list", protect, getOverDueHistoryList);
 router.get("/overdue-remarks", protect, getOverDueRemarks);
 // ✅ NEW — CMD only: hold / release this month's appraisal amount on one bill

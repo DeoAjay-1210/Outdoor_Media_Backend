@@ -15,6 +15,8 @@ const {
 } = require("../../../controllers/Admin/MediaOnboardingController/MediaOnboardingController");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const protect = require("../../../middleware/authMiddleware");
+const { requirePermission } = require("../../../middleware/permissionMiddleware"); // ✅ NEW
+const canMedia = requirePermission("media", "You do not have Media Master access");
 // Create uploader for media images
 const { upload, processFile } = createUploader("mediaImages", {
   "agreement[agreementPDF]": "agreementPDF",
@@ -32,6 +34,7 @@ const { upload, processFile } = createUploader("mediaImages", {
 router.post(
   "/media-onboarding",
   protect,
+  canMedia, // ✅ NEW
   // upload.fields([
   //   { name: "agreementPDF", maxCount: 1 },
   //   { name: "frontView", maxCount: 1 },
@@ -59,7 +62,7 @@ const { exportMediaExcel } = require("../../../controllers/Admin/MediaOnboarding
 
 router.post("/media-export-excel", protect, exportMediaExcel);
 // ✅ NEW — permanently delete a media (body: { mediaId })
-router.post("/media-delete", protect, deleteMedia);
+router.post("/media-delete", protect, canMedia, deleteMedia);
 // ✅ NEW — check whether a media code already exists
 router.post("/media-check-code", protect, checkMediaCode);
 router.post("/sync-billing-cycles", syncBillingCyclesNow);
@@ -67,6 +70,7 @@ router.post("/sync-billing-cycles", syncBillingCyclesNow);
 router.post(
   "/update-agreement",
   protect,
+  requirePermission("agreement", "You do not have Agreement Master access"), // ✅ NEW
   upload.fields([{ name: "agreementPDF" }]),
   (req, res, next) => {
     req.processFile = processFile;
@@ -96,6 +100,7 @@ const uploads = multer({
 router.post(
   "/media-excel-upload",
   protect,
+  canMedia, // ✅ NEW
   uploads.single("file"),
   uploadExcel,
 );

@@ -8,6 +8,7 @@ const User = require("../../../models/Admin/UserSchema/UserSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
 const generateToken = require("../../../utils/generateToken");
 const { nowIST } = require("../../../utils/updatedAt");
+const { getEffectivePermissions } = require("../../../middleware/permissionMiddleware"); // ✅ NEW
 
 // ============================================================
 // ENV VARIABLES FOR REGISTER PASSWORDS & FALLBACK LOGIN PINS
@@ -231,9 +232,12 @@ const loginUser = async (req, res) => {
     await user.save();
 
     const token = generateToken(user);
+    // ✅ NEW — effective module permissions (User Access Management)
+    const permissions = await getEffectivePermissions(user._id, user.userType);
 
     return successResponse(res, "Login successful", {
       token,
+      permissions,
       user: {
         _id: user._id,
         userName: user.userName,
@@ -241,6 +245,7 @@ const loginUser = async (req, res) => {
         userPhone: user.userPhone,
         userType: user.userType,
         userTypeLabel: USER_TYPE_LABELS[user.userType],
+        permissions,
       },
     });
   } catch (err) {

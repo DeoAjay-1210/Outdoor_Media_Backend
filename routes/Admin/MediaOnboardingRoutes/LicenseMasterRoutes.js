@@ -4,7 +4,10 @@
 //   7 license-application-list (basic rows)     8 license-application-detail (POST body / GET /:id — full data)
 const express = require("express");
 const router = express.Router();
-const protect = require("../../../middleware/authMiddleware");
+const authProtect = require("../../../middleware/authMiddleware");
+// ✅ NEW — every License Master API needs the "license" permission (User Access Management)
+const { requirePermission } = require("../../../middleware/permissionMiddleware");
+const protect = [authProtect, requirePermission("license", "You do not have License Master access")];
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const {
   saveLicenseApplication,
