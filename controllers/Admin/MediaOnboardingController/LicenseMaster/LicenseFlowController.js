@@ -147,9 +147,11 @@ const toAmountResponse = (doc) => {
     flagAmountPDF: fileOrNull(r.flagAmountPDF),
     totalAmount: r.totalAmount,
     status: r.status,
-    approvalSteps: H.presentSteps(r.approvalSteps), // ✅ CHANGED — submitter step reads Created
+    approvalSteps: r.requestType === "Existing" ? H.presentSteps(r.approvalSteps) : H.presentApplicationSteps(r), // ✅ CHANGED — + Rental Manager step
     approvalHistory: r.approvalHistory || [],
     cmdApprovedAt: r.cmdApprovedAt || null,
+    managerApprovalStatus: r.requestType === "Existing" ? "" : H.managerApprovalStatusOf(r), // ✅ NEW
+    pendingManagerApproval: r.status === "Pending" && H.managerApprovalStatusOf(r) === "Pending", // ✅ NEW
     rejectReason: r.rejectReason || "",
     rejectedAt: r.rejectedAt || null,
     lastRejectReason: r.lastRejectReason || "",
@@ -1051,9 +1053,11 @@ const saveLicenseAmountRequest = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 // Step 5 — POST /admin/license-amount-approval { amountRequestId, action, remark }
 // ─────────────────────────────────────────────────────────────
+// ✅ CHANGED — Rental Manager (2) approves first (until the CMD decides); CMD (3) as before
 const approveLicenseAmountRequest = async (req, res) => {
   try {
-    requireRole(req, CMD_ROLE, "Only CMD can approve");
+    const role = Number(req.user?.userType);
+    if (![CMD_ROLE, H.RENTAL_MANAGER_ROLE].includes(role)) throw forbidden("Only Rental Manager or CMD can approve");
     const body = req.body || {};
     if (!isSent(body.amountRequestId)) throw badRequest("amountRequestId is required");
     if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is not valid");
@@ -1061,6 +1065,17 @@ const approveLicenseAmountRequest = async (req, res) => {
     const remark = H.readText(body, "remark") || "";
     const doc = await LicenseAmountRequest.findById(body.amountRequestId);
     if (!doc) throw notFound("Amount request not found");
+    if (role === H.RENTAL_MANAGER_ROLE) {
+      H.assertManagerPending(doc, "Amount request");
+      H.applyManagerDecision(doc, action, remark, req.user, nowIST());
+      await doc.save();
+      return successResponse(
+        res,
+        action === 1 ? "License amount request approved by Rental Manager — sent to CMD" : "License amount request rejected by Rental Manager",
+        toAmountResponse(doc),
+        200,
+      );
+    }
     if (doc.status !== "Pending") throw badRequest("Amount request is not pending CMD approval");
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();

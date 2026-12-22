@@ -158,6 +158,29 @@ const latestDate = (...ds) => ds.filter(Boolean).map((d) => new Date(d)).sort((a
 // ✅ NEW — a face can have several applications (type 4 renewals): the newest one is the face's application
 const appTime = (a) => new Date(a.createdAt || 0).getTime();
 const newerApp = (a, b) => (!a ? b : appTime(b) > appTime(a) || (appTime(b) === appTime(a) && String(b._id) > String(a._id)) ? b : a);
+/**
+ * ✅ NEW — "Pending With" flags of a face, over the application, the amount requests and the
+ * Other Amount requests waiting for approval:
+ *   pendingManager*  → the Rental Manager step is still Pending (Manager or CMD may act)
+ *   pendingCmd*      → the Manager already approved (or no Manager step) — only the CMD left
+ */
+function pendingWithFlags(app, reqs, faceOas) {
+  const mgrPending = (d) => d?.status === "Pending" && H.managerApprovalStatusOf(d) === "Pending";
+  const cmdOnly = (d) => d?.status === "Pending" && H.managerApprovalStatusOf(d) !== "Pending";
+  const amounts = (reqs || []).filter((r) => r.requestType !== "Existing");
+  const oas = (faceOas || []).filter((o) => !o.amountRequestId);
+  const managerApplication = mgrPending(app);
+  const managerAmount = amounts.some(mgrPending);
+  const managerOtherAmount = oas.some(mgrPending);
+  return {
+    pendingManagerApproval: managerApplication || managerAmount || managerOtherAmount,
+    pendingManagerApplicationApproval: managerApplication,
+    pendingManagerAmountApproval: managerAmount,
+    pendingManagerOtherAmountApproval: managerOtherAmount,
+    pendingCmdApplicationApproval: cmdOnly(app) || amounts.some(cmdOnly) || oas.some(cmdOnly),
+  };
+}
+
 /** type 4 application with no Licensed amount request of its own */
 const isRenewalOpen = (app, reqs) =>
   !!app && Number(app.applicationType) === 4 && !AS.isCancelledApplication(app) && // ✅ cancelled → closed
@@ -278,8 +301,7 @@ const listLicenseApplications = async (req, res) => {
         pendingApplicationApproval: app?.status === "Pending", // ✅ NEW — CMD tab 1
         // ✅ NEW — Rental Manager step of the pending application
         managerApprovalStatus: H.managerApprovalStatusOf(app),
-        pendingManagerApproval: app?.status === "Pending" && H.managerApprovalStatusOf(app) === "Pending",
-        pendingCmdApplicationApproval: app?.status === "Pending" && H.managerApprovalStatusOf(app) !== "Pending",
+        ...pendingWithFlags(app, reqs, faceOas), // ✅ CHANGED — application + amount + other amount
         pendingAmountApproval: (reqs || []).some((x) => x.status === "Pending"), // ✅ NEW — CMD tab 2
         // ✅ NEW — CMD tab "Other amount approvals": the main request or an additional one waits for the CMD
         pendingOtherAmountApproval: faceOas.some((o) => o.status === "Pending" && !o.amountRequestId),

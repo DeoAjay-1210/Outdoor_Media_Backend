@@ -116,13 +116,39 @@ const readPropertyOwners = (body) => {
 };
 
 // ── ✅ NEW — hoarding boundary details ───────────────────────
-const HOARDING_BOUNDARY_KEYS = ["zone", "ward", "area", "location", "street"];
-const emptyHoardingBoundary = () => ({ zone: "", ward: "", area: "", location: "", street: "" });
-/** stored value → { zone, ward, area, location, street } (missing keys → "") */
+const HOARDING_BOUNDARY_KEYS = ["zone", "zoneCode", "ward", "wardCode", "area", "location", "localityId", "street", "roadId", "streetLocation"];
+const emptyHoardingBoundary = () => ({
+  zone: "",
+  ward: "",
+  area: "",
+  location: "",
+  street: "",
+});
+/** stored value → { zone, ward, area, location, street, [zoneCode, wardCode, localityId, roadId, streetLocation] } */
 const plainHoardingBoundary = (v) => {
   const o = v && v.toObject ? v.toObject() : v || {};
   const out = emptyHoardingBoundary();
-  HOARDING_BOUNDARY_KEYS.forEach((k) => (out[k] = String(o?.[k] ?? "").trim()));
+  out.zone = String(o?.zone ?? o?.zone_name ?? "").trim();
+  out.ward = String(o?.ward ?? o?.ward_name ?? "").trim();
+  out.area = String(o?.area ?? o?.area_name ?? "").trim();
+  out.location = String(o?.location ?? o?.locality ?? "").trim();
+  out.street = String(o?.street ?? o?.road_name ?? "").trim();
+
+  const zCode = String(o?.zoneCode ?? o?.zone_code ?? "").trim();
+  if (zCode) out.zoneCode = zCode;
+
+  const wCode = String(o?.wardCode ?? o?.ward_code ?? "").trim();
+  if (wCode) out.wardCode = wCode;
+
+  const locId = String(o?.localityId ?? o?.locality_id ?? "").trim();
+  if (locId) out.localityId = locId;
+
+  const rId = String(o?.roadId ?? o?.road_id ?? "").trim();
+  if (rId) out.roadId = rId;
+
+  const sLoc = String(o?.streetLocation ?? o?.street_location ?? "").trim();
+  if (sLoc) out.streetLocation = sLoc;
+
   return out;
 };
 /**
@@ -137,6 +163,10 @@ const readHoardingBoundary = (body) => {
       const v = body?.[`hoardingBoundary[${k}]`];
       if (v !== undefined) flat[k] = v;
     });
+    // Also check form-data snake_case aliases
+    if (body?.["hoardingBoundary[locality_id]"] !== undefined) flat.localityId = body["hoardingBoundary[locality_id]"];
+    if (body?.["hoardingBoundary[road_id]"] !== undefined) flat.roadId = body["hoardingBoundary[road_id]"];
+    if (body?.["hoardingBoundary[street_location]"] !== undefined) flat.streetLocation = body["hoardingBoundary[street_location]"];
     if (Object.keys(flat).length) raw = flat;
   }
   if (raw === undefined) return undefined;
@@ -321,10 +351,13 @@ const amountTotals = ({ financialYearAmounts = [], otherAmounts = [], flagAmount
 
 // ── approval ─────────────────────────────────────────────────
 /** steps on submit: Rental Executive (1) Created (submitter — only the CMD approves), CMD Pending */
-const submittedSteps = (user, at) => [
+const executiveCmdSteps = (user, at) => [
   { role: LICENSE_EB_ROLE, roleName: ROLE_NAMES[LICENSE_EB_ROLE], status: "Created", by: user?.userName || "", byUserId: userIdOf(user), at, remark: "" },
   { role: CMD_ROLE, roleName: ROLE_NAMES[CMD_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "" },
 ];
+// ✅ CHANGED — every approval (application, other amount, license amount) now has the
+// Rental Manager step: Rental Executive Created → Rental Manager Pending → CMD Pending
+const submittedSteps = (user, at) => submittedApplicationSteps(user, at);
 /**
  * ✅ NEW — approval steps for a response: the submitter (non-CMD) step reads "Created"
  * (records saved before the change stored "Approved"); the CMD step is unchanged.
@@ -344,10 +377,10 @@ const managerPendingStep = () => ({
 /** application types that go through the Rental Manager step */
 const hasManagerApproval = (app) => [1, 4].includes(Number(app?.applicationType) || 1);
 /** steps on submit of an application: Rental Executive Created → Rental Manager Pending → CMD Pending */
-const submittedApplicationSteps = (user, at) => {
-  const [exec, cmd] = submittedSteps(user, at);
+function submittedApplicationSteps(user, at) {
+  const [exec, cmd] = executiveCmdSteps(user, at);
   return [exec, managerPendingStep(), cmd];
-};
+}
 const plainSteps = (steps) => (steps || []).map((s) => (s && s.toObject ? s.toObject() : { ...s }));
 /** steps with a Rental Manager step (inserted before the CMD step when missing — older records) */
 const withManagerStep = (steps) => {
@@ -416,6 +449,13 @@ const historyEntry = (action, user, at, remark = "", changedFields) => ({
   ...(changedFields ? { changedFields } : {}),
 });
 
+/** ✅ NEW — the Rental Manager may act only while the doc is Pending and their step is Pending */
+const assertManagerPending = (doc, what) => {
+  if (doc.status !== "Pending") throw badRequest(`${what} is no longer pending — CMD has already decided`);
+  const st = managerApprovalStatusOf(doc);
+  if (st !== "Pending") throw badRequest(`Rental Manager approval is already ${st || "closed"}`);
+};
+
 /**
  * CMD decision on a Pending doc (application / amount request), in place.
  * action 1 → Approved; 2 → Rejected (remark required).
@@ -424,10 +464,11 @@ const historyEntry = (action, user, at, remark = "", changedFields) => ({
  */
 const applyCmdDecision = (doc, action, remark, user, at, opts = {}) => {
   if (action === 2 && !remark) throw badRequest("remark is required to reject");
-  const steps = opts.managerStep ? withManagerStep(doc.approvalSteps) : plainSteps(doc.approvalSteps);
+  const withMgr = opts.managerStep !== false; // ✅ CHANGED — default on (amount / other amount too)
+  const steps = withMgr ? withManagerStep(doc.approvalSteps) : plainSteps(doc.approvalSteps);
   const cmd = steps.find((s) => Number(s.role) === CMD_ROLE);
   if (cmd) Object.assign(cmd, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || "CMD", byUserId: userIdOf(user), at, remark: remark || "" });
-  const mgr = opts.managerStep ? steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) : null;
+  const mgr = withMgr ? steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) : null;
   if (mgr && mgr.status === "Pending") {
     Object.assign(mgr, { status: "Skipped", by: "", byUserId: null, at, remark: `Skipped — CMD ${action === 1 ? "approved" : "rejected"} before the Rental Manager` });
   }
@@ -462,7 +503,7 @@ const applyResubmit = (doc, user, at, remark, changedFields, opts = {}) => {
   }
   doc.status = "Pending";
   doc.cmdApprovedAt = null;
-  doc.approvalSteps = opts.managerStep ? submittedApplicationSteps(user, at) : submittedSteps(user, at); // ✅ CHANGED — + Rental Manager step
+  doc.approvalSteps = opts.managerStep === false ? executiveCmdSteps(user, at) : submittedApplicationSteps(user, at); // ✅ CHANGED — + Rental Manager step
   doc.approvalHistory = [...(doc.approvalHistory || []), historyEntry(wasRejected ? 3 : 4, user, at, remark, changedFields)];
   doc.updatedBy = user?.userName || "";
   doc.updatedAt = at;
@@ -490,6 +531,6 @@ module.exports = {
   readAmount, readText, readJson, readDate, assertNotFutureDate, readAction, pdfFromReq, plainFile,
   readPropertyOwners, HOARDING_BOUNDARY_KEYS, plainHoardingBoundary, readHoardingBoundary, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
   submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
-  submittedApplicationSteps, hasManagerApproval, withManagerStep, managerApprovalStatusOf, presentApplicationSteps, applyManagerDecision, // ✅ NEW
+  submittedApplicationSteps, hasManagerApproval, withManagerStep, managerApprovalStatusOf, presentApplicationSteps, applyManagerDecision, assertManagerPending, // ✅ NEW
 
 };

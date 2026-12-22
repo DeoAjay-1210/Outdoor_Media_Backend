@@ -127,7 +127,9 @@ const toOtherAmountResponse = (doc, additional = null) => {
     persons,
     totalAmount: Number(r.totalAmount) || otherAmountTotal(persons),
     status: r.status,
-    approvalSteps: H.presentSteps(r.approvalSteps),
+    approvalSteps: H.presentApplicationSteps(r), // ✅ CHANGED — + Rental Manager step
+    managerApprovalStatus: H.managerApprovalStatusOf(r), // ✅ NEW
+    pendingManagerApproval: r.status === "Pending" && H.managerApprovalStatusOf(r) === "Pending", // ✅ NEW
     approvalHistory: r.approvalHistory || [],
     cmdApprovedAt: r.cmdApprovedAt || null,
     cmdApprovedBy: (r.approvalSteps || []).find((s) => Number(s.role) === H.CMD_ROLE && s.status === "Approved")?.by || "",

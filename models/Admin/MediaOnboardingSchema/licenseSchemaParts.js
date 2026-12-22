@@ -83,10 +83,15 @@ const otherAmountSchema = new mongoose.Schema(
 const hoardingBoundarySchema = new mongoose.Schema(
   {
     zone: { type: String, trim: true, default: "" },
+    zoneCode: { type: String, trim: true, default: "" },
     ward: { type: String, trim: true, default: "" },
+    wardCode: { type: String, trim: true, default: "" },
     area: { type: String, trim: true, default: "" },
     location: { type: String, trim: true, default: "" },
+    localityId: { type: String, trim: true, default: "" },
     street: { type: String, trim: true, default: "" },
+    roadId: { type: String, trim: true, default: "" },
+    streetLocation: { type: String, trim: true, default: "" },
   },
   { _id: false },
 );

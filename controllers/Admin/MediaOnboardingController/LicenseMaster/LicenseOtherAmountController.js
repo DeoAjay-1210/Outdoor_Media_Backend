@@ -268,13 +268,27 @@ const findRequest = async (body) => {
 // ─────────────────────────────────────────────────────────────
 // POST /admin/license-other-amount-approval { otherAmountRequestId, action, remark }
 // ─────────────────────────────────────────────────────────────
+// ✅ CHANGED — Rental Manager (2) approves first (until the CMD decides); CMD (3) as before
 const approveLicenseOtherAmountRequest = async (req, res) => {
   try {
-    requireRole(req, CMD_ROLE, "Only CMD can approve");
+    const role = Number(req.user?.userType);
+    if (![CMD_ROLE, H.RENTAL_MANAGER_ROLE].includes(role)) throw forbidden("Only Rental Manager or CMD can approve");
     const body = req.body || {};
     const action = H.readAction(body);
     const remark = H.readText(body, "remark") || "";
     const doc = await findRequest(body);
+    if (role === H.RENTAL_MANAGER_ROLE) {
+      H.assertManagerPending(doc, "Other amount request");
+      H.applyManagerDecision(doc, action, remark, req.user, nowIST());
+      await doc.save();
+      const extraDoc = OA.isAdditionalRequest(doc);
+      return successResponse(
+        res,
+        `${extraDoc ? "Additional other amount" : "Other amount"} request ${action === 1 ? "approved by Rental Manager — sent to CMD" : "rejected by Rental Manager"}`,
+        await respond(doc),
+        200,
+      );
+    }
     if (doc.status !== "Pending") throw badRequest("Other amount request is not pending CMD approval");
     H.applyCmdDecision(doc, action, remark, req.user, nowIST());
     await doc.save();
