@@ -5,7 +5,10 @@
 // ✅ NEW — Rental Manager step (applications type 1 / 4): submitted (Manager step Pending) → Rental Manager
 // space "Waiting for Rental Manager Approval"; Manager approved → CMD space "Approved by Rental Manager,
 // Waiting for CMD Approval" (full details); Manager rejected → License space; CMD decision → License space
-// + "Rental Manager:" line (Approved / Skipped). Amount / other-amount requests unchanged (CMD).
+// + "Rental Manager:" line (Approved / Skipped).
+// ✅ NEW — same for the License Amount and Other Amounts requests (Rental Manager → CMD):
+// submitted → Rental Manager space; Manager approved → CMD space (full details); Manager rejected →
+// License space; CMD decision → License space + "Rental Manager:" line.
 // ─────────────────────────────────────────────────────────────
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const { notifyChat, inr, val, byLine, lines, plain, fmtDate } = require("../../../../utils/licenseEbChat");
@@ -51,6 +54,42 @@ const applicationDetail = (a) => [
 ];
 const statusName = (s) => (s ? LICENSE_STATUS_NAMES[s] || "" : "");
 const isRenewal = (r) => r?.requestType === "Renewal";
+// ✅ NEW — who the request waits for (Rental Manager step Pending → Rental Manager, else CMD)
+const waitingFor = (d) => (managerPending(d) ? "Rental Manager" : "CMD");
+// ✅ NEW — detail lines shared by the request message and the Manager decision
+const amountTitle = (r) => (isRenewal(r) ? "License Renewal Amount" : "License Amount");
+const amountDetail = (r, cur) => {
+  const years = (r.financialYearAmounts || []).map((y) => `${y.year} ${inr(y.amount)}`).join(" | ");
+  return [
+    `Request Type: ${isRenewal(r) ? "License Renewal" : "First License"}`,
+    isRenewal(r) && cur ? `Current License No: ${val(cur.licenseNumber)}` : null,
+    isRenewal(r) && cur ? `Current Valid Till: ${val(fmtDate(cur.licenseValidTill))}${statusName(cur.licenseStatus) ? ` (${statusName(cur.licenseStatus)})` : ""}` : null,
+    years ? `Years: ${years}` : null,
+    `License Amount: ${inr(r.licenseAmount)}`,
+    `Other Amount: ${inr(r.otherAmount)}`,
+    Number(r.flagAmountEnabled) === 1 ? `Flag Amount: ${inr(r.flagAmount)}` : null,
+    `Total Amount: ${inr(r.totalAmount)}`,
+  ];
+};
+const otherAmountTitle = (r) => `License ${r.parentRequestId ? "Additional " : ""}Other Amounts`;
+const otherAmountDetail = (r) => [
+  `Persons: ${val((r.persons || []).filter((p) => Number(p.amount) > 0).map((p) => `${p.name} ${inr(p.amount)}`).join(" | "))}`,
+  `Total Other Amount: ${inr(r.totalAmount)}`,
+];
+/** ✅ NEW — Rental Manager decision on a request: approved → full details for the CMD; rejected → reason */
+const managerDecisionLines = (d, action, title, detail, keyLine, requestedBy) => {
+  const s = managerStep(d);
+  return lines(
+    action === 1 ? `*${title} - Approved by Rental Manager, Waiting for CMD Approval*` : `*${title} - Rejected by Rental Manager*`,
+    mediaLine(d),
+    action === 1 ? detail : keyLine,
+    action === 1 ? requestedBy : null,
+    action === 1
+      ? [s.remark ? `Rental Manager Remark: ${s.remark}` : null, byLine("Approved By", s.by, s.at)]
+      : [`Reason: ${val(s.remark || d.rejectReason)}`, byLine("Rejected By", s.by, s.at)],
+    `Next: ${action === 1 ? "CMD approval" : "Edit and resubmit"}`,
+  );
+};
 
 const BUILDERS = {
   // L1 / L2 — application submitted / resubmitted (type 1)
@@ -107,18 +146,10 @@ const BUILDERS = {
     ),
   // L9 / L10 — amount request submitted / resubmitted (First / Renewal)
   amount: ({ request: r, currentLicense: cur, resubmitted, changedFields }) => {
-    const years = (r.financialYearAmounts || []).map((y) => `${y.year} ${inr(y.amount)}`).join(" | ");
     return lines(
-      `*${isRenewal(r) ? "License Renewal Amount" : "License Amount"} - ${resubmitted ? "Resubmitted, " : ""}Waiting for CMD Approval*`,
+      `*${amountTitle(r)} - ${resubmitted ? "Resubmitted, " : ""}Waiting for ${waitingFor(r)} Approval*`, // ✅ CHANGED — Rental Manager first
       mediaLine(r),
-      `Request Type: ${isRenewal(r) ? "License Renewal" : "First License"}`,
-      isRenewal(r) && cur ? `Current License No: ${val(cur.licenseNumber)}` : null,
-      isRenewal(r) && cur ? `Current Valid Till: ${val(fmtDate(cur.licenseValidTill))}${statusName(cur.licenseStatus) ? ` (${statusName(cur.licenseStatus)})` : ""}` : null,
-      years ? `Years: ${years}` : null,
-      `License Amount: ${inr(r.licenseAmount)}`,
-      `Other Amount: ${inr(r.otherAmount)}`,
-      Number(r.flagAmountEnabled) === 1 ? `Flag Amount: ${inr(r.flagAmount)}` : null,
-      `Total Amount: ${inr(r.totalAmount)}`,
+      amountDetail(r, cur), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(r)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
     );
@@ -130,16 +161,20 @@ const BUILDERS = {
       mediaLine(r),
       `Request Type: ${isRenewal(r) ? "License Renewal" : "First License"}`,
       `Total Amount: ${inr(r.totalAmount)}`,
+      managerLine(r), // ✅ NEW
       decisionLines(r, action),
       `Next: ${action === 1 ? "Issue license" : "Edit and resubmit"}`,
     ),
+  // ✅ NEW — Rental Manager decision on the amount request
+  amountManagerDecision: ({ request: r, currentLicense: cur, action }) =>
+    managerDecisionLines(r, action, amountTitle(r), amountDetail(r, cur), `Total Amount: ${inr(r.totalAmount)}`,
+      byLine("Requested By", r.requestedBy, r.requestedAt)),
   // ✅ NEW — Other Amounts request submitted / resubmitted (waiting for CMD)
   otherAmount: ({ request: r, resubmitted }) =>
     lines(
-      `*License ${r.parentRequestId ? "Additional " : ""}Other Amounts - ${resubmitted ? "Resubmitted, " : ""}Waiting for CMD Approval*`,
+      `*${otherAmountTitle(r)} - ${resubmitted ? "Resubmitted, " : ""}Waiting for ${waitingFor(r)} Approval*`, // ✅ CHANGED — Rental Manager first
       mediaLine(r),
-      `Persons: ${val((r.persons || []).filter((p) => Number(p.amount) > 0).map((p) => `${p.name} ${inr(p.amount)}`).join(" | "))}`,
-      `Total Other Amount: ${inr(r.totalAmount)}`,
+      otherAmountDetail(r), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? resubmitLines(r) : null,
       byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
     ),
@@ -149,9 +184,14 @@ const BUILDERS = {
       `*License ${r.parentRequestId ? "Additional " : ""}Other Amounts - ${action === 1 ? "Approved" : "Rejected"} by CMD*`,
       mediaLine(r),
       `Total Other Amount: ${inr(r.totalAmount)}`,
+      managerLine(r), // ✅ NEW
       decisionLines(r, action),
       `Next: ${action === 1 ? "Update status and send the license amount request" : "Edit and resubmit"}`,
     ),
+  // ✅ NEW — Rental Manager decision on the Other Amounts
+  otherAmountManagerDecision: ({ request: r, action }) =>
+    managerDecisionLines(r, action, otherAmountTitle(r), otherAmountDetail(r), `Total Other Amount: ${inr(r.totalAmount)}`,
+      byLine("Requested By", r.requestedBy, r.requestedAt)),
   // L13 — license issued / renewed
   issued: ({ license: l }) => {
     const history = l.licenseHistory || [];
@@ -179,7 +219,7 @@ const snap = (ctx) => ({
 /** message text of a license event (currentLicense: renewal amount — looked up when not given) */
 async function licenseChatText(event, ctx) {
   const c = snap(ctx);
-  if (event === "amount" && isRenewal(c.request) && c.request.licenseId && c.currentLicense === undefined) {
+  if (["amount", "amountManagerDecision"].includes(event) && isRenewal(c.request) && c.request.licenseId && c.currentLicense === undefined) {
     c.currentLicense = await LicenseMaster.findById(c.request.licenseId, "licenseNumber licenseValidTill licenseStatus").lean().catch(() => null);
   }
   return BUILDERS[event](c);
@@ -190,8 +230,12 @@ async function licenseChatText(event, ctx) {
  *  Manager decision: approved → CMD space, rejected → License space */
 const licenseSpaceOf = (event, ctx) => {
   if (event === "application") return managerPending(ctx?.application ? plain(ctx.application) : null) ? "manager" : "cmd";
-  if (event === "applicationManagerDecision") return Number(ctx?.action) === 1 ? "cmd" : "license";
-  return ["amount", "otherAmount"].includes(event) ? "cmd" : "license";
+  // ✅ NEW — amount / other amount requests: Rental Manager step Pending → Rental Manager space
+  if (["amount", "otherAmount"].includes(event)) return managerPending(ctx?.request ? plain(ctx.request) : null) ? "manager" : "cmd";
+  if (["applicationManagerDecision", "amountManagerDecision", "otherAmountManagerDecision"].includes(event)) {
+    return Number(ctx?.action) === 1 ? "cmd" : "license";
+  }
+  return "license";
 };
 
 /** send a license event message (snapshot taken now, sent in the background) */

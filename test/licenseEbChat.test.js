@@ -197,3 +197,37 @@ test("CH5 Rental Manager step: request → Manager space; Manager approve → CM
   assert.strictEqual(licenseSpaceOf("applicationManagerDecision", { application: rej, action: 2 }), "license");
   assert.match(await licenseChatText("applicationManagerDecision", { application: rej, action: 2 }), /^\*License Application - Rejected by Rental Manager\*[\s\S]*Reason: NOC missing\nRejected By: manager/);
 });
+
+test("CH6 License amount / other amounts: request → Manager space; Manager approve → CMD space (details); reject → License; CMD line shows Manager", async () => {
+  const H = require("../utils/licenseFlowHelpers");
+  const EXEC = { userType: 1, userName: "license" };
+  const RM = { userType: 2, userName: "manager" };
+  const CMDU = { userType: 3, userName: "cmd" };
+  const amt = () => ({
+    requestType: "First", status: "Pending", mediaName: "Vaigai Road", mediaCode: "ADINMDU050", licenseAmount: 20000, otherAmount: 3000, totalAmount: 23000,
+    financialYearAmounts: [{ year: "2026-27", amount: 20000 }], requestedBy: "license", requestedAt: at, approvalSteps: H.submittedSteps(EXEC, at),
+  });
+  const a1 = amt();
+  assert.strictEqual(licenseSpaceOf("amount", { request: a1 }), "manager");
+  assert.match(await licenseChatText("amount", { request: a1 }), /^\*License Amount - Waiting for Rental Manager Approval\*\nMedia: Vaigai Road \(ADINMDU050\)\nRequest Type: First License\nYears: 2026-27 ₹20,000\n/);
+  H.applyManagerDecision(a1, 1, "ok", RM, at);
+  assert.strictEqual(licenseSpaceOf("amountManagerDecision", { request: a1, action: 1 }), "cmd");
+  assert.match(await licenseChatText("amountManagerDecision", { request: a1, action: 1 }), /^\*License Amount - Approved by Rental Manager, Waiting for CMD Approval\*[\s\S]*Total Amount: ₹23,000\nRequested By: license[\s\S]*Rental Manager Remark: ok\nApproved By: manager[\s\S]*Next: CMD approval$/);
+  assert.strictEqual(licenseSpaceOf("amount", { request: a1 }), "cmd");
+  H.applyCmdDecision(a1, 1, "", CMDU, at);
+  assert.match(await licenseChatText("amountDecision", { request: a1, action: 1 }), /Rental Manager Approved By: manager[\s\S]*Approved By: cmd/);
+  const a2 = amt();
+  H.applyManagerDecision(a2, 2, "Wrong year", RM, at);
+  assert.strictEqual(licenseSpaceOf("amountManagerDecision", { request: a2, action: 2 }), "license");
+  assert.match(await licenseChatText("amountManagerDecision", { request: a2, action: 2 }), /^\*License Amount - Rejected by Rental Manager\*[\s\S]*Total Amount: ₹23,000\nReason: Wrong year\nRejected By: manager/);
+
+  const oa = { status: "Pending", mediaName: "Vaigai Road", mediaCode: "ADINMDU050", persons: [{ name: "Ravi", amount: 1000 }], totalAmount: 1000, requestedBy: "license", requestedAt: at, approvalSteps: H.submittedSteps(EXEC, at) };
+  assert.strictEqual(licenseSpaceOf("otherAmount", { request: oa }), "manager");
+  assert.match(await licenseChatText("otherAmount", { request: oa }), /^\*License Other Amounts - Waiting for Rental Manager Approval\*/);
+  H.applyManagerDecision(oa, 1, "", RM, at);
+  assert.strictEqual(licenseSpaceOf("otherAmountManagerDecision", { request: oa, action: 1 }), "cmd");
+  assert.match(await licenseChatText("otherAmountManagerDecision", { request: oa, action: 1 }), /^\*License Other Amounts - Approved by Rental Manager, Waiting for CMD Approval\*[\s\S]*Persons: Ravi ₹1,000\nTotal Other Amount: ₹1,000[\s\S]*Approved By: manager/);
+  const ob = { ...oa, status: "Pending", approvalSteps: H.submittedSteps(EXEC, at) };
+  H.applyCmdDecision(ob, 2, "No", CMDU, at);
+  assert.match(await licenseChatText("otherAmountDecision", { request: ob, action: 2 }), /Rental Manager: Skipped \(CMD decided directly\)/);
+});

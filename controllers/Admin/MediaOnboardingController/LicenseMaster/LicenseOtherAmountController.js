@@ -281,6 +281,7 @@ const approveLicenseOtherAmountRequest = async (req, res) => {
       H.assertManagerPending(doc, "Other amount request");
       H.applyManagerDecision(doc, action, remark, req.user, nowIST());
       await doc.save();
+      notifyLicenseChat("otherAmountManagerDecision", { request: doc, action }); // ✅ NEW — webhook only
       const extraDoc = OA.isAdditionalRequest(doc);
       return successResponse(
         res,

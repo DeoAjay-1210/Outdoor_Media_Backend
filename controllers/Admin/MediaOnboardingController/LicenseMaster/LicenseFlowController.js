@@ -1070,6 +1070,7 @@ const approveLicenseAmountRequest = async (req, res) => {
       H.assertManagerPending(doc, "Amount request");
       H.applyManagerDecision(doc, action, remark, req.user, nowIST());
       await doc.save();
+      notifyLicenseChat("amountManagerDecision", { request: doc, action }); // ✅ NEW — webhook only
       return successResponse(
         res,
         action === 1 ? "License amount request approved by Rental Manager — sent to CMD" : "License amount request rejected by Rental Manager",
