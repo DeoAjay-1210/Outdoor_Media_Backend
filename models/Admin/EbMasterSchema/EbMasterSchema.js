@@ -31,7 +31,7 @@ const approvalStepSchema = new mongoose.Schema(
   {
     role: { type: Number, required: true },
     roleName: { type: String, default: "" },
-    status: { type: String, enum: ["Pending", "Approved", "Rejected"], default: "Pending" },
+    status: { type: String, enum: ["Pending", "Approved", "Rejected", "Skipped"], default: "Pending" }, // ✅ + Skipped (CMD decided before the Rental Manager)
     by: { type: String, default: "" },
     byUserId: { type: ObjectId, default: null },
     at: { type: Date, default: null },

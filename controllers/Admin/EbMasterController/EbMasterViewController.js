@@ -34,6 +34,8 @@ const requestSummary = (r) => {
     requestedBy: r.requestedBy || "",
     requestedAt: r.requestedAt || null,
     approvedBy: r.status === "Approved" ? step.by || "" : "",
+    managerApprovalStatus: E.managerStatusOf(r), // ✅ NEW — Rental Manager step
+    pendingManagerApproval: r.status === "Pending" && E.managerStatusOf(r) === "Pending",
     approvedAt: r.approvedAt || null,
     rejectReason: r.rejectReason || "",
     lastRejectReason: r.lastRejectReason || "",
@@ -85,9 +87,23 @@ const withBillFaces = async (pageRows, lines) => {
 
 // ✅ CHANGED — dashboard spend counts Pending + Approved + Existing (Rejected left out)
 const paid = (b) => ["Pending", "Approved", "Existing"].includes(b?.status);
+// ✅ NEW — the request block a line waits on (status 1 application / 4 advance / 6 balance), else null
+const PENDING_BLOCK = { 1: "application", 4: "advanceRequest", 6: "balanceRequest" };
+const pendingBlockOf = (l) => {
+  const key = PENDING_BLOCK[E.ebStatusTypeOf(l)];
+  const b = key ? l[key] : null;
+  return b?.status === "Pending" ? b : null;
+};
+/** ✅ NEW — "Rental Manager" / "CMD" the current request waits for; "" when nothing waits */
+const waitingForOf = (l) => {
+  const b = pendingBlockOf(l);
+  if (!b) return "";
+  return E.managerStatusOf(b) === "Pending" ? "Rental Manager" : "CMD";
+};
 
 // ─────────────────────────────────────────────────────────────
-// 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType (one or "4,6"), withDetails
+// 11 — list   body: pageNumber, count, search, mediaId, mediaDetailId, entryType, ebStatusType (one or "4,6"), withDetails,
+//               ✅ NEW managerPending 1 → only lines whose current request waits for the Rental Manager
 // ─────────────────────────────────────────────────────────────
 const listEbConnections = async (req, res) => {
   try {
@@ -126,6 +142,14 @@ const listEbConnections = async (req, res) => {
       ];
     }
     const withDetails = isSent(body.withDetails) && Number(body.withDetails) === 1;
+    const managerPending = isSent(body.managerPending) && Number(body.managerPending) === 1; // ✅ NEW
+    // ✅ NEW — waitingFor "manager" / "cmd" / "any": only pending requests (status 1 / 4 / 6) waiting for that approver
+    // ("any" = waiting for the Rental Manager or the CMD — all pending approvals, rejected ones left out)
+    let waitingFilter = null;
+    if (isSent(body.waitingFor)) {
+      waitingFilter = { manager: "Rental Manager", cmd: "CMD", any: "any" }[String(body.waitingFor).trim().toLowerCase()];
+      if (!waitingFilter) throw badRequest("waitingFor must be manager, cmd or any");
+    }
 
     const lines = await EbMaster.find(filter).lean();
 
@@ -135,18 +159,24 @@ const listEbConnections = async (req, res) => {
       activeLines: 0,
       inProgressLines: 0,
       pendingCmdApprovals: 0,
+      pendingManagerApprovals: 0, // ✅ NEW — lines with an application / advance / balance waiting for the Rental Manager
       pendingBillApprovals: { rentalManager: 0, cmd: 0 },
       totalSpend: 0,
       totalSpendSplit: { applicationFee: 0, advance: 0, balance: 0, bills: 0 },
     };
     const ebStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+    // ✅ NEW — pending requests by approver: status 1 / 4 / 6 → { manager, cmd }
+    const waitingCounts = { 1: { manager: 0, cmd: 0 }, 4: { manager: 0, cmd: 0 }, 6: { manager: 0, cmd: 0 } };
     const split = dashboard.totalSpendSplit;
     lines.forEach((l) => {
       const st = E.ebStatusTypeOf(l);
       ebStatusTypeCounts[st] += 1;
+      const wf = waitingForOf(l); // ✅ NEW
+      if (wf && waitingCounts[st]) waitingCounts[st][wf === "CMD" ? "cmd" : "manager"] += 1;
       if (l.lineStatus === "Active") dashboard.activeLines += 1;
       else dashboard.inProgressLines += 1;
       if ([l.application, l.advanceRequest, l.balanceRequest].some((b) => b?.status === "Pending")) dashboard.pendingCmdApprovals += 1;
+      if ([l.application, l.advanceRequest, l.balanceRequest].some((b) => b?.status === "Pending" && E.managerStatusOf(b) === "Pending")) dashboard.pendingManagerApprovals += 1; // ✅ NEW
       (l.bills || []).forEach((b) => {
         if (b.status === "Pending") dashboard.pendingBillApprovals[Number(b.approvalRole) === E.CMD_ROLE ? "cmd" : "rentalManager"] += 1;
         if (paid(b)) split.bills += Number(b.amount) || 0;
@@ -159,6 +189,8 @@ const listEbConnections = async (req, res) => {
     dashboard.totalSpend = round2(Object.values(split).reduce((a, b) => a + b, 0));
 
     let rows = statusTypes ? lines.filter((l) => statusTypes.includes(E.ebStatusTypeOf(l))) : lines;
+    if (managerPending) rows = rows.filter((l) => waitingForOf(l) === "Rental Manager"); // ✅ NEW — Rental Manager queue
+    if (waitingFilter) rows = rows.filter((l) => (waitingFilter === "any" ? !!waitingForOf(l) : waitingForOf(l) === waitingFilter)); // ✅ NEW
     rows = [...rows].sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     const totalCount = rows.length;
     const pageRows = rows.slice((pageNumber - 1) * count, pageNumber * count);
@@ -176,6 +208,7 @@ const listEbConnections = async (req, res) => {
         faces: facesById.get(String(l._id)) || [], // ✅ CHANGED — + type / location / city / state / size / front view
         applicantName: l.application?.applicantName || "",
         applicationReferenceNo: l.application?.applicationReferenceNo || "",
+        applicationManagerApprovalStatus: E.managerStatusOf(l.application), // ✅ NEW — Rental Manager step of the application
         serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
         meterNumber: l.connection?.meterNumber || "",
         paymentType: l.connection?.paymentType || "", // ✅ NEW — balance paid by Online / DD (Step 8)
@@ -206,8 +239,10 @@ const listEbConnections = async (req, res) => {
           : null,
         lineStatus: l.lineStatus,
         ebStatusType: st,
-        ebStatusTypeName: E.EB_STATUS_TYPES[st] || "",
+        ebStatusTypeName: E.ebStatusNameOf(l), // ✅ CHANGED — waiting for Rental Manager / CMD
         nextAction: E.nextActionOf(l),
+        waitingFor: waitingForOf(l), // ✅ NEW — "Rental Manager" / "CMD" / ""
+        managerApprovalStatus: E.managerStatusOf(pendingBlockOf(l)), // ✅ NEW — Manager step of the waiting request
         overall: E.overallOf(l),
         lastBill: last ? { ebBillId: last._id, billFromDate: last.billFromDate, billToDate: last.billToDate, amount: last.amount, status: last.status } : null,
         createdAt: l.createdAt || null,
@@ -220,6 +255,7 @@ const listEbConnections = async (req, res) => {
       pagination: { pageNumber, count, totalCount, totalPages: Math.ceil(totalCount / count) },
       dashboard,
       ebStatusTypeCounts,
+      waitingCounts, // ✅ NEW
       list,
     }, 200);
   } catch (error) {
@@ -245,6 +281,12 @@ function buildApprovalHistory(l) {
   return out.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
 }
 
+// ✅ NEW — Rental Manager decisions (history role 2) read "… by Rental Manager"
+const historyText = (stage, h) =>
+  Number(h.role) === E.RENTAL_MANAGER_ROLE && [1, 2].includes(Number(h.action))
+    ? HISTORY_TEXT[stage][h.action].replace("by CMD", "by Rental Manager")
+    : HISTORY_TEXT[stage][h.action] || h.actionLabel;
+
 function buildEbTimeline(l) {
   const t = [];
   const a = l.application || {};
@@ -255,17 +297,17 @@ function buildEbTimeline(l) {
     return t.sort((x, y) => new Date(x.at || 0) - new Date(y.at || 0));
   }
   ev("Application submitted", a.createdAt, a.createdBy);
-  (a.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.application[h.action] || h.actionLabel, h.at, h.by, h.remark));
+  (a.approvalHistory || []).forEach((h) => ev(historyText("application", h), h.at, h.by, h.remark));
   if (l.receipt?.uploadedAt) ev(`Receipt uploaded (${l.receipt.receiptNo || "-"}, ${rupee(E.receiptAmountOf(l))})`, l.receipt.uploadedAt, l.receipt.uploadedBy, l.receipt.remark);
   const adv = l.advanceRequest;
   if (adv) {
     ev(`Advance requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);
-    (adv.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.advance[h.action] || h.actionLabel, h.at, h.by, h.remark));
+    (adv.approvalHistory || []).forEach((h) => ev(historyText("advance", h), h.at, h.by, h.remark));
   }
   const bal = l.balanceRequest;
   if (bal) {
     ev(`Balance requested — ${rupee(bal.balanceAmount)} (Total ${rupee(bal.totalAmount)})`, bal.requestedAt, bal.requestedBy, bal.remark);
-    (bal.approvalHistory || []).forEach((h) => ev(HISTORY_TEXT.balance[h.action] || h.actionLabel, h.at, h.by, h.remark));
+    (bal.approvalHistory || []).forEach((h) => ev(historyText("balance", h), h.at, h.by, h.remark));
   }
   if (l.connection?.activatedAt) ev(`Connection saved — SC No ${l.connection.serviceConnectionNumber}, line Active`, l.connection.activatedAt, l.connection.savedBy);
   return t.sort((x, y) => new Date(x.at || 0) - new Date(y.at || 0));

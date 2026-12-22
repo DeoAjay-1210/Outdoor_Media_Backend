@@ -912,6 +912,7 @@ const saveLicenseApplicationReceipt = async (req, res) => {
     doc.updatedBy = req.user?.userName || "";
     doc.updatedAt = now;
     await doc.save();
+    notifyLicenseChat("applicationManagerDecision", { application: doc, action }); // ✅ NEW — webhook only
     return successResponse(res, "Application receipt saved", toApplicationResponse(doc), 200);
   } catch (error) {
     return fail(res, error);

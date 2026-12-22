@@ -1,12 +1,12 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — EB Master (one collection "ebmasters", one document per EB line)
 //   1  POST /admin/eb-application            userType 7  New / Existing — create / edit (+ resubmit)
-//   2  POST /admin/eb-application-approval   CMD         action 1 approve (→ mail) / 2 reject
+//   2  POST /admin/eb-application-approval   Rental Manager (2) → CMD (3); CMD can decide directly (✅ NEW Manager step) — CMD approve → mail
 //   3  POST /admin/eb-application-receipt    userType 7  receipt PDF
 //   4  POST /admin/eb-advance-request        userType 7  payee name / phone / amount
-//   5  POST /admin/eb-advance-approval       CMD         (→ mail)
+//   5  POST /admin/eb-advance-approval       Rental Manager (2) → CMD (3) (→ mail on CMD approve)
 //   6  POST /admin/eb-balance-request        userType 7  dynamic items + one payee
-//   7  POST /admin/eb-balance-approval       CMD         (→ mail, overall)
+//   7  POST /admin/eb-balance-approval       Rental Manager (2) → CMD (3) (→ mail on CMD approve, overall)
 //   8  POST /admin/eb-connection             userType 7  SC No / Meter / Bank → Active
 //   9  POST /admin/eb-bill                   userType 7  bill create / edit (period, units, amount, meter photo)
 //  10  POST /admin/eb-bill-approval          < 5000 Rental Manager (2) / ≥ 5000 CMD (3)
@@ -55,6 +55,16 @@ const blockView = (b) => ({
   lastRejectReason: b?.lastRejectReason || "",
   resubmitCount: b?.resubmitCount || 0,
 });
+// ✅ NEW — application / advance / balance: + Rental Manager step (virtual for an older Pending block) and its status
+const stageView = (b) => {
+  const mgr = E.managerStatusOf(b);
+  return {
+    ...blockView(b),
+    approvalSteps: E.presentStageSteps(b),
+    managerApprovalStatus: mgr, // Pending / Approved / Rejected / Skipped / ""
+    pendingManagerApproval: b?.status === "Pending" && mgr === "Pending",
+  };
+};
 const requestView = (r) =>
   r
     ? {
@@ -63,7 +73,7 @@ const requestView = (r) =>
         remark: r.remark || "",
         requestedBy: r.requestedBy || "",
         requestedAt: r.requestedAt || null,
-        ...blockView(r),
+        ...stageView(r), // ✅ CHANGED — was blockView
       }
     : null;
 
@@ -115,7 +125,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
     mediaCodes: (d.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", "),
     lineStatus: d.lineStatus,
     ebStatusType: st,
-    ebStatusTypeName: E.EB_STATUS_TYPES[st] || "",
+    ebStatusTypeName: E.ebStatusNameOf(d), // ✅ CHANGED — waiting for Rental Manager / CMD
     nextAction: E.nextActionOf(d),
     application: {
       applicantName: a.applicantName || "",
@@ -128,7 +138,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       applicationFee: a.applicationFee || 0,
       documents,
       remark: a.remark || "",
-      ...blockView(a),
+      ...stageView(a), // ✅ CHANGED — was blockView
       createdBy: a.createdBy || "",
       createdAt: a.createdAt || null,
     },
@@ -340,12 +350,12 @@ const saveEbApplication = async (req, res) => {
       if (!changedFields.length && app.status === "Pending") {
         return successResponse(res, "No changes to update", { ...toEbResponse(doc), changedFields: [] }, 200);
       }
-      const resubmitted = E.resubmit(app, user, now, fields.remark ?? "", changedFields);
+      const resubmitted = E.resubmit(app, user, now, fields.remark ?? "", changedFields, E.CMD_ROLE, E.STAGE_FLOW); // ✅ + Rental Manager step
       setBlock(doc, "application", app);
       stamp(doc, user, now);
       await doc.save();
       if (resubmitted) notifyEbChat("application", { line: doc, resubmitted: true, changedFields });
-      return successResponse(res, resubmitted ? "EB application resubmitted for CMD approval" : "EB application updated", { ...toEbResponse(doc), changedFields }, 200);
+      return successResponse(res, resubmitted ? "EB application resubmitted for Rental Manager approval" : "EB application updated", { ...toEbResponse(doc), changedFields }, 200);
     }
 
     // ── create ──
@@ -401,12 +411,12 @@ const saveEbApplication = async (req, res) => {
     if (entryType === 1) {
       const doc = await EbMaster.create({
         ...base,
-        application: { ...applicationBase, ...E.newBlock(user, now) },
+        application: { ...applicationBase, ...E.newBlock(user, now, E.CMD_ROLE, E.STAGE_FLOW) }, // ✅ + Rental Manager step
         lineStatus: "In Progress",
         ebStatusType: 1,
       });
       notifyEbChat("application", { line: doc });
-      return successResponse(res, "EB application sent for CMD approval", toEbResponse(doc), 200);
+      return successResponse(res, "EB application sent for Rental Manager approval", toEbResponse(doc), 200);
     }
 
     const doc = await EbMaster.create({
@@ -433,9 +443,14 @@ const APPROVALS = {
   advance: { key: "advanceRequest", label: "Advance", notPending: "Advance is not pending CMD approval" },
   balance: { key: "balanceRequest", label: "Balance", notPending: "Balance is not pending CMD approval" },
 };
+// ✅ CHANGED — Rental Manager (2) or CMD (3). The Manager acts only while the block is Pending and its
+// Manager step is Pending (approve → stays Pending for the CMD, no mail). The CMD does not wait for the
+// Manager: a Manager step still Pending becomes Skipped. Mail is sent only on the CMD approval (unchanged).
 const approveStage = (stage) => async (req, res) => {
   try {
-    requireRole(req, E.CMD_ROLE, "Only CMD can approve");
+    const role = Number(req.user?.userType);
+    if (![E.CMD_ROLE, E.RENTAL_MANAGER_ROLE].includes(role)) throw forbidden("Only Rental Manager or CMD can approve");
+    if (role === E.RENTAL_MANAGER_ROLE) return await approveStageByManager(stage, req, res);
     const cfg = APPROVALS[stage];
     const body = req.body || {};
     const doc = await findLine(body);
@@ -445,7 +460,7 @@ const approveStage = (stage) => async (req, res) => {
     const block = plain(doc[cfg.key]);
     if (!block || block.status !== "Pending") throw badRequest(cfg.notPending);
     const now = nowIST();
-    E.decide(block, action, remark, req.user, now);
+    E.decide(block, action, remark, req.user, now, E.STAGE_FLOW); // ✅ CHANGED — CMD step; Manager step Pending → Skipped
     setBlock(doc, cfg.key, block);
     stamp(doc, req.user, now);
     await doc.save();
@@ -461,6 +476,32 @@ const approveStage = (stage) => async (req, res) => {
     return fail(res, error);
   }
 };
+// ✅ NEW — Rental Manager decision (same endpoints, userType 2)
+const approveStageByManager = async (stage, req, res) => {
+  const cfg = APPROVALS[stage];
+  const body = req.body || {};
+  const doc = await findLine(body);
+  if (doc.entryType === 2) throw badRequest("Existing EB line — no approval needed");
+  const action = H.readAction(body);
+  const remark = H.readText(body, "remark") || "";
+  const block = plain(doc[cfg.key]);
+  if (!block || block.status !== "Pending") throw badRequest(`${cfg.label} is no longer pending — CMD has already decided`);
+  const mgrStatus = E.managerStatusOf(block);
+  if (mgrStatus !== "Pending") throw badRequest(`Rental Manager approval is already ${mgrStatus || "closed"}`);
+  const now = nowIST();
+  E.managerDecide(block, action, remark, req.user, now);
+  setBlock(doc, cfg.key, block);
+  stamp(doc, req.user, now);
+  await doc.save();
+  notifyEbChat(`${stage}ManagerDecision`, { line: doc, action });
+  return successResponse(
+    res,
+    action === 1 ? `${cfg.label} approved by Rental Manager — sent to CMD` : `${cfg.label} rejected by Rental Manager`,
+    toEbResponse(doc),
+    200,
+  );
+};
+
 const approveEbApplication = approveStage("application");
 const approveEbAdvance = approveStage("advance");
 const approveEbBalance = approveStage("balance");
@@ -524,11 +565,11 @@ const saveRequest = async (req, res, { key, label, ready, readValues }) => {
   const current = plain(doc[key]);
 
   if (!current) {
-    setBlock(doc, key, { ...values, remark: remark || "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, ...E.newBlock(user, now) });
+    setBlock(doc, key, { ...values, remark: remark || "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, ...E.newBlock(user, now, E.CMD_ROLE, E.STAGE_FLOW) }); // ✅ + Rental Manager step
     stamp(doc, user, now);
     await doc.save();
     notifyEbChat(CHAT_EVENT[key], { line: doc });
-    return successResponse(res, `${label} request sent for CMD approval`, toEbResponse(doc), 200);
+    return successResponse(res, `${label} request sent for Rental Manager approval`, toEbResponse(doc), 200);
   }
   if (current.status === "Approved") throw badRequest(`${label} already approved — cannot edit`);
   const changedFields = [];
@@ -541,12 +582,12 @@ const saveRequest = async (req, res, { key, label, ready, readValues }) => {
   if (!changedFields.length && current.status === "Pending") {
     return successResponse(res, "No changes to update", { ...toEbResponse(doc), changedFields: [] }, 200);
   }
-  const resubmitted = E.resubmit(current, user, now, remark || "", changedFields);
+  const resubmitted = E.resubmit(current, user, now, remark || "", changedFields, E.CMD_ROLE, E.STAGE_FLOW); // ✅ + Rental Manager step
   setBlock(doc, key, current);
   stamp(doc, user, now);
   await doc.save();
   if (resubmitted) notifyEbChat(CHAT_EVENT[key], { line: doc, resubmitted: true, changedFields });
-  return successResponse(res, resubmitted ? `${label} request resubmitted for CMD approval` : `${label} request updated`, { ...toEbResponse(doc), changedFields }, 200);
+  return successResponse(res, resubmitted ? `${label} request resubmitted for Rental Manager approval` : `${label} request updated`, { ...toEbResponse(doc), changedFields }, 200);
 };
 
 const saveEbAdvanceRequest = async (req, res) => {

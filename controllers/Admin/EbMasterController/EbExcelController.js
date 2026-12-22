@@ -101,7 +101,7 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
       codesOf(l),
       l.city || "",
       E.ENTRY_TYPES[l.entryType] || "",
-      E.EB_STATUS_TYPES[E.ebStatusTypeOf(l)] || "",
+      E.ebStatusNameOf(l), // ✅ CHANGED — waiting for Rental Manager / CMD
       a.applicantName || "",
       a.address || "",
       a.applicationReferenceNo || "",

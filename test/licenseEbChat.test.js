@@ -71,7 +71,7 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
   assert.ok(!/cmd/i.test(rej.replace(/license/gi, "")));
 
   const re = ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, resubmitCount: 1, lastRejectReason: "Wrong amount", updatedBy: "license", updatedAt: at } }, resubmitted: true, changedFields: ["amount"] });
-  assert.match(re, /\*EB Advance - Resubmitted, Waiting for CMD Approval\*[\s\S]*Changed: amount\nResubmit Count: 1\nLast Reject Reason: Wrong amount\nResubmitted By: license/);
+  assert.match(re, /\*EB Advance - Resubmitted, Waiting for Rental Manager Approval\*[\s\S]*Changed: amount\nResubmit Count: 1\nLast Reject Reason: Wrong amount\nResubmitted By: license/);
 
   assert.ok(!/^For:/m.test(app + ok + rm + cmd + rej), "no For line");
   const all = ["application", "advance", "balance", "active", "existing"].map((e) => ebChatText(e, { line })).join("\n") + rm + cmd;
@@ -142,4 +142,58 @@ test("CH4 spaces: requests → CMD / Rental Manager space, approve / reject and 
   for (const e of ["applicationDecision", "advanceDecision", "balanceDecision", "active", "existing", "billDecision"]) assert.strictEqual(ebSpaceOf(e, {}), "eb", e);
   for (const e of ["application", "amount"]) assert.strictEqual(licenseSpaceOf(e), "cmd", e);
   for (const e of ["applicationDecision", "renewalSaved", "existing", "amountDecision", "issued"]) assert.strictEqual(licenseSpaceOf(e), "license", e);
+});
+
+// ✅ NEW — Rental Manager step webhooks (EB application / advance / balance + License application)
+test("CH5 Rental Manager step: request → Manager space; Manager approve → CMD space; reject → EB / License; CMD line shows Manager", async () => {
+  const E = require("../controllers/Admin/EbMasterController/ebHelpers");
+  const EXEC = { userType: 1, userName: "license" };
+  const RM = { userType: 2, userName: "manager" };
+  const CMDU = { userType: 3, userName: "cmd" };
+  const mk = () => ({ ...line, application: { ...line.application, ...E.newBlock(EXEC, at, 3, E.STAGE_FLOW) } });
+
+  const l1 = mk();
+  assert.strictEqual(ebSpaceOf("application", { line: l1 }), "manager");
+  assert.match(ebChatText("application", { line: l1 }), /^\*EB Application - Waiting for Rental Manager Approval\*/);
+  E.managerDecide(l1.application, 1, "Fine", RM, at);
+  assert.strictEqual(ebSpaceOf("applicationManagerDecision", { line: l1, action: 1 }), "cmd");
+  const m1 = ebChatText("applicationManagerDecision", { line: l1, action: 1 });
+  assert.match(m1, /^\*EB Application - Approved by Rental Manager, Waiting for CMD Approval\*\nSite: /);
+  assert.match(m1, /Application Fee: ₹1,500[\s\S]*Remark: Fine\nApproved By: manager[\s\S]*Next: CMD approval$/);
+  E.decide(l1.application, 1, "", CMDU, at, E.STAGE_FLOW);
+  assert.match(ebChatText("applicationDecision", { line: l1, action: 1 }), /\*EB Application - Approved by CMD\*[\s\S]*Rental Manager Approved By: manager[\s\S]*Approved By: cmd/);
+
+  const l2 = mk();
+  E.managerDecide(l2.application, 2, "Blur", RM, at);
+  assert.strictEqual(ebSpaceOf("applicationManagerDecision", { line: l2, action: 2 }), "eb");
+  assert.match(ebChatText("applicationManagerDecision", { line: l2, action: 2 }), /^\*EB Application - Rejected by Rental Manager\*[\s\S]*Reason: Blur\nRejected By: manager[\s\S]*Next: Edit and resubmit$/);
+
+  const l3 = mk();
+  E.decide(l3.application, 2, "No", CMDU, at, E.STAGE_FLOW);
+  assert.match(ebChatText("applicationDecision", { line: l3, action: 2 }), /Rental Manager: Skipped \(CMD decided directly\)\nReason: No/);
+
+  // balance detail lines stay one per line
+  const bl = { ...line, balanceRequest: { ...line.balanceRequest, ...E.newBlock(EXEC, at, 3, E.STAGE_FLOW) } };
+  E.managerDecide(bl.balanceRequest, 1, "", RM, at);
+  assert.strictEqual(ebSpaceOf("balanceManagerDecision", { line: bl, action: 1 }), "cmd");
+  assert.match(ebChatText("balanceManagerDecision", { line: bl, action: 1 }), /^\*EB Balance - Approved by Rental Manager, Waiting for CMD Approval\*[\s\S]*Items:\n  AD - ₹2,000\n/);
+
+  // License application
+  const H = require("../utils/licenseFlowHelpers");
+  const app = {
+    applicationType: 1, status: "Pending", mediaName: "Vaigai Road", mediaCode: "ADINMDU050", city: "Madurai", applicationNumber: "APP/2026/002", applicationAmount: 5000,
+    propertyOwners: [{ name: "Kumar" }], hoardingBoundary: { zone: "South", ward: "12" }, createdBy: "license", createdAt: at, approvalSteps: H.submittedApplicationSteps(EXEC, at),
+  };
+  assert.strictEqual(licenseSpaceOf("application", { application: app }), "manager");
+  assert.match(await licenseChatText("application", { application: app }), /^\*License Application - Waiting for Rental Manager Approval\*\nMedia: Vaigai Road \(ADINMDU050\)\nCity: Madurai\nApplication No: APP\/2026\/002[\s\S]*Hoarding Boundary:\nZone -> South\nWard -> 12\n/);
+  H.applyManagerDecision(app, 1, "ok", RM, at);
+  assert.strictEqual(licenseSpaceOf("applicationManagerDecision", { application: app, action: 1 }), "cmd");
+  assert.match(await licenseChatText("applicationManagerDecision", { application: app, action: 1 }), /^\*License Application - Approved by Rental Manager, Waiting for CMD Approval\*[\s\S]*Rental Manager Remark: ok\nApproved By: manager[\s\S]*Next: CMD approval$/);
+  assert.strictEqual(licenseSpaceOf("application", { application: app }), "cmd"); // Manager done → CMD
+  H.applyCmdDecision(app, 1, "", CMDU, at, { managerStep: true });
+  assert.match(await licenseChatText("applicationDecision", { application: app, action: 1 }), /Rental Manager Approved By: manager[\s\S]*Approved By: cmd/);
+  const rej = { ...app, status: "Pending", approvalSteps: H.submittedApplicationSteps(EXEC, at) };
+  H.applyManagerDecision(rej, 2, "NOC missing", RM, at);
+  assert.strictEqual(licenseSpaceOf("applicationManagerDecision", { application: rej, action: 2 }), "license");
+  assert.match(await licenseChatText("applicationManagerDecision", { application: rej, action: 2 }), /^\*License Application - Rejected by Rental Manager\*[\s\S]*Reason: NOC missing\nRejected By: manager/);
 });

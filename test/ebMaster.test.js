@@ -129,7 +129,7 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   let res = await call(C.saveEbApplication, newBody, { files: DOCS });
   ok(res);
   const id = String(res.body.data.ebConnectionId);
-  assert.strictEqual(res.body.message, "EB application sent for CMD approval");
+  assert.strictEqual(res.body.message, "EB application sent for Rental Manager approval"); // ✅ CHANGED — Rental Manager first
   assert.strictEqual(res.body.data.ebStatusType, 1);
   assert.strictEqual(res.body.data.faces.length, 2);
   assert.strictEqual(res.body.data.mediaCodes, "CHN-0012-A, CHN-0012-B");
@@ -152,14 +152,14 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
 
   // Step 2 reject → resubmit → approve
   err(await call(C.approveEbApplication, { ebConnectionId: id, action: 2 }, { user: CMD }), 400, /remark is required to reject/);
-  err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }), 403, /Only CMD can approve/);
+  err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }), 403, /Only Rental Manager or CMD can approve/);
   res = await call(C.approveEbApplication, { ebConnectionId: id, action: 2, remark: "GST copy not clear" }, { user: CMD });
   ok(res);
   assert.strictEqual(res.body.data.application.status, "Rejected");
   err(await call(C.saveEbReceipt, { ebConnectionId: id, receiptDate: "2026-12-06" }, { files: [file("receiptPDF", "r.pdf")] }), 400, /Application not approved yet/);
   res = await call(C.saveEbApplication, { ebConnectionId: id, applicationFee: "1800" });
   ok(res);
-  assert.strictEqual(res.body.message, "EB application resubmitted for CMD approval");
+  assert.strictEqual(res.body.message, "EB application resubmitted for Rental Manager approval");
   assert.strictEqual(res.body.data.application.resubmitCount, 1);
   res = await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: CMD });
   ok(res);
@@ -500,4 +500,107 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
   } finally {
     keys.forEach((k) => (prev[k] === undefined ? delete process.env[k] : (process.env[k] = prev[k])));
   }
+});
+
+// ✅ NEW — Rental Manager step: application / advance / balance go Executive → Rental Manager → CMD;
+// the CMD can decide directly (Manager step → Skipped); bills unchanged.
+test("EB8 Rental Manager step: Manager approve → CMD; CMD direct → Skipped; Manager reject; guards; timeline", async () => {
+  store = [];
+  let res = await call(C.saveEbApplication, newBody, { files: DOCS });
+  ok(res);
+  const id = String(res.body.data.ebConnectionId);
+  let a = res.body.data.application;
+  assert.deepStrictEqual(a.approvalSteps.map((s) => [Number(s.role), s.status]), [[1, "Approved"], [2, "Pending"], [3, "Pending"]]);
+  assert.deepStrictEqual([a.managerApprovalStatus, a.pendingManagerApproval], ["Pending", true]);
+  assert.strictEqual(res.body.data.nextAction, "Waiting for Rental Manager approval (application)");
+
+  err(await call(C.approveEbApplication, { ebConnectionId: id, action: 2 }, { user: RM }), 400, /remark is required to reject/);
+  res = await call(C.approveEbApplication, { ebConnectionId: id, action: 1, remark: "Docs ok" }, { user: RM });
+  ok(res);
+  assert.strictEqual(res.body.message, "EB application approved by Rental Manager — sent to CMD");
+  a = res.body.data.application;
+  assert.deepStrictEqual([a.status, a.managerApprovalStatus, a.pendingManagerApproval], ["Pending", "Approved", false]);
+  assert.strictEqual(res.body.data.ebStatusType, 1);
+  assert.strictEqual(res.body.data.nextAction, "Waiting for CMD approval (application)");
+  assert.strictEqual("mailSent" in res.body.data, false); // no mail on the Manager approval
+  err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: RM }), 400, /Rental Manager approval is already Approved/);
+  res = await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: CMD });
+  ok(res);
+  a = res.body.data.application;
+  assert.deepStrictEqual(a.approvalSteps.map((s) => [Number(s.role), s.status]), [[1, "Approved"], [2, "Approved"], [3, "Approved"]]);
+  assert.strictEqual(res.body.data.ebStatusType, 2);
+  err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: RM }), 400, /no longer pending — CMD has already decided/);
+
+  // advance: CMD decides directly → Manager step Skipped
+  ok(await call(C.saveEbReceipt, { ebConnectionId: id, receiptNo: "R1", receiptDate: "2026-12-06" }, { files: [file("receiptPDF", "r.pdf")] }));
+  res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000, totalAmount: 50000 } });
+  ok(res);
+  assert.strictEqual(res.body.message, "Advance request sent for Rental Manager approval");
+  assert.strictEqual(res.body.data.advanceRequest.pendingManagerApproval, true);
+  res = await call(C.approveEbAdvance, { ebConnectionId: id, action: 1 }, { user: CMD });
+  ok(res);
+  const adv = res.body.data.advanceRequest;
+  assert.deepStrictEqual(adv.approvalSteps.map((s) => [Number(s.role), s.status]), [[1, "Approved"], [2, "Skipped"], [3, "Approved"]]);
+  assert.strictEqual(adv.managerApprovalStatus, "Skipped");
+  err(await call(C.approveEbAdvance, { ebConnectionId: id, action: 1 }, { user: RM }), 400, /no longer pending/);
+
+  // balance: Manager rejects → Rejected; resubmit → Manager Pending again
+  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", percent: 100 }] });
+  ok(res);
+  res = await call(C.approveEbBalance, { ebConnectionId: id, action: 2, remark: "Split wrong" }, { user: RM });
+  ok(res);
+  assert.strictEqual(res.body.message, "Balance rejected by Rental Manager");
+  assert.deepStrictEqual([res.body.data.balanceRequest.status, res.body.data.balanceRequest.rejectReason, res.body.data.balanceRequest.managerApprovalStatus], ["Rejected", "Split wrong", "Rejected"]);
+  assert.strictEqual(res.body.data.nextAction, "Edit & resubmit balance");
+  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", percent: 60 }, { name: "Wireman", percent: 40 }] });
+  ok(res);
+  assert.strictEqual(res.body.message, "Balance request resubmitted for Rental Manager approval");
+  assert.deepStrictEqual([res.body.data.balanceRequest.status, res.body.data.balanceRequest.managerApprovalStatus, res.body.data.balanceRequest.resubmitCount], ["Pending", "Pending", 1]);
+
+  // only Rental Manager / CMD
+  err(await call(C.approveEbBalance, { ebConnectionId: id, action: 1 }, { user: EXEC }), 403, /Only Rental Manager or CMD can approve/);
+
+  // list row + dashboard + timeline
+  const list = (await call(V.listEbConnections, {})).body.data;
+  const row = list.list.find((r) => String(r.ebConnectionId) === id);
+  assert.deepStrictEqual([row.applicationManagerApprovalStatus, row.advanceRequest.managerApprovalStatus, row.balanceRequest.pendingManagerApproval], ["Approved", "Skipped", true]);
+  assert.strictEqual(list.dashboard.pendingManagerApprovals, 1);
+  const det = (await call(V.getEbConnectionDetail, { ebConnectionId: id })).body.data;
+  const titles = det.timeline.map((t) => t.title);
+  assert.ok(titles.includes("Application approved by Rental Manager"), JSON.stringify(titles));
+  assert.ok(titles.includes("Application approved by CMD"));
+  assert.ok(titles.includes("Balance rejected by Rental Manager"));
+
+  // an older Pending block (no Manager step) — the Manager can still approve it
+  const old = { status: "Pending", approvalSteps: [{ role: 1, status: "Approved" }, { role: 3, status: "Pending" }] };
+  assert.strictEqual(E.managerStatusOf(old), "Pending");
+  E.managerDecide(old, 1, "", RM, new Date());
+  assert.deepStrictEqual(old.approvalSteps.map((s) => [s.role, s.status]), [[1, "Approved"], [2, "Approved"], [3, "Pending"]]);
+  // bills keep their single approver (no Manager step)
+  assert.deepStrictEqual(E.newBlock(EXEC, new Date(), 2).approvalSteps.map((s) => s.role), [1, 2]);
+  assert.deepStrictEqual(E.newBlock(EXEC, new Date(), 3).approvalSteps.map((s) => s.role), [1, 3]);
+});
+
+test("EB9 list: managerPending filter + waitingFor", async () => {
+  store = [];
+  const a = String((await call(C.saveEbApplication, newBody, { files: DOCS })).body.data.ebConnectionId);
+  const b = String((await call(C.saveEbApplication, newBody, { files: DOCS })).body.data.ebConnectionId);
+  ok(await call(C.approveEbApplication, { ebConnectionId: b, action: 1 }, { user: RM }));
+  let d = (await call(V.listEbConnections, { ebStatusType: 1 })).body.data;
+  const row = (id) => d.list.find((r) => String(r.ebConnectionId) === id);
+  assert.deepStrictEqual([row(a).waitingFor, row(a).managerApprovalStatus, row(b).waitingFor, row(b).managerApprovalStatus], ["Rental Manager", "Pending", "CMD", "Approved"]);
+  d = (await call(V.listEbConnections, { ebStatusType: 1, managerPending: 1 })).body.data;
+  assert.deepStrictEqual(d.list.map((r) => String(r.ebConnectionId)), [a]);
+  assert.strictEqual(d.pagination.totalCount, 1);
+  // ✅ NEW — waitingFor filter + counts + status names
+  assert.deepStrictEqual(d.waitingCounts[1], { manager: 1, cmd: 1 });
+  assert.strictEqual(d.list[0].ebStatusTypeName, "Application waiting for Rental Manager approval");
+  d = (await call(V.listEbConnections, { ebStatusType: 1, waitingFor: "cmd" })).body.data;
+  assert.deepStrictEqual(d.list.map((r) => [String(r.ebConnectionId), r.ebStatusTypeName]), [[b, "Application waiting for CMD approval"]]);
+  err(await call(V.listEbConnections, { waitingFor: "x" }), 400, /waitingFor must be manager, cmd or any/);
+  d = (await call(V.listEbConnections, { ebStatusType: "1,4,6", waitingFor: "any" })).body.data;
+  assert.deepStrictEqual(d.list.map((r) => String(r.ebConnectionId)).sort(), [a, b].sort());
+  ok(await call(C.approveEbApplication, { ebConnectionId: a, action: 2, remark: "No" }, { user: RM }));
+  d = (await call(V.listEbConnections, { ebStatusType: 1 })).body.data;
+  assert.strictEqual(d.list.find((r) => String(r.ebConnectionId) === a).ebStatusTypeName, "Application rejected");
 });

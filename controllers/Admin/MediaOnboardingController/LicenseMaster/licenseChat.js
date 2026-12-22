@@ -2,11 +2,15 @@
 // ✅ NEW — License flow Google Chat messages (License steps → Rental Executive space, .env RENTAL_EXECUTIVE_URL). No icons.
 // No "For:" line. Requests → CMD space; CMD approve / reject → License space. No receipt message.
 // Edits while Pending send nothing (only a resubmit after a reject does). No expiry cron messages.
+// ✅ NEW — Rental Manager step (applications type 1 / 4): submitted (Manager step Pending) → Rental Manager
+// space "Waiting for Rental Manager Approval"; Manager approved → CMD space "Approved by Rental Manager,
+// Waiting for CMD Approval" (full details); Manager rejected → License space; CMD decision → License space
+// + "Rental Manager:" line (Approved / Skipped). Amount / other-amount requests unchanged (CMD).
 // ─────────────────────────────────────────────────────────────
 const LicenseMaster = require("../../../../models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
 const { notifyChat, inr, val, byLine, lines, plain, fmtDate } = require("../../../../utils/licenseEbChat");
 const { LICENSE_STATUS_NAMES } = require("../../../../utils/licenseStatusSync");
-const { CMD_ROLE } = require("../../../../utils/licenseFlowHelpers");
+const { CMD_ROLE, RENTAL_MANAGER_ROLE, managerApprovalStatusOf } = require("../../../../utils/licenseFlowHelpers");
 
 const mediaLine = (d) => `Media: ${val(d.mediaName)}${d.mediaCode ? ` (${d.mediaCode})` : ""}`;
 const changedLine = (changedFields) => (changedFields?.length ? `Changed: ${changedFields.join(", ")}` : null);
@@ -29,6 +33,22 @@ const boundaryLine = (a) => {
     .map(([k, v]) => `${k} -> ${String(v).trim()}`);
   return parts.length ? ["Hoarding Boundary:", ...parts] : null;
 };
+// ✅ NEW — Rental Manager step helpers
+const managerPending = (a) => !!a && a.status === "Pending" && managerApprovalStatusOf(a) === "Pending";
+const managerStep = (b) => (b?.approvalSteps || []).find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) || {};
+const managerLine = (a) => {
+  const s = managerStep(a);
+  if (s.status === "Approved") return byLine("Rental Manager Approved By", s.by, s.at);
+  if (s.status === "Skipped") return "Rental Manager: Skipped (CMD decided directly)";
+  return null;
+};
+const applicationDetail = (a) => [
+  `City: ${val(a.city)}`,
+  `Application No: ${val(a.applicationNumber)}`,
+  `Application Amount: ${inr(a.applicationAmount)}`,
+  `Property Owners: ${val((a.propertyOwners || []).map((o) => o.name).filter(Boolean).join(", "))}`,
+  ...(boundaryLine(a) || []),
+];
 const statusName = (s) => (s ? LICENSE_STATUS_NAMES[s] || "" : "");
 const isRenewal = (r) => r?.requestType === "Renewal";
 
@@ -36,13 +56,9 @@ const BUILDERS = {
   // L1 / L2 — application submitted / resubmitted (type 1)
   application: ({ application: a, resubmitted, changedFields }) =>
     lines(
-      `*License Application - ${resubmitted ? "Resubmitted, " : ""}Waiting for CMD Approval*`,
+      `*License Application - ${resubmitted ? "Resubmitted, " : ""}Waiting for ${managerPending(a) ? "Rental Manager" : "CMD"} Approval*`, // ✅ CHANGED — Rental Manager first
       mediaLine(a),
-      `City: ${val(a.city)}`,
-      `Application No: ${val(a.applicationNumber)}`,
-      `Application Amount: ${inr(a.applicationAmount)}`,
-      `Property Owners: ${val((a.propertyOwners || []).map((o) => o.name).filter(Boolean).join(", "))}`,
-      boundaryLine(a),
+      applicationDetail(a), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(a)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted ? a.updatedBy : a.createdBy, resubmitted ? a.updatedAt : a.createdAt),
     ),
@@ -52,9 +68,24 @@ const BUILDERS = {
       `*License Application - ${action === 1 ? "Approved" : "Rejected"} by CMD*`,
       mediaLine(a),
       `Application No: ${val(a.applicationNumber)}`,
+      managerLine(a), // ✅ NEW
       decisionLines(a, action),
       `Next: ${action === 1 ? "Upload receipt" : "Edit and resubmit"}`,
     ),
+  // ✅ NEW — Rental Manager decision: approved → CMD space (full details), rejected → License space
+  applicationManagerDecision: ({ application: a, action }) => {
+    const s = managerStep(a);
+    return lines(
+      action === 1 ? "*License Application - Approved by Rental Manager, Waiting for CMD Approval*" : "*License Application - Rejected by Rental Manager*",
+      mediaLine(a),
+      action === 1 ? applicationDetail(a) : `Application No: ${val(a.applicationNumber)}`,
+      action === 1 ? byLine("Submitted By", a.createdBy, a.createdAt) : null,
+      action === 1
+        ? [s.remark ? `Rental Manager Remark: ${s.remark}` : null, byLine("Approved By", s.by, s.at)]
+        : [`Reason: ${val(s.remark || a.rejectReason)}`, byLine("Rejected By", s.by, s.at)],
+      `Next: ${action === 1 ? "CMD approval" : "Edit and resubmit"}`,
+    );
+  },
   // L7 — type 2 Renewal application saved
   renewalSaved: ({ application: a }) =>
     lines(
@@ -154,14 +185,20 @@ async function licenseChatText(event, ctx) {
   return BUILDERS[event](c);
 }
 
-/** which space gets the event: requests waiting for CMD → CMD space; the rest → License space */
-const licenseSpaceOf = (event) => (["application", "amount", "otherAmount"].includes(event) ? "cmd" : "license");
+/** which space gets the event: requests waiting for CMD → CMD space; the rest → License space
+ *  ✅ NEW — application with its Rental Manager step Pending → Rental Manager space;
+ *  Manager decision: approved → CMD space, rejected → License space */
+const licenseSpaceOf = (event, ctx) => {
+  if (event === "application") return managerPending(ctx?.application ? plain(ctx.application) : null) ? "manager" : "cmd";
+  if (event === "applicationManagerDecision") return Number(ctx?.action) === 1 ? "cmd" : "license";
+  return ["amount", "otherAmount"].includes(event) ? "cmd" : "license";
+};
 
 /** send a license event message (snapshot taken now, sent in the background) */
 const notifyLicenseChat = (event, ctx) => {
   try {
     const c = snap(ctx);
-    notifyChat(licenseSpaceOf(event), () => licenseChatText(event, c));
+    notifyChat(licenseSpaceOf(event, c), () => licenseChatText(event, c));
   } catch (err) {
     console.error("❌ license chat build error:", err?.message || err); // never fails the API
   }

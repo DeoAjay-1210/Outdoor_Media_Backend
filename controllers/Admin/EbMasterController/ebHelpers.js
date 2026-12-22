@@ -25,12 +25,12 @@ const OPTIONAL_EB_DOCUMENTS = new Set(["gstCertificatePDF"]);
 const IMAGE_KEYS = new Set(["applicantPhoto", "meterPhoto"]);
 
 const EB_STATUS_TYPES = {
-  1: "Application waiting for CMD approval",
+  1: "Application waiting for approval", // ✅ CHANGED — Rental Manager / CMD (see ebStatusNameOf)
   2: "Application approved",
   3: "Receipt uploaded",
-  4: "Advance waiting for CMD approval",
+  4: "Advance waiting for approval",
   5: "Advance approved",
-  6: "Balance waiting for CMD approval",
+  6: "Balance waiting for approval",
   7: "Balance approved",
   8: "Active",
 };
@@ -252,12 +252,72 @@ const touch = (block, user, at, paths) => {
   if (typeof block.markModified === "function") paths.forEach((p) => block.markModified(p));
 };
 
-/** approver decision on a Pending block (in place). action 1 → Approved; 2 → Rejected (remark required) */
-const decide = (block, action, remark, user, at) => {
+// ── ✅ NEW — Rental Manager step (New line: application / advance / balance; bills unchanged) ──
+// Executive (submitter) → Rental Manager Pending → CMD Pending. The Manager approves first (block stays
+// Pending for the CMD); the CMD can also decide directly — a Manager step still Pending becomes Skipped.
+const STAGE_FLOW = { managerStep: true };
+const plainSteps = (steps) => (steps || []).map((s) => (s && s.toObject ? s.toObject() : { ...s }));
+const managerPendingStep = () => ({
+  role: RENTAL_MANAGER_ROLE, roleName: ROLE_NAMES[RENTAL_MANAGER_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "",
+});
+/** steps with a Rental Manager step (inserted before the CMD step when missing — blocks saved before this step) */
+const withManagerStep = (steps) => {
+  const out = plainSteps(steps);
+  if (out.some((s) => Number(s.role) === RENTAL_MANAGER_ROLE)) return out;
+  const cmdAt = out.findIndex((s) => Number(s.role) === CMD_ROLE);
+  out.splice(cmdAt < 0 ? out.length : cmdAt, 0, managerPendingStep());
+  return out;
+};
+/** steps on submit of a stage: submitter Approved → Rental Manager Pending → CMD Pending */
+const stageSteps = (user, at) => {
+  const [sub, cmd] = submitSteps(user, at, CMD_ROLE);
+  return [sub, managerPendingStep(), cmd];
+};
+/**
+ * Rental Manager status of a stage block: Pending / Approved / Rejected / Skipped; "" when there is none
+ * (Existing line, or decided before this step existed). A Pending block saved before reads Pending.
+ */
+const managerStatusOf = (block) => {
+  if (!block || !block.status || block.status === "Existing") return "";
+  const step = (block.approvalSteps || []).find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  if (step) return step.status || "";
+  return block.status === "Pending" ? "Pending" : "";
+};
+/** response steps of a stage block: + a virtual Manager step for an older Pending block */
+const presentStageSteps = (block) => (block?.status === "Pending" ? withManagerStep(block.approvalSteps) : plainSteps(block?.approvalSteps));
+/** Rental Manager decision on a Pending stage block (in place). 1 → Manager Approved (block stays Pending for the CMD); 2 → Rejected */
+const managerDecide = (block, action, remark, user, at) => {
   if (action === 2 && !remark) throw badRequest("remark is required to reject");
-  const steps = (block.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
-  const step = steps.find((s) => s.status === "Pending" && Number(s.role) !== EB_ROLE);
+  const steps = withManagerStep(block.approvalSteps);
+  const mgr = steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  Object.assign(mgr, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || ROLE_NAMES[RENTAL_MANAGER_ROLE], byUserId: userIdOf(user), at, remark: remark || "" });
+  block.approvalSteps = steps;
+  block.approvalHistory = [...(block.approvalHistory || []), { ...historyEntry(action, user, at, remark), role: RENTAL_MANAGER_ROLE }];
+  if (action === 2) {
+    block.status = "Rejected";
+    block.rejectReason = remark;
+    block.rejectedAt = at;
+    block.lastRejectReason = remark;
+  }
+  touch(block, user, at, ["approvalSteps", "approvalHistory"]);
+};
+
+/**
+ * approver decision on a Pending block (in place). action 1 → Approved; 2 → Rejected (remark required)
+ * ✅ NEW — opts.managerStep (stages): the CMD step is decided and a Manager step still Pending becomes Skipped.
+ * Without opts (bills) — unchanged.
+ */
+const decide = (block, action, remark, user, at, opts = {}) => {
+  if (action === 2 && !remark) throw badRequest("remark is required to reject");
+  const steps = opts.managerStep ? withManagerStep(block.approvalSteps) : (block.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
+  const step = opts.managerStep
+    ? steps.find((s) => Number(s.role) === CMD_ROLE)
+    : steps.find((s) => s.status === "Pending" && Number(s.role) !== EB_ROLE);
   if (step) Object.assign(step, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || "", byUserId: userIdOf(user), at, remark: remark || "" });
+  const mgr = opts.managerStep ? steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) : null;
+  if (mgr && mgr.status === "Pending") {
+    Object.assign(mgr, { status: "Skipped", by: "", byUserId: null, at, remark: `Skipped — CMD ${action === 1 ? "approved" : "rejected"} before the Rental Manager` });
+  }
   block.approvalSteps = steps;
   block.approvalHistory = [...(block.approvalHistory || []), historyEntry(action, user, at, remark)];
   if (action === 1) {
@@ -275,7 +335,7 @@ const decide = (block, action, remark, user, at) => {
 };
 
 /** edit of a Pending / Rejected block: Rejected → Pending + resubmitCount (history 3), Pending → history 4 */
-const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROLE) => {
+const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROLE, opts = {}) => {
   const wasRejected = block.status === "Rejected";
   if (wasRejected) {
     block.resubmitCount = (Number(block.resubmitCount) || 0) + 1;
@@ -284,16 +344,16 @@ const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROL
   }
   block.status = "Pending";
   block.approvedAt = null;
-  block.approvalSteps = submitSteps(user, at, approverRole);
+  block.approvalSteps = opts.managerStep ? stageSteps(user, at) : submitSteps(user, at, approverRole); // ✅ + Rental Manager step (stages)
   block.approvalHistory = [...(block.approvalHistory || []), historyEntry(wasRejected ? 3 : 4, user, at, remark || "", changedFields)];
   touch(block, user, at, ["approvalSteps", "approvalHistory"]);
   return wasRejected;
 };
 
 /** fresh approval block fields (new request) */
-const newBlock = (user, at, approverRole = CMD_ROLE) => ({
+const newBlock = (user, at, approverRole = CMD_ROLE, opts = {}) => ({
   status: "Pending",
-  approvalSteps: submitSteps(user, at, approverRole),
+  approvalSteps: opts.managerStep ? stageSteps(user, at) : submitSteps(user, at, approverRole), // ✅ + Rental Manager step (stages)
   approvalHistory: [],
   approvedAt: null,
   rejectReason: "",
@@ -325,11 +385,24 @@ const NEXT_ACTION = {
   7: "Save connection details",
   8: "Add EB bill",
 };
+// ✅ CHANGED — Manager step Pending → "Waiting for Rental Manager approval"; Manager approved → "Waiting for CMD approval"
+const waitingFor = (block) => (managerStatusOf(block) === "Pending" ? "Rental Manager" : "CMD");
+// ✅ NEW — status name of a line: a pending request says who it waits for, a rejected one says rejected
+const STAGE_OF_STATUS = { 1: ["Application", "application"], 4: ["Advance", "advanceRequest"], 6: ["Balance", "balanceRequest"] };
+const ebStatusNameOf = (d) => {
+  const t = ebStatusTypeOf(d);
+  const stage = STAGE_OF_STATUS[t];
+  if (!stage || d?.entryType === 2) return EB_STATUS_TYPES[t] || "";
+  const b = d[stage[1]];
+  if (b?.status === "Rejected") return `${stage[0]} rejected`;
+  if (b?.status === "Pending") return `${stage[0]} waiting for ${waitingFor(b)} approval`;
+  return EB_STATUS_TYPES[t] || "";
+};
 const nextActionOf = (d) => {
   const t = ebStatusTypeOf(d);
-  if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : "Waiting for CMD approval (application)";
-  if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit advance" : "Waiting for CMD approval (advance)";
-  if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : "Waiting for CMD approval (balance)";
+  if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : `Waiting for ${waitingFor(d.application)} approval (application)`;
+  if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit advance" : `Waiting for ${waitingFor(d.advanceRequest)} approval (advance)`;
+  if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : `Waiting for ${waitingFor(d.balanceRequest)} approval (balance)`;
   return NEXT_ACTION[t] || "";
 };
 
@@ -359,5 +432,6 @@ module.exports = {
   fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, splitByPercent, balanceTotals,
   CONNECTION_KEYS, readConnection, checkConnection,
   submitSteps, decide, resubmit, newBlock,
-  ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
+  STAGE_FLOW, stageSteps, withManagerStep, managerStatusOf, presentStageSteps, managerDecide, // ✅ NEW — Rental Manager step
+  ebStatusTypeOf, ebStatusNameOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
 };
