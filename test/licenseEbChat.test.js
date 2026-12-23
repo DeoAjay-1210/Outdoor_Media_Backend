@@ -44,18 +44,21 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
   assert.match(ok, /Next: Upload receipt/);
 
   const adv = ebChatText("advance", { line });
-  assert.match(adv, /Paid To: Ramesh\nAdvance Amount: ₹10,000/);
+  assert.match(adv, /Paid To: Ramesh\nOther Amount: ₹10,000/);
   // ✅ NEW — with the total EB amount: Total + Balance after Advance
   const advT = ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, totalAmount: 50000 } } });
-  assert.match(advT, /Paid To: Ramesh\nTotal Amount: ₹50,000\nAdvance Amount: ₹10,000\nBalance after Advance: ₹40,000/);
+  assert.match(advT, /Paid To: Ramesh\nTotal Amount: ₹50,000\nOther Amount: ₹10,000\nBalance after Other Amount: ₹40,000/);
   const bal = ebChatText("balance", { line });
-  assert.match(bal, /Items:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Advance Paid: ₹10,000\nBalance Amount: ₹40,000/);
+  assert.match(bal, /Items:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000/);
   const balOk = ebChatText("balanceDecision", { line, action: 1 });
-  assert.match(balOk, /Overall: Application Fee ₹1,500 \| Advance ₹10,000 \| Balance ₹40,000 \| Grand Total ₹51,500/);
+  assert.match(balOk, /Overall: Application Fee ₹1,500 \| Other Amount ₹10,000 \| Balance ₹40,000 \| Grand Total ₹51,500/);
   // ✅ NEW — approved message carries the receiver + distribution (balance items) + totals
-  assert.match(balOk, /\(ADINCOIM056\)\nPaid To: Ramesh\nDistribution:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Advance Paid: ₹10,000\nBalance Amount: ₹40,000\nOverall:/);
+  assert.match(balOk, /\(ADINCOIM056\)\nPaid To: Ramesh\nDistribution:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000\nOverall:/);
   const balSplit = ebChatText("balanceDecision", { line: { ...line, balanceRequest: { ...line.balanceRequest, payeePercent: 20, payeeAmount: 8000, items: [{ name: "AD", amount: 20000, percent: 50 }] } }, action: 1 });
-  assert.match(balSplit, /Paid To: Ramesh - ₹8,000 \(20%\)\nDistribution:\n  AD - ₹20,000 \(50%\)/);
+  assert.match(balSplit, /Paid To: Ramesh - 20%\nDistribution:\n  AD - 50%/); // ✅ CHANGED — % split shows the % only
+  // ✅ NEW — fixed ₹ split shows the amount only
+  const fx = ebChatText("balanceDecision", { line: { ...line, balanceRequest: { ...line.balanceRequest, payeePercent: 0, payeeAmount: 8000, payeeFixed: true, items: [{ name: "AD", amount: 32000, percent: 0, fixed: true }] } }, action: 1 });
+  assert.match(fx, /Paid To: Ramesh - ₹8,000\nDistribution:\n  AD - ₹32,000\n/);
   const balNo = ebChatText("balanceDecision", { line, action: 2 });
   assert.ok(!/Distribution:|Paid To:/.test(balNo), "rejected message unchanged");
   assert.match(ebChatText("active", { line }), /\*EB Line Active\*[\s\S]*Service Connection No: 04-123-456/);
@@ -71,7 +74,7 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
   assert.ok(!/cmd/i.test(rej.replace(/license/gi, "")));
 
   const re = ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, resubmitCount: 1, lastRejectReason: "Wrong amount", updatedBy: "license", updatedAt: at } }, resubmitted: true, changedFields: ["amount"] });
-  assert.match(re, /\*EB Advance - Resubmitted, Waiting for Rental Manager Approval\*[\s\S]*Changed: amount\nResubmit Count: 1\nLast Reject Reason: Wrong amount\nResubmitted By: license/);
+  assert.match(re, /\*EB Other Amount - Resubmitted, Waiting for Rental Manager Approval\*[\s\S]*Changed: amount\nResubmit Count: 1\nLast Reject Reason: Wrong amount\nResubmitted By: license/);
 
   assert.ok(!/^For:/m.test(app + ok + rm + cmd + rej), "no For line");
   const all = ["application", "advance", "balance", "active", "existing"].map((e) => ebChatText(e, { line })).join("\n") + rm + cmd;

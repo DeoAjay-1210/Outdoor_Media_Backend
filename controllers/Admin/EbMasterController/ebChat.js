@@ -10,6 +10,11 @@
 //   Bills are unchanged.
 // ─────────────────────────────────────────────────────────────
 const { notifyChat, inr, val, byLine, lines, plain, fmtDate } = require("../../../utils/licenseEbChat");
+// ✅ CHANGED — shares in the unit they were entered in (same as the app):
+//   Payment Receiver " - 20%" (percentage) / " - ₹8,000" (fixed amount) / "" (none); item "AE - 70%" / "AE - ₹26,600"
+const receiverShare = (r) =>
+  Number(r.payeePercent || 0) > 0 ? ` - ${r.payeePercent}%` : Number(r.payeeAmount || 0) > 0 ? ` - ${inr(r.payeeAmount)}` : "";
+const itemShare = (it) => `  ${it.name} - ${Number(it.percent || 0) > 0 ? `${it.percent}%` : inr(it.amount)}`;
 const E = require("./ebHelpers");
 
 const siteLine = (d) => {
@@ -61,23 +66,23 @@ const applicationDetail = (a) => [
 const advanceDetail = (r) => [
   `Paid To: ${val(r.payeeName)}`,
   r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null,
-  `Advance Amount: ${inr(r.amount)}`,
-  r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null,
+  `Other Amount: ${inr(r.amount)}`,
+  r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null,
   r.remark ? `Remark: ${r.remark}` : null,
 ];
 const balanceDetail = (r) => [
-  `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`,
+  `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
   "Items:",
-  ...(r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`),
+  ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
   `Total Amount: ${inr(r.totalAmount)}`,
-  `Less Advance Paid: ${inr(r.advancePaid)}`,
+  `Less Other Amount Paid: ${inr(r.advancePaid)}`,
   `Balance Amount: ${inr(r.balanceAmount)}`,
   r.remark ? `Remark: ${r.remark}` : null,
 ];
 const STAGES = {
   application: { what: "EB Application", key: "application", detail: applicationDetail, keyLine: (a) => `Application Ref No: ${val(a.applicationReferenceNo)}`,
     by: (a) => byLine("Submitted By", a.createdBy, a.createdAt) },
-  advance: { what: "EB Advance", key: "advanceRequest", detail: advanceDetail, keyLine: (r) => `Advance Amount: ${inr(r.amount)}`,
+  advance: { what: "EB Other Amount", key: "advanceRequest", detail: advanceDetail, keyLine: (r) => `Other Amount: ${inr(r.amount)}`,
     by: (r) => byLine("Requested By", r.requestedBy, r.requestedAt) },
   balance: { what: "EB Balance", key: "balanceRequest", detail: balanceDetail, keyLine: (r) => `Balance Amount: ${inr(r.balanceAmount)}`,
     by: (r) => byLine("Requested By", r.requestedBy, r.requestedAt) },
@@ -124,7 +129,7 @@ const BUILDERS = {
   advance: ({ line: d, resubmitted, changedFields }) => {
     const r = d.advanceRequest || {};
     return lines(
-      waitingTitle("EB Advance", resubmitted, stageApprover(r)), // ✅ CHANGED — Rental Manager first
+      waitingTitle("EB Other Amount", resubmitted, stageApprover(r)), // ✅ CHANGED — Rental Manager first
       siteLine(d),
       advanceDetail(r), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(r)] : null,
@@ -135,12 +140,12 @@ const BUILDERS = {
   advanceDecision: ({ line: d, action }) => {
     const r = d.advanceRequest || {};
     return lines(
-      decisionTitle("EB Advance", action, "CMD"),
+      decisionTitle("EB Other Amount", action, "CMD"),
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
       r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
-      `Advance Amount: ${inr(r.amount)}`,
-      r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
+      `Other Amount: ${inr(r.amount)}`,
+      r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
       managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Send balance request" : "Edit and resubmit"}`,
@@ -167,15 +172,15 @@ const BUILDERS = {
       // ✅ NEW — approved: receiver's share + distribution (balance items) + totals
       action === 1
         ? [
-            `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`,
+            `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
             (r.items || []).length ? "Distribution:" : null,
-            ...(r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`),
+            ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
             `Total Amount: ${inr(r.totalAmount)}`,
-            `Less Advance Paid: ${inr(r.advancePaid)}`,
+            `Less Other Amount Paid: ${inr(r.advancePaid)}`,
           ]
         : null,
       `Balance Amount: ${inr(r.balanceAmount)}`,
-      action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Advance ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
+      action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Other Amount ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
       managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Save connection details" : "Edit and resubmit"}`,

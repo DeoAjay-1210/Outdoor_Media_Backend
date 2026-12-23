@@ -63,7 +63,7 @@ const distributionOf = (r) => {
   if (!r || (!r.payeeName && !(r.items || []).length)) return "";
   const pct = (p) => (Number(p) > 0 ? ` (${p}%)` : "");
   return [
-    r.payeeName ? `Paid To: ${r.payeeName}${Number(r.payeePercent) > 0 ? ` - ${inr(r.payeeAmount)}${pct(r.payeePercent)}` : ""}` : null,
+    r.payeeName ? `Paid To: ${r.payeeName}${Number(r.payeeAmount) > 0 ? ` - ${inr(r.payeeAmount)}${pct(r.payeePercent)}` : ""}` : null, // ✅ CHANGED — % or fixed share
     ...(r.items || []).filter((it) => it.name || it.amount).map((it) => `${it.name || "-"} - ${inr(it.amount)}${pct(it.percent)}`),
   ].filter(Boolean).join("\n");
 };
@@ -76,7 +76,7 @@ const advanceDetailsOf = (r) => {
 const DETAIL_HEAD = [
   "S.No", "Site Name", "Media Codes", "City", "Entry Type", "EB Status", "Applicant Name", "Address",
   "Application Ref No.", "Application Date", "Connection / Supply Type", "Load Applied", "Phase", "Application Fee",
-  "Advance Amount", "Advance Details", "Total Amount", "Balance Amount", "Balance Distribution", "SC No.",
+  "Other Amount", "Other Amount Details", "Total Amount", "Balance Amount", "Balance Distribution", "SC No.",
   "Meter No.", "Account Holder", "Bank", "Account No.", "IFSC", // ✅ CHANGED — Activated At / Created By / Created At removed
   // ✅ CHANGED — + Advance Details, + Balance Distribution; Bills / Bill Amount (selected months) removed
 ];
@@ -242,7 +242,7 @@ function ebWorkbook({ details, bills, period }) {
 
   // ── sheet 1: one row per EB line + grand total of the amount columns
   // ✅ CHANGED — bill count / amount columns removed; total = Application Fee / Advance / Total / Balance
-  const DETAIL_AMOUNTS = ["Application Fee", "Advance Amount", "Total Amount", "Balance Amount"].map((h) => DETAIL_HEAD.indexOf(h));
+  const DETAIL_AMOUNTS = ["Application Fee", "Other Amount", "Total Amount", "Balance Amount"].map((h) => DETAIL_HEAD.indexOf(h));
   const detailRows = details.map((r) => ({ kind: "data", cells: dash(r) }));
   if (details.length) {
     const g = [`GRAND TOTAL (${details.length} EB ${details.length === 1 ? "line" : "lines"})`, ...Array(DETAIL_HEAD.length - 1).fill("")];
@@ -253,7 +253,7 @@ function ebWorkbook({ details, bills, period }) {
   const ws1 = styledSheet(XLSX, {
     title: "EB REPORT - EB DETAILS",
     period: `Bill Month: ${period}`,
-    note: "Note: one row per EB line (all EB lines). Advance Details = who the advance was paid to (name + phone). Balance Distribution = who gets how much of the balance (Paid To + each item).",
+    note: "Note: one row per EB line (all EB lines). Other Amount Details = who the other amount was paid to (name + phone). Balance Distribution = who gets how much of the balance (Paid To + each item).",
     head: DETAIL_HEAD,
     widths: [7, 34, 26, 14, 11, 28, 22, 30, 20, 15, 24, 13, 13, 15, 15, 38, 15, 15, 36, 16, 16, 22, 20, 20, 14],
     rows: detailRows,

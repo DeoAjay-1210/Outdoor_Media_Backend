@@ -232,6 +232,7 @@ const listEbConnections = async (req, res) => {
               items: l.balanceRequest.items || [],
               payeePercent: l.balanceRequest.payeePercent || 0, // ✅ NEW — receiver's share
               payeeAmount: l.balanceRequest.payeeAmount || 0,
+              payeeFixed: !!l.balanceRequest.payeeFixed, // ✅ NEW — receiver's share entered as ₹
               totalAmount: l.balanceRequest.totalAmount || 0,
               advancePaid: l.balanceRequest.advancePaid || 0,
               balanceAmount: l.balanceRequest.balanceAmount || 0,
@@ -268,7 +269,7 @@ const listEbConnections = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 const HISTORY_TEXT = {
   application: { 1: "Application approved by CMD", 2: "Application rejected by CMD", 3: "Application resubmitted", 4: "Application edited" },
-  advance: { 1: "Advance approved by CMD", 2: "Advance rejected by CMD", 3: "Advance resubmitted", 4: "Advance edited" },
+  advance: { 1: "Other Amount approved by CMD", 2: "Other Amount rejected by CMD", 3: "Other Amount resubmitted", 4: "Other Amount edited" },
   balance: { 1: "Balance approved by CMD", 2: "Balance rejected by CMD", 3: "Balance resubmitted", 4: "Balance edited" },
 };
 const STAGE_KEYS = { application: "application", advance: "advanceRequest", balance: "balanceRequest" };
@@ -301,7 +302,7 @@ function buildEbTimeline(l) {
   if (l.receipt?.uploadedAt) ev(`Receipt uploaded (${l.receipt.receiptNo || "-"}, ${rupee(E.receiptAmountOf(l))})`, l.receipt.uploadedAt, l.receipt.uploadedBy, l.receipt.remark);
   const adv = l.advanceRequest;
   if (adv) {
-    ev(`Advance requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);
+    ev(`Other Amount requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);
     (adv.approvalHistory || []).forEach((h) => ev(historyText("advance", h), h.at, h.by, h.remark));
   }
   const bal = l.balanceRequest;

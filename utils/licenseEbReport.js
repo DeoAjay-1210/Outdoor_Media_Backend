@@ -258,19 +258,19 @@ const TOP_SITES = 10;
 const EB_STAGES = {
   1: "Application - Waiting for CMD Approval",
   2: "Application Approved - Receipt Pending",
-  3: "Receipt Uploaded - Advance Request Pending",
-  4: "Advance - Waiting for CMD Approval",
-  5: "Advance Approved - Balance Request Pending",
+  3: "Receipt Uploaded - Other Amount Request Pending",
+  4: "Other Amount - Waiting for CMD Approval",
+  5: "Other Amount Approved - Balance Request Pending",
   6: "Balance - Waiting for CMD Approval",
   7: "Balance Approved - Connection Details Pending",
 };
 const COUNTED_BILL = ["Pending", "Approved", "Existing"]; // rejected bills are left out
 // ✅ NEW — Existing EB lines (entered directly, Active): grouped by what was recorded with them
 const EB_EXISTING_GROUPS = {
-  both: "Advance + Balance",
-  advance: "Advance Only",
+  both: "Other Amount + Balance",
+  advance: "Other Amount Only",
   balance: "Balance Only",
-  none: "No Advance / Balance",
+  none: "No Other Amount / Balance",
 };
 
 /** the line's current stage (1-8) and when it reached it; rejected blocks → null (left out) */
