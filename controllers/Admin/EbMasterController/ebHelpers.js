@@ -14,6 +14,7 @@ const ENTRY_TYPES = { 1: "New", 2: "Existing" };
 
 // application documents (form-data key → label); applicantPhoto is an image, the rest PDFs
 const EB_DOCUMENTS = {
+  applicationPDF: "Application PDF", // ✅ NEW — TNPDCL application (the app reads its details to fill the form)
   saleDeedPDF: "Sale Deed",
   consentLetterPDF: "Consent Letter From Owner",
   applicantPhoto: "Applicant Photo",
@@ -22,15 +23,17 @@ const EB_DOCUMENTS = {
 };
 // ✅ NEW — optional application documents (all others are mandatory)
 const OPTIONAL_EB_DOCUMENTS = new Set(["gstCertificatePDF"]);
+// ✅ NEW — mandatory for a New line only (optional for Existing)
+const NEW_ONLY_EB_DOCUMENTS = new Set(["applicationPDF"]);
 const IMAGE_KEYS = new Set(["applicantPhoto", "meterPhoto"]);
 
 const EB_STATUS_TYPES = {
-  1: "Application waiting for CMD approval",
+  1: "Application waiting for approval", // ✅ CHANGED — Rental Manager / CMD (see ebStatusNameOf)
   2: "Application approved",
   3: "Receipt uploaded",
-  4: "Advance waiting for CMD approval",
-  5: "Advance approved",
-  6: "Balance waiting for CMD approval",
+  4: "Other Amount waiting for approval",
+  5: "Other Amount approved",
+  6: "Balance waiting for approval",
   7: "Balance approved",
   8: "Active",
 };
@@ -122,7 +125,7 @@ const readAdvance = (body) => {
   const out = { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
   if (isSent(raw.totalAmount) && String(raw.totalAmount).trim() !== "") {
     out.totalAmount = readPositive(raw.totalAmount, "totalAmount");
-    if (out.totalAmount < out.amount) throw badRequest("totalAmount must be greater than or equal to the advance amount");
+    if (out.totalAmount < out.amount) throw badRequest("totalAmount must be greater than or equal to the other amount");
   }
   return out;
 };
@@ -162,6 +165,45 @@ const splitByPercent = (items, due, reservedPercent = 0) => {
 };
 
 /**
+ * ✅ NEW — split of the balance where some shares are fixed amounts (₹) and the others percentages.
+ * items: [{ name, percent }] (percentage) or [{ name, amount }] (fixed — no percent sent);
+ * payee: { amount } (fixed) or { percent } (0 = no share). Receiver + items must tally exactly with the balance:
+ * % share = due × % / 100; the last % share takes a rounding difference of at most 1 paisa per % share.
+ * Returns { items: [{ name, amount, percent (0 when fixed), fixed }], payeeAmount }.
+ */
+const splitMixed = (items, due, payee = {}) => {
+  const seen = new Set();
+  const rows = items.map((it, i) => {
+    const name = String(it?.name ?? "").trim();
+    if (!name) throw badRequest(`Item ${i + 1}: name is required`);
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw badRequest(`Duplicate item name: ${name}`);
+    seen.add(key);
+    if (isFixedShare(it)) {
+      const amount = Number(it.amount);
+      if (!Number.isFinite(amount) || amount <= 0) throw badRequest(`Item ${i + 1}: amount must be greater than 0`);
+      return { name, amount: round2(amount), percent: 0, fixed: true };
+    }
+    const percent = Number(it?.percent);
+    if (!isSent(it?.percent) || !Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      throw badRequest(`Item ${i + 1}: percent must be greater than 0 and at most 100`);
+    }
+    return { name, amount: round2((due * percent) / 100), percent: round2(percent), fixed: false };
+  });
+  const payeeAmount = payee.fixed ? round2(payee.amount) : round2((due * (payee.percent || 0)) / 100);
+  const pctRows = rows.filter((r) => !r.fixed);
+  if (!payee.fixed && payee.percent > 0) pctRows.unshift(null); // the receiver's % share counts as a % share
+  const sum = () => round2(payeeAmount + rows.reduce((s, r) => s + r.amount, 0));
+  const diff = round2(due - sum());
+  const last = rows.filter((r) => !r.fixed).pop();
+  if (diff !== 0 && last && Math.abs(diff) <= 0.01 * pctRows.length + 1e-9) last.amount = round2(last.amount + diff);
+  if (sum() !== due) throw badRequest(`Receiver + distribution must add up to the Balance Amount ${due} (now ${sum()})`);
+  return { items: rows, payeeAmount };
+};
+/** an item / payee entered as a fixed amount: amount sent and no percent */
+const isFixedShare = (it) => (!isSent(it?.percent) || String(it.percent).trim() === "") && isSent(it?.amount) && String(it.amount).trim() !== "";
+
+/**
  * balance: payee { payeeName, payeePhone } + items [{ name, amount }] (objects / JSON strings).
  * Not sent (neither payee nor items) → undefined. total = Σ items, balance = total − advancePaid.
  * ✅ NEW — advanceTotal > 0 (advance sent with a totalAmount): items [{ name, percent }] split
@@ -174,7 +216,7 @@ const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
   if (!Array.isArray(items) || !items.length) throw badRequest("Add at least one item");
   if (advanceTotal > 0) {
     const due = round2(advanceTotal - advancePaid);
-    if (!(due > 0)) throw badRequest("Nothing left to pay — the advance covers the total amount");
+    if (!(due > 0)) throw badRequest("Nothing left to pay — the other amount covers the total amount");
     if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
     // ✅ NEW — payee.payeePercent: the receiver's own share (optional, 0 – below 100); receiver + items = 100 %
     let payeePercent = 0;
@@ -185,13 +227,29 @@ const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
       }
       payeePercent = round2(payeePercent);
     }
-    const split = splitByPercent(items, due, payeePercent);
+    // ✅ NEW — payee.payeeAmount (no payeePercent): the receiver's share as a fixed amount (₹), below the balance
+    const payeeFixed = !(payeePercent > 0) && isSent(payee.payeeAmount) && String(payee.payeeAmount).trim() !== "" && Number(payee.payeeAmount) !== 0;
+    let payeeFixedAmount = 0;
+    if (payeeFixed) {
+      payeeFixedAmount = Number(payee.payeeAmount);
+      if (!Number.isFinite(payeeFixedAmount) || payeeFixedAmount < 0 || payeeFixedAmount >= due) throw badRequest("payeeAmount must be 0 or more and below the balance amount");
+      payeeFixedAmount = round2(payeeFixedAmount);
+    }
+    const anyFixed = payeeFixed || items.some(isFixedShare);
+    // ✅ NEW — one way for the whole split: every share a percentage, or every share a fixed amount (₹)
+    if (anyFixed && (!items.every(isFixedShare) || payeePercent > 0)) {
+      throw badRequest("Enter every share as a percentage or every share as a fixed amount — not both");
+    }
+    // only percentages → unchanged; any fixed amount (₹) → mixed split (receiver + items = the balance)
+    const mixed = anyFixed ? splitMixed(items, due, { fixed: payeeFixed, amount: payeeFixedAmount, percent: payeePercent }) : null;
+    const split = mixed ? mixed.items : splitByPercent(items, due, payeePercent);
     const payeeName = String(payee.payeeName ?? "").trim();
     if (!payeeName) throw badRequest("payeeName is required");
     const payeePhone = readPhone(payee.payeePhone, "payeePhone");
     return {
       payeeName, payeePhone, items: split, totalAmount: round2(advanceTotal), advancePaid: round2(advancePaid), balanceAmount: due,
-      payeePercent, payeeAmount: round2((due * payeePercent) / 100), // ✅ NEW
+      payeePercent: payeeFixed ? 0 : payeePercent, payeeAmount: mixed ? mixed.payeeAmount : round2((due * payeePercent) / 100), // ✅ NEW
+      payeeFixed, // ✅ NEW
     };
   }
   const seen = new Set();
@@ -214,7 +272,7 @@ const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
 const balanceTotals = (items, advancePaid = 0) => {
   const totalAmount = round2((items || []).reduce((s, it) => s + (Number(it.amount) || 0), 0));
   const paid = round2(advancePaid);
-  if (totalAmount < paid) throw badRequest(`Total (${totalAmount}) cannot be less than advance paid (${paid})`);
+  if (totalAmount < paid) throw badRequest(`Total (${totalAmount}) cannot be less than other amount paid (${paid})`);
   return { totalAmount, advancePaid: paid, balanceAmount: round2(totalAmount - paid) };
 };
 
@@ -252,12 +310,72 @@ const touch = (block, user, at, paths) => {
   if (typeof block.markModified === "function") paths.forEach((p) => block.markModified(p));
 };
 
-/** approver decision on a Pending block (in place). action 1 → Approved; 2 → Rejected (remark required) */
-const decide = (block, action, remark, user, at) => {
+// ── ✅ NEW — Rental Manager step (New line: application / advance / balance; bills unchanged) ──
+// Executive (submitter) → Rental Manager Pending → CMD Pending. The Manager approves first (block stays
+// Pending for the CMD); the CMD can also decide directly — a Manager step still Pending becomes Skipped.
+const STAGE_FLOW = { managerStep: true };
+const plainSteps = (steps) => (steps || []).map((s) => (s && s.toObject ? s.toObject() : { ...s }));
+const managerPendingStep = () => ({
+  role: RENTAL_MANAGER_ROLE, roleName: ROLE_NAMES[RENTAL_MANAGER_ROLE], status: "Pending", by: "", byUserId: null, at: null, remark: "",
+});
+/** steps with a Rental Manager step (inserted before the CMD step when missing — blocks saved before this step) */
+const withManagerStep = (steps) => {
+  const out = plainSteps(steps);
+  if (out.some((s) => Number(s.role) === RENTAL_MANAGER_ROLE)) return out;
+  const cmdAt = out.findIndex((s) => Number(s.role) === CMD_ROLE);
+  out.splice(cmdAt < 0 ? out.length : cmdAt, 0, managerPendingStep());
+  return out;
+};
+/** steps on submit of a stage: submitter Approved → Rental Manager Pending → CMD Pending */
+const stageSteps = (user, at) => {
+  const [sub, cmd] = submitSteps(user, at, CMD_ROLE);
+  return [sub, managerPendingStep(), cmd];
+};
+/**
+ * Rental Manager status of a stage block: Pending / Approved / Rejected / Skipped; "" when there is none
+ * (Existing line, or decided before this step existed). A Pending block saved before reads Pending.
+ */
+const managerStatusOf = (block) => {
+  if (!block || !block.status || block.status === "Existing") return "";
+  const step = (block.approvalSteps || []).find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  if (step) return step.status || "";
+  return block.status === "Pending" ? "Pending" : "";
+};
+/** response steps of a stage block: + a virtual Manager step for an older Pending block */
+const presentStageSteps = (block) => (block?.status === "Pending" ? withManagerStep(block.approvalSteps) : plainSteps(block?.approvalSteps));
+/** Rental Manager decision on a Pending stage block (in place). 1 → Manager Approved (block stays Pending for the CMD); 2 → Rejected */
+const managerDecide = (block, action, remark, user, at) => {
   if (action === 2 && !remark) throw badRequest("remark is required to reject");
-  const steps = (block.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
-  const step = steps.find((s) => s.status === "Pending" && Number(s.role) !== EB_ROLE);
+  const steps = withManagerStep(block.approvalSteps);
+  const mgr = steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE);
+  Object.assign(mgr, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || ROLE_NAMES[RENTAL_MANAGER_ROLE], byUserId: userIdOf(user), at, remark: remark || "" });
+  block.approvalSteps = steps;
+  block.approvalHistory = [...(block.approvalHistory || []), { ...historyEntry(action, user, at, remark), role: RENTAL_MANAGER_ROLE }];
+  if (action === 2) {
+    block.status = "Rejected";
+    block.rejectReason = remark;
+    block.rejectedAt = at;
+    block.lastRejectReason = remark;
+  }
+  touch(block, user, at, ["approvalSteps", "approvalHistory"]);
+};
+
+/**
+ * approver decision on a Pending block (in place). action 1 → Approved; 2 → Rejected (remark required)
+ * ✅ NEW — opts.managerStep (stages): the CMD step is decided and a Manager step still Pending becomes Skipped.
+ * Without opts (bills) — unchanged.
+ */
+const decide = (block, action, remark, user, at, opts = {}) => {
+  if (action === 2 && !remark) throw badRequest("remark is required to reject");
+  const steps = opts.managerStep ? withManagerStep(block.approvalSteps) : (block.approvalSteps || []).map((s) => (s.toObject ? s.toObject() : { ...s }));
+  const step = opts.managerStep
+    ? steps.find((s) => Number(s.role) === CMD_ROLE)
+    : steps.find((s) => s.status === "Pending" && Number(s.role) !== EB_ROLE);
   if (step) Object.assign(step, { status: action === 1 ? "Approved" : "Rejected", by: user?.userName || "", byUserId: userIdOf(user), at, remark: remark || "" });
+  const mgr = opts.managerStep ? steps.find((s) => Number(s.role) === RENTAL_MANAGER_ROLE) : null;
+  if (mgr && mgr.status === "Pending") {
+    Object.assign(mgr, { status: "Skipped", by: "", byUserId: null, at, remark: `Skipped — CMD ${action === 1 ? "approved" : "rejected"} before the Rental Manager` });
+  }
   block.approvalSteps = steps;
   block.approvalHistory = [...(block.approvalHistory || []), historyEntry(action, user, at, remark)];
   if (action === 1) {
@@ -275,7 +393,7 @@ const decide = (block, action, remark, user, at) => {
 };
 
 /** edit of a Pending / Rejected block: Rejected → Pending + resubmitCount (history 3), Pending → history 4 */
-const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROLE) => {
+const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROLE, opts = {}) => {
   const wasRejected = block.status === "Rejected";
   if (wasRejected) {
     block.resubmitCount = (Number(block.resubmitCount) || 0) + 1;
@@ -284,16 +402,16 @@ const resubmit = (block, user, at, remark, changedFields, approverRole = CMD_ROL
   }
   block.status = "Pending";
   block.approvedAt = null;
-  block.approvalSteps = submitSteps(user, at, approverRole);
+  block.approvalSteps = opts.managerStep ? stageSteps(user, at) : submitSteps(user, at, approverRole); // ✅ + Rental Manager step (stages)
   block.approvalHistory = [...(block.approvalHistory || []), historyEntry(wasRejected ? 3 : 4, user, at, remark || "", changedFields)];
   touch(block, user, at, ["approvalSteps", "approvalHistory"]);
   return wasRejected;
 };
 
 /** fresh approval block fields (new request) */
-const newBlock = (user, at, approverRole = CMD_ROLE) => ({
+const newBlock = (user, at, approverRole = CMD_ROLE, opts = {}) => ({
   status: "Pending",
-  approvalSteps: submitSteps(user, at, approverRole),
+  approvalSteps: opts.managerStep ? stageSteps(user, at) : submitSteps(user, at, approverRole), // ✅ + Rental Manager step (stages)
   approvalHistory: [],
   approvedAt: null,
   rejectReason: "",
@@ -320,16 +438,29 @@ const ebStatusTypeOf = (d) => {
 };
 const NEXT_ACTION = {
   2: "Upload receipt",
-  3: "Send advance request",
+  3: "Send other amount request",
   5: "Send balance request",
   7: "Save connection details",
   8: "Add EB bill",
 };
+// ✅ CHANGED — Manager step Pending → "Waiting for Rental Manager approval"; Manager approved → "Waiting for CMD approval"
+const waitingFor = (block) => (managerStatusOf(block) === "Pending" ? "Rental Manager" : "CMD");
+// ✅ NEW — status name of a line: a pending request says who it waits for, a rejected one says rejected
+const STAGE_OF_STATUS = { 1: ["Application", "application"], 4: ["Other Amount", "advanceRequest"], 6: ["Balance", "balanceRequest"] };
+const ebStatusNameOf = (d) => {
+  const t = ebStatusTypeOf(d);
+  const stage = STAGE_OF_STATUS[t];
+  if (!stage || d?.entryType === 2) return EB_STATUS_TYPES[t] || "";
+  const b = d[stage[1]];
+  if (b?.status === "Rejected") return `${stage[0]} rejected`;
+  if (b?.status === "Pending") return `${stage[0]} waiting for ${waitingFor(b)} approval`;
+  return EB_STATUS_TYPES[t] || "";
+};
 const nextActionOf = (d) => {
   const t = ebStatusTypeOf(d);
-  if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : "Waiting for CMD approval (application)";
-  if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit advance" : "Waiting for CMD approval (advance)";
-  if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : "Waiting for CMD approval (balance)";
+  if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : `Waiting for ${waitingFor(d.application)} approval (application)`;
+  if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit other amount" : `Waiting for ${waitingFor(d.advanceRequest)} approval (other amount)`;
+  if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : `Waiting for ${waitingFor(d.balanceRequest)} approval (balance)`;
   return NEXT_ACTION[t] || "";
 };
 
@@ -354,10 +485,11 @@ const DAY_MS = 86400000;
 const billDaysOf = (from, to) => Math.round((new Date(to) - new Date(from)) / DAY_MS) + 1;
 
 module.exports = {
-  SUPPLY_TYPES, readSupplyType, OPTIONAL_EB_DOCUMENTS, // ✅ NEW
+  SUPPLY_TYPES, readSupplyType, OPTIONAL_EB_DOCUMENTS, NEW_ONLY_EB_DOCUMENTS, // ✅ NEW
   EB_ROLE, RENTAL_EXECUTIVE_ROLE, EB_EDITOR_ROLES, CMD_ROLE, RENTAL_MANAGER_ROLE, EB_BILL_CMD_LIMIT, ENTRY_TYPES, EB_DOCUMENTS, EB_STATUS_TYPES, ROLE_NAMES, ACTION_LABELS,
-  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, splitByPercent, balanceTotals,
+  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, splitByPercent, splitMixed, balanceTotals,
   CONNECTION_KEYS, readConnection, checkConnection,
   submitSteps, decide, resubmit, newBlock,
-  ebStatusTypeOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
+  STAGE_FLOW, stageSteps, withManagerStep, managerStatusOf, presentStageSteps, managerDecide, // ✅ NEW — Rental Manager step
+  ebStatusTypeOf, ebStatusNameOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
 };

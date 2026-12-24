@@ -88,6 +88,16 @@ const downloadLandOwnerExcel = async (req, res) => {
           billMode: BILL_MODE_LABEL[Number(owner.landOwnerBillMode) || faceBillMode] || "-",
           rental,
           gst,
+          // ✅ NEW — bank / KYC details + document image URLs (site landowner row)
+          bankName: owner.bankName || "-",
+          accountNumber: owner.accountNumber ? String(owner.accountNumber) : "-",
+          ifsc: owner.ifsc || "-",
+          panNumber: owner.panNumber || "-",
+          aadharNumber: owner.aadharCardNumber ? String(owner.aadharCardNumber) : "-",
+          bankPassbookUrl: owner.bankPassbook?.filePath || "",
+          cancelCheckUrl: owner.cancelCheckLeaf?.filePath || "",
+          aadharImageUrl: owner.aadharCardImage?.filePath || "",
+          panImageUrl: owner.panCardImage?.filePath || "",
         });
       }
       if (owners.length) sites.push({ siteName, siteCode, owners });
@@ -104,12 +114,16 @@ const downloadLandOwnerExcel = async (req, res) => {
       "S.No", "Site Name", "Site Code",
       "Landowner Name", "Share (% / Fixed)", "Agreement Mode", "Bill Mode",
       "Total Rental Amount (₹)", "TDS Amount (₹)\n(included in Total Rental)", "GST Amount (₹)", "Total Amount (₹)",
+      // ✅ NEW — bank details, PAN / Aadhaar, document image URLs
+      "Bank Name", "Account Number", "IFSC", "PAN Number", "Aadhaar Number",
+      "Bank Passbook (URL)", "Cancel Cheque (URL)", "Aadhaar Card (URL)", "PAN Card (URL)",
     ];
     const LAST_COL = colHeaders.length - 1;
     const COL_SNO = 0, COL_SITE_NAME = 1, COL_SITE_CODE = 2, COL_OWNER = 3;
     const COL_RENTAL = 7, COL_TDS = 8, COL_GST = 9, COL_TOTAL = 10;
     const CENTER_COLS = new Set([COL_SNO, 4, 5, 6]);
     const SITE_COLS = new Set([COL_SITE_NAME, COL_SITE_CODE]);
+    const COL_DOC_FIRST = COL_TOTAL + 6; // ✅ NEW — first document URL column (hyperlinked)
     const blankRow = (first) => [first, ...Array(LAST_COL).fill("")];
     const FREEZE_ROWS = 4; // title, summary, note, header
 
@@ -145,7 +159,9 @@ const downloadLandOwnerExcel = async (req, res) => {
       site.owners.forEach((o, idx) => {
         // S.No / Site Name / Site Code only on the site's first row (merged down below)
         const head = idx === 0 ? [i + 1, site.siteName, site.siteCode] : ["", "", ""];
-        push([...head, o.name, o.shareText, o.agreementMode, o.billMode, o.rental, o.tds, o.gst, o.rental + o.gst], "data");
+        push([...head, o.name, o.shareText, o.agreementMode, o.billMode, o.rental, o.tds, o.gst, o.rental + o.gst,
+        o.bankName, o.accountNumber, o.ifsc, o.panNumber, o.aadharNumber,
+        o.bankPassbookUrl || "-", o.cancelCheckUrl || "-", o.aadharImageUrl || "-", o.panImageUrl || "-"], "data");
         siteRental += o.rental;
         siteTds += o.tds;
         siteGst += o.gst;
@@ -224,6 +240,14 @@ const downloadLandOwnerExcel = async (req, res) => {
           };
           if (isAmount) ws[addr].z = numFormat;
           if (c === COL_TDS) ws[addr].s.font = { ...(ws[addr].s.font || {}), italic: true, color: { rgb: "8A5300" } };
+          // ✅ NEW — document URL cells: clickable link
+          const v = ws[addr].v;
+          if (kind === "data" && c >= COL_DOC_FIRST && typeof v === "string" && /^https?:\/\//i.test(v)) {
+            ws[addr].l = { Target: v, Tooltip: "Open document" };
+            ws[addr].s.font = { underline: true, color: { rgb: "0563C1" } };
+            ws[addr].s.alignment = { ...ws[addr].s.alignment, wrapText: false };
+          }
+          if (kind === "data" && c > COL_TOTAL && c < COL_DOC_FIRST) ws[addr].t = "s"; // account / Aadhaar number stay text
         }
       }
     }
@@ -249,6 +273,15 @@ const downloadLandOwnerExcel = async (req, res) => {
       { wch: 24 }, // TDS Amount (included in Total Rental)
       { wch: 18 }, // GST Amount
       { wch: 20 }, // Total Amount
+      { wch: 24 }, // Bank Name
+      { wch: 22 }, // Account Number
+      { wch: 16 }, // IFSC
+      { wch: 16 }, // PAN Number
+      { wch: 18 }, // Aadhaar Number
+      { wch: 40 }, // Bank Passbook (URL)
+      { wch: 40 }, // Cancel Cheque (URL)
+      { wch: 40 }, // Aadhaar Card (URL)
+      { wch: 40 }, // PAN Card (URL)
     ];
     ws["!rows"] = aoa.map((_, r) =>
       r === 0 ? { hpt: 30 } : r === 2 ? { hpt: 32 } : r === 3 ? { hpt: 34 } : {},

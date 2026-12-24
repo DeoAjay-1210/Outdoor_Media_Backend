@@ -3,8 +3,18 @@
 // No "For:" line. Requests → CMD space; EB bill < 5000 → Rental Manager space (no CMD wording),
 // ≥ 5000 → CMD space; approve / reject → EB space. No receipt message. Edits while Pending send nothing
 // (only a resubmit after a reject does).
+// ✅ NEW — Rental Manager step (application / advance / balance of a New line):
+//   request (Manager step Pending) → Rental Manager space "Waiting for Rental Manager Approval";
+//   Manager approved → CMD space "Approved by Rental Manager, Waiting for CMD Approval" (full details);
+//   Manager rejected → EB space; CMD decision → EB space + "Rental Manager:" line (Approved / Skipped).
+//   Bills are unchanged.
 // ─────────────────────────────────────────────────────────────
 const { notifyChat, inr, val, byLine, lines, plain, fmtDate } = require("../../../utils/licenseEbChat");
+// ✅ CHANGED — shares in the unit they were entered in (same as the app):
+//   Payment Receiver " - 20%" (percentage) / " - ₹8,000" (fixed amount) / "" (none); item "AE - 70%" / "AE - ₹26,600"
+const receiverShare = (r) =>
+  Number(r.payeePercent || 0) > 0 ? ` - ${r.payeePercent}%` : Number(r.payeeAmount || 0) > 0 ? ` - ${inr(r.payeeAmount)}` : "";
+const itemShare = (it) => `  ${it.name} - ${Number(it.percent || 0) > 0 ? `${it.percent}%` : inr(it.amount)}`;
 const E = require("./ebHelpers");
 
 const siteLine = (d) => {
@@ -35,19 +45,70 @@ const decisionLines = (b, action, role) => {
     : [`Reason: ${val(step.remark || b?.rejectReason)}`, byLine("Rejected By", step.by, step.at)];
 };
 const waitingTitle = (what, resubmitted, roleName) => `*${what} - ${resubmitted ? "Resubmitted, " : ""}Waiting for ${roleName} Approval*`;
+// ✅ NEW — Rental Manager step helpers
+const managerPending = (b) => E.managerStatusOf(b) === "Pending";
+const stageApprover = (b) => (managerPending(b) ? "Rental Manager" : "CMD");
+/** CMD decision: how the Rental Manager step ended (null when the block has no Manager step) */
+const managerLine = (b) => {
+  const s = approverStep(b, E.RENTAL_MANAGER_ROLE);
+  if (s.status === "Approved") return byLine("Rental Manager Approved By", s.by, s.at);
+  if (s.status === "Skipped") return "Rental Manager: Skipped (CMD decided directly)";
+  return null;
+};
+// detail lines of each stage (same lines as the request message)
+const applicationDetail = (a) => [
+  `Applicant: ${val(a.applicantName)}`,
+  `Application Ref No: ${val(a.applicationReferenceNo)}`,
+  `Connection / Supply Type: ${val(a.supplyType)}`,
+  `Load / Phase: ${val(a.loadApplied)} / ${a.phase ? `${a.phase} Phase` : "-"}`,
+  `Application Fee: ${inr(a.applicationFee)}`,
+];
+const advanceDetail = (r) => [
+  `Paid To: ${val(r.payeeName)}`,
+  r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null,
+  `Other Amount: ${inr(r.amount)}`,
+  r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null,
+  r.remark ? `Remark: ${r.remark}` : null,
+];
+const balanceDetail = (r) => [
+  `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
+  "Items:",
+  ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
+  `Total Amount: ${inr(r.totalAmount)}`,
+  `Less Other Amount Paid: ${inr(r.advancePaid)}`,
+  `Balance Amount: ${inr(r.balanceAmount)}`,
+  r.remark ? `Remark: ${r.remark}` : null,
+];
+const STAGES = {
+  application: { what: "EB Application", key: "application", detail: applicationDetail, keyLine: (a) => `Application Ref No: ${val(a.applicationReferenceNo)}`,
+    by: (a) => byLine("Submitted By", a.createdBy, a.createdAt) },
+  advance: { what: "EB Other Amount", key: "advanceRequest", detail: advanceDetail, keyLine: (r) => `Other Amount: ${inr(r.amount)}`,
+    by: (r) => byLine("Requested By", r.requestedBy, r.requestedAt) },
+  balance: { what: "EB Balance", key: "balanceRequest", detail: balanceDetail, keyLine: (r) => `Balance Amount: ${inr(r.balanceAmount)}`,
+    by: (r) => byLine("Requested By", r.requestedBy, r.requestedAt) },
+};
+/** ✅ NEW — Rental Manager approve (→ CMD, full details) / reject (→ EB space) */
+const managerDecision = (stage) => ({ line: d, action }) => {
+  const cfg = STAGES[stage];
+  const b = d[cfg.key] || {};
+  return lines(
+    action === 1 ? `*${cfg.what} - Approved by Rental Manager, Waiting for CMD Approval*` : decisionTitle(cfg.what, 2, "Rental Manager"),
+    siteLine(d),
+    action === 1 ? cfg.detail(b) : cfg.keyLine(b),
+    action === 1 ? cfg.by(b) : null,
+    decisionLines(b, action, E.RENTAL_MANAGER_ROLE),
+    `Next: ${action === 1 ? "CMD approval" : "Edit and resubmit"}`,
+  );
+};
 
 const BUILDERS = {
   // E1 / E2 — application submitted / resubmitted (to CMD)
   application: ({ line: d, resubmitted, changedFields }) => {
     const a = d.application || {};
     return lines(
-      waitingTitle("EB Application", resubmitted, "CMD"),
+      waitingTitle("EB Application", resubmitted, stageApprover(a)), // ✅ CHANGED — Rental Manager first
       siteLine(d),
-      `Applicant: ${val(a.applicantName)}`,
-      `Application Ref No: ${val(a.applicationReferenceNo)}`,
-      `Connection / Supply Type: ${val(a.supplyType)}`, // ✅ CHANGED — was Category / Tariff
-      `Load / Phase: ${val(a.loadApplied)} / ${a.phase ? `${a.phase} Phase` : "-"}`,
-      `Application Fee: ${inr(a.applicationFee)}`,
+      applicationDetail(a), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(a)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted ? a.updatedBy : a.createdBy, resubmitted ? a.updatedAt : a.createdAt),
     );
@@ -59,6 +120,7 @@ const BUILDERS = {
       decisionTitle("EB Application", action, "CMD"),
       siteLine(d),
       `Application Ref No: ${val(a.applicationReferenceNo)}`,
+      managerLine(a), // ✅ NEW
       decisionLines(a, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Upload receipt" : "Edit and resubmit"}`,
     );
@@ -67,13 +129,9 @@ const BUILDERS = {
   advance: ({ line: d, resubmitted, changedFields }) => {
     const r = d.advanceRequest || {};
     return lines(
-      waitingTitle("EB Advance", resubmitted, "CMD"),
+      waitingTitle("EB Other Amount", resubmitted, stageApprover(r)), // ✅ CHANGED — Rental Manager first
       siteLine(d),
-      `Paid To: ${val(r.payeeName)}`,
-      r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
-      `Advance Amount: ${inr(r.amount)}`,
-      r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
-      r.remark ? `Remark: ${r.remark}` : null,
+      advanceDetail(r), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(r)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
     );
@@ -82,12 +140,13 @@ const BUILDERS = {
   advanceDecision: ({ line: d, action }) => {
     const r = d.advanceRequest || {};
     return lines(
-      decisionTitle("EB Advance", action, "CMD"),
+      decisionTitle("EB Other Amount", action, "CMD"),
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
       r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
-      `Advance Amount: ${inr(r.amount)}`,
-      r.totalAmount ? `Balance after Advance: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
+      `Other Amount: ${inr(r.amount)}`,
+      r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
+      managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Send balance request" : "Edit and resubmit"}`,
     );
@@ -96,15 +155,9 @@ const BUILDERS = {
   balance: ({ line: d, resubmitted, changedFields }) => {
     const r = d.balanceRequest || {};
     return lines(
-      waitingTitle("EB Balance", resubmitted, "CMD"),
+      waitingTitle("EB Balance", resubmitted, stageApprover(r)), // ✅ CHANGED — Rental Manager first
       siteLine(d),
-      `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`, // ✅ + receiver's share
-      "Items:",
-      (r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`), // ✅ + percent
-      `Total Amount: ${inr(r.totalAmount)}`,
-      `Less Advance Paid: ${inr(r.advancePaid)}`,
-      `Balance Amount: ${inr(r.balanceAmount)}`,
-      r.remark ? `Remark: ${r.remark}` : null,
+      balanceDetail(r), // ✅ CHANGED — same lines, shared with the Manager decision
       resubmitted ? [changedLine(changedFields), ...resubmitLines(r)] : null,
       byLine(resubmitted ? "Resubmitted By" : "Requested By", resubmitted ? r.updatedBy : r.requestedBy, resubmitted ? r.updatedAt : r.requestedAt),
     );
@@ -119,19 +172,24 @@ const BUILDERS = {
       // ✅ NEW — approved: receiver's share + distribution (balance items) + totals
       action === 1
         ? [
-            `Paid To: ${val(r.payeeName)}${Number(r.payeePercent || 0) > 0 ? ` - ${inr(r.payeeAmount)} (${r.payeePercent}%)` : ""}`,
+            `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
             (r.items || []).length ? "Distribution:" : null,
-            ...(r.items || []).map((it) => `  ${it.name} - ${inr(it.amount)}${it.percent ? ` (${it.percent}%)` : ""}`),
+            ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
             `Total Amount: ${inr(r.totalAmount)}`,
-            `Less Advance Paid: ${inr(r.advancePaid)}`,
+            `Less Other Amount Paid: ${inr(r.advancePaid)}`,
           ]
         : null,
       `Balance Amount: ${inr(r.balanceAmount)}`,
-      action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Advance ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
+      action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Other Amount ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
+      managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Save connection details" : "Edit and resubmit"}`,
     );
   },
+  // ✅ NEW — Rental Manager decisions
+  applicationManagerDecision: managerDecision("application"),
+  advanceManagerDecision: managerDecision("advance"),
+  balanceManagerDecision: managerDecision("balance"),
   // E10
   active: ({ line: d }) => {
     const c = d.connection || {};
@@ -191,8 +249,13 @@ const ebChatText = (event, ctx) => BUILDERS[event]({ ...ctx, line: plain(ctx.lin
 
 /** which space gets the event: requests → approver space (CMD, or Rental Manager for a bill < 5000); the rest → EB space */
 const CMD_EVENTS = ["application", "advance", "balance"];
+const STAGE_KEY = { application: "application", advance: "advanceRequest", balance: "balanceRequest" };
+const MANAGER_DECISION_EVENTS = ["applicationManagerDecision", "advanceManagerDecision", "balanceManagerDecision"]; // ✅ NEW
 const ebSpaceOf = (event, ctx) => {
-  if (CMD_EVENTS.includes(event)) return "cmd";
+  // ✅ CHANGED — a request whose Rental Manager step is Pending → Rental Manager space; otherwise CMD
+  if (CMD_EVENTS.includes(event)) return managerPending(plain(ctx?.line)?.[STAGE_KEY[event]]) ? "manager" : "cmd";
+  // ✅ NEW — Manager approved → CMD space (now waiting for the CMD); rejected → EB space
+  if (MANAGER_DECISION_EVENTS.includes(event)) return Number(ctx?.action) === 1 ? "cmd" : "eb";
   if (event === "bill") return Number(ctx?.bill?.approvalRole) === E.CMD_ROLE ? "cmd" : "manager";
   return "eb";
 };

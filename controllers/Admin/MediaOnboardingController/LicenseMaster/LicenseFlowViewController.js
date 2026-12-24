@@ -132,7 +132,10 @@ function faceStage(app, req, lic, renewalOpen = false) {
     return {
       stage: "amount",
       status: req.status,
-      nextAction: req.status === "Pending" ? "Waiting for CMD approval (amount)" : "Edit & resubmit",
+      // ✅ CHANGED — names the Rental Manager while their step is open
+      nextAction: req.status === "Pending"
+        ? (H.managerApprovalStatusOf(req) === "Pending" ? "Waiting for Rental Manager / CMD approval (amount)" : "Waiting for CMD approval (amount)")
+        : "Edit & resubmit",
     };
   }
   if (lic && !renewalOpen) {
