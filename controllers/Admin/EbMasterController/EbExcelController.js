@@ -4,7 +4,7 @@
 //                                 + balance distribution (who gets how much of the balance)
 //   Sheet 2 "Bills Month-wise"  — every bill whose bill month is in the chosen months
 //                                 (bill month = month of billToDate, IST), month as a name ("November 2026"),
-//                                 amount, status, meter photo URL; month rows + month totals + grand total
+//                                 amount, status; month rows + month totals + grand total
 //   Design: same as the Ledger (UTR Tracker) Excel (xlsx-js-style)
 //   body / query: fromMonth, toMonth ("YYYY-MM"; both optional — none = all months)
 // ─────────────────────────────────────────────────────────────
@@ -82,10 +82,10 @@ const DETAIL_HEAD = [
 ];
 const BILL_HEAD = [
   "S.No", "Bill Month", "Site Name", "Media Codes", "SC No.", "Meter No.", "Bill From", "Bill To", "Days", "Units",
-  "Amount", "Approver", "Status", "Approved At", "Entered By", "Entered At", "Remark", "Meter Photo URL",
+  "Amount", "Approver", "Status", "Approved At", "Entered By", "Entered At", "Remark",
 ];
 
-/** pure: lines → { details: rows[][], bills: rows[][], meterCol } — used by the download and the tests */
+/** pure: lines → { details: rows[][], bills: rows[][] } — used by the download and the tests */
 function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
   const inRange = (key) => key && (!fromMonth || key >= fromMonth) && (!toMonth || key <= toMonth);
   const billRows = [];
@@ -146,9 +146,8 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
     b.createdBy || "",
     dayTime(b.createdAt),
     b.remark || "",
-    b.meterPhoto?.filePath || "",
   ]);
-  return { details, bills, meterCol: BILL_HEAD.length - 1 };
+  return { details, bills };
 }
 
 // ── Excel design: same look as the Ledger (UTR Tracker) Excel — navy title / period / header, note row,
@@ -169,7 +168,7 @@ const STATUS_COLOR = { Approved: "38761D", Pending: "C55A11", Rejected: "C00000"
 
 /** one styled sheet: rows = [{ kind, cells }], amountCols / centerCols / linkCol by column index */
 // ✅ CHANGED — linkTip / statusColors: shared with the License Excel
-function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols = [], centerCols = [], statusCol = -1, linkCol = -1, freezeCols = 1, linkTip = "Open meter photo", statusColors = STATUS_COLOR }) {
+function styledSheet(XLSX, { title, period, note, head, widths, rows, amountCols = [], centerCols = [], statusCol = -1, linkCol = -1, freezeCols = 1, linkTip = "Open file", statusColors = STATUS_COLOR }) {
   const LAST = head.length - 1;
   const blank = (first) => [first, ...Array(LAST).fill("")];
   const aoa = [blank(title), blank(period), blank(note), head];
@@ -264,14 +263,13 @@ function ebWorkbook({ details, bills, period }) {
   const ws2 = styledSheet(XLSX, {
     title: "EB REPORT - BILLS MONTH-WISE",
     period: `Bill Month: ${period}`,
-    note: "Note: bill month = month of the Bill To date. Approved = approved by Rental Manager / CMD; Pending = waiting for approval; Rejected = sent back. Meter Photo URL opens the photo.",
+    note: "Note: bill month = month of the Bill To date. Approved = approved by Rental Manager / CMD; Pending = waiting for approval; Rejected = sent back.",
     head: BILL_HEAD,
-    widths: [7, 17, 34, 24, 15, 14, 14, 14, 8, 10, 14, 16, 12, 22, 16, 22, 26, 60],
+    widths: [7, 17, 34, 24, 15, 14, 14, 14, 8, 10, 14, 16, 12, 22, 16, 22, 26],
     rows: billRows,
     amountCols: [AMT],
     centerCols: [0, 1, 6, 7, DAYS, UNITS, BILL_HEAD.indexOf("Status"), BILL_HEAD.indexOf("Approved At")],
     statusCol: BILL_HEAD.indexOf("Status"),
-    linkCol: BILL_HEAD.length - 1,
     freezeCols: 2,
   });
   const wb = XLSX.utils.book_new();

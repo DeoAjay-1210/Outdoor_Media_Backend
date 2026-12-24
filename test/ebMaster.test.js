@@ -12,6 +12,7 @@ const MediaOnboarding = require("../models/Admin/MediaOnboardingSchema/MediaOnbo
 const C = require("../controllers/Admin/EbMasterController/EbMasterController");
 const V = require("../controllers/Admin/EbMasterController/EbMasterViewController");
 const E = require("../controllers/Admin/EbMasterController/ebHelpers");
+const { EbTnpdclBill } = require("../models/Admin/EbMasterSchema/EbTnpdclSchema");
 const { buildEbCmdMailPayload } = require("../controllers/Admin/EbMasterController/ebCmdMail");
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -51,7 +52,11 @@ const media = {
 // one in-memory "collection"
 let store;
 const asDoc = (o) => Object.assign(o, { async save() { return this; }, markModified() {}, toObject() { const { save, markModified, toObject, ...rest } = this; return JSON.parse(JSON.stringify(rest), (k, v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? new Date(v) : v)); } });
+const T_OK = oid(); // fetched TNPDCL bill of the test line's service number
+const T_OTHER = oid(); // … of another connection
+const fetchedBills = {};
 const stubs = () => [
+  [EbTnpdclBill, "findById", (id) => q(fetchedBills[String(id)] || null)],
   [MediaOnboarding, "findById", () => q(media)],
   [MediaOnboarding, "find", () => q([media])], // ✅ NEW — face size / front view
   [EbMaster, "create", async (o) => { const d = asDoc({ _id: oid(), ...o }); store.push(d); return d; }],
@@ -320,25 +325,37 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.ok(Object.values(res.body.data.application.documents).every((d) => d && d.originalName));
   const id = String(res.body.data.ebConnectionId);
   err(await call(C.approveEbApplication, { ebConnectionId: id, action: 1 }, { user: CMD }), 400, /Existing EB line — no approval needed/);
+  err(await call(C.saveEbApplication, { ebConnectionId: id, registeredMobileNumber: "12345" }), 400, /registeredMobileNumber must be a valid/);
+  res = await call(C.saveEbApplication, { ebConnectionId: id, registeredMobileNumber: "9876543210" });
+  assert.strictEqual(res.body.data.connection.registeredMobileNumber, "9876543210");
   res = await call(C.saveEbApplication, { ebConnectionId: id, meterNumber: "M10" });
+  assert.strictEqual(res.body.data.connection.registeredMobileNumber, "9876543210"); // kept when not sent
   ok(res);
   assert.strictEqual(res.body.message, "Existing EB line updated");
   assert.deepStrictEqual(res.body.data.changedFields, ["meterNumber"]);
 
   // bills
-  const photo = [file("meterPhoto", "meter.jpg")];
-  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-10-15", billToDate: "2026-12-02", units: 150, amount: 2500 }), 400, /meterPhoto is required/);
-  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-12-02", billToDate: "2026-10-15", units: 150, amount: 2500 }, { files: photo }), 400, /billToDate must be on or after billFromDate/);
+  const lineSc = store.find((d) => String(d._id) === id).connection.serviceConnectionNumber;
+  fetchedBills[T_OK] = { _id: T_OK, serviceConnectionNumber: lineSc.replace(/\D/g, "") };
+  fetchedBills[T_OTHER] = { _id: T_OTHER, serviceConnectionNumber: "99999999999" };
+  const period1 = { ebConnectionId: id, billFromDate: "2026-10-15", billToDate: "2026-12-02", units: 150, amount: 2500 };
+  err(await call(C.saveEbBill, { ...period1, tnpdclBillId: "x" }), 400, /tnpdclBillId is not valid/);
+  err(await call(C.saveEbBill, { ...period1, tnpdclBillId: String(oid()) }), 400, /fetched TNPDCL bill was not found/);
+  err(await call(C.saveEbBill, { ...period1, tnpdclBillId: String(T_OTHER) }), 400, /another service connection number/);
+  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-12-02", billToDate: "2026-10-15", units: 150, amount: 2500 }), 400, /billToDate must be on or after billFromDate/);
   // ✅ NEW — no future bill period (today = 31-03-2027 IST)
-  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2027-03-01", billToDate: "2027-04-01", units: 1, amount: 1 }, { files: photo }), 400, /Bill period cannot be in the future/);
-  res = await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-10-15", billToDate: "2026-12-02", units: 150, amount: 2500 }, { files: photo });
+  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2027-03-01", billToDate: "2027-04-01", units: 1, amount: 1 }), 400, /Bill period cannot be in the future/);
+  res = await call(C.saveEbBill, { ...period1, tnpdclBillId: String(T_OK) }); // no meter photo
   ok(res);
+  assert.strictEqual(String(res.body.data.tnpdclBillId), String(T_OK));
+  assert.strictEqual(res.body.data.meterPhoto, null);
   assert.strictEqual(res.body.message, "EB bill sent to Rental Manager for approval");
   assert.strictEqual(res.body.data.billDays, 49);
   const bill1 = String(res.body.data.ebBillId);
-  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-11-20", billToDate: "2027-01-10", units: 1, amount: 1 }, { files: photo }), 400, /overlaps an existing bill \(2026-10-15 to 2026-12-02\)/);
-  res = await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-12-03", billToDate: "2027-01-20", units: 300, amount: 5000 }, { files: photo });
+  err(await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-11-20", billToDate: "2027-01-10", units: 1, amount: 1 }), 400, /overlaps an existing bill \(2026-10-15 to 2026-12-02\)/);
+  res = await call(C.saveEbBill, { ebConnectionId: id, billFromDate: "2026-12-03", billToDate: "2027-01-20", units: 300, amount: 5000 }); // typed by hand
   ok(res);
+  assert.strictEqual(res.body.data.tnpdclBillId, null);
   assert.strictEqual(res.body.data.approvalRole, 3);
   const bill2 = String(res.body.data.ebBillId);
 
@@ -352,8 +369,9 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   ok(res);
   assert.strictEqual(res.body.data.status, "Rejected");
   // edit rejected bill: amount below 5000 → moves to Rental Manager
-  res = await call(C.saveEbBill, { ebBillId: bill2, amount: 4800 });
+  res = await call(C.saveEbBill, { ebBillId: bill2, amount: 4800, tnpdclBillId: String(T_OK) });
   ok(res);
+  assert.deepStrictEqual(res.body.data.changedFields, ["amount", "tnpdclBillId"]);
   assert.strictEqual(res.body.message, "EB bill resubmitted to Rental Manager for approval");
   assert.strictEqual(res.body.data.approvalRole, 2);
   assert.strictEqual(res.body.data.resubmitCount, 1);
@@ -424,10 +442,7 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   const g = res.body.data.list[0];
   assert.deepStrictEqual({ billCount: g.billCount, totalAmount: g.totalAmount, pendingCount: g.pendingCount, approvedCount: g.approvedCount, amount: g.amount }, { billCount: 2, totalAmount: 7300, pendingCount: 1, approvedCount: 1, amount: 4800 });
   assert.deepStrictEqual(g.history.map((b) => b.amount), [4800, 2500]);
-  // ✅ NEW — previous meter photo: 2nd bill carries the 1st bill's photo + period; the 1st bill has none
-  assert.ok(g.previousMeterPhoto && g.previousMeterPhoto.filePath === g.history[1].meterPhoto.filePath);
-  assert.strictEqual(String(g.previousBillToDate).slice(0, 10), String(g.history[1].billToDate).slice(0, 10));
-  assert.strictEqual(g.history[1].previousMeterPhoto, null);
+  assert.strictEqual(String(g.tnpdclBillId), String(T_OK));
   assert.ok(g.faces.length >= 1);
   err(await call(V.listEbBills, { groupBy: "site" }), 400, /groupBy must be "line"/);
   // ✅ NEW — period (bill month = month of billToDate): January 2027 → bill 2 (to 20 Jan 2027) current, bill 1 (to 02 Dec 2026) past
@@ -462,8 +477,8 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.deepStrictEqual([res.body.data.balanceRequest.totalAmount, res.body.data.balanceRequest.advancePaid, res.body.data.balanceRequest.balanceAmount], [50000, 10000, 40000]);
 });
 
-test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, License & EB to / cc", () => {
-  const { buildEbBillMailPayload } = require("../controllers/Admin/EbMasterController/ebBillMail");
+test("EB4 bill approved mail: payload (no CMD for Rental Manager), summary PDF only, License & EB to / cc", async () => {
+  const { buildEbBillMailPayload, loadBillPdf } = require("../controllers/Admin/EbMasterController/ebBillMail");
   const keys = ["EB_TO_EMAIL", "EB_CC_EMAIL", "LICENSE_TO_EMAIL", "LICENSE_CC_EMAIL", "T0_EMail", "CC_EMail"];
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   try {
@@ -489,27 +504,23 @@ test("EB4 bill approved mail: payload (no CMD for Rental Manager), meter photo, 
     assert.strictEqual(p.cc, undefined);
     assert.strictEqual(p.data.approvedByRole, "Rental Manager");
     assert.strictEqual(p.data.approvalRemark, "ok");
-    assert.strictEqual(p.data.bill.meterPhoto, "https://cdn/meter.jpg");
+    // the summary PDF goes, never the (old) meter photo; no fetched bill → no attachment
+    assert.strictEqual(p.data.bill.billPdf, null);
+    assert.ok(!JSON.stringify(p).includes("meter.jpg"));
+    const fetched = { _id: oid(), serviceConnectionNumber: "04123", periodKey: "2026-12", billAmount: 2500 };
+    await withStubs([[EbTnpdclBill, "findById", (id) => q(String(id) === String(fetched._id) ? fetched : null)]], async () => {
+      assert.strictEqual(await loadBillPdf(bill), null);
+      assert.strictEqual(await loadBillPdf({ ...bill, tnpdclBillId: oid() }), null);
+      const billPdf = await loadBillPdf({ ...bill, tnpdclBillId: fetched._id });
+      assert.strictEqual(billPdf.fileName, "EB_Bill_Summary_04123_2026-12.pdf");
+      assert.strictEqual(Buffer.from(billPdf.contentBase64, "base64").subarray(0, 5).toString(), "%PDF-");
+      assert.deepStrictEqual(buildEbBillMailPayload({ line, bill, billPdf }).data.bill.billPdf, billPdf);
+    });
+    await withStubs([[EbTnpdclBill, "findById", () => { throw new Error("db"); }]], async () =>
+      assert.strictEqual(await loadBillPdf({ ...bill, tnpdclBillId: fetched._id }), null)); // never blocks the mail
     assert.strictEqual(p.data.site.fullAddress, "2nd Avenue, Chennai, TN"); // ✅ no application address → face address
     assert.strictEqual(buildEbBillMailPayload({ line: { ...line, application: { applicantName: "Adinn", address: " arapalayam " } }, bill }).data.site.fullAddress, "arapalayam"); // ✅ NEW
     assert.strictEqual(p.data.bill.billFromDate, "15-10-2026");
-    // ✅ NEW — first bill of the line → no previous meter photo
-    assert.deepStrictEqual([p.data.bill.previousMeterPhoto, p.data.bill.previousBillFromDate], ["", ""]);
-    // later bill → the bill just before it (rejected skipped, later bills ignored)
-    const B0 = new mongoose.Types.ObjectId();
-    const withBills = {
-      ...line,
-      bills: [
-        { _id: oid(), billFromDate: new Date("2026-08-01"), billToDate: new Date("2026-08-31"), status: "Approved", meterPhoto: { filePath: "https://cdn/aug.jpg" } },
-        { _id: oid(), billFromDate: new Date("2026-09-01"), billToDate: new Date("2026-10-14"), status: "Approved", meterPhoto: { filePath: "https://cdn/sep.jpg" } },
-        { _id: oid(), billFromDate: new Date("2026-09-20"), billToDate: new Date("2026-10-10"), status: "Rejected", meterPhoto: { filePath: "https://cdn/rej.jpg" } },
-        { _id: oid(), billFromDate: new Date("2026-12-03"), billToDate: new Date("2026-12-31"), status: "Pending", meterPhoto: { filePath: "https://cdn/dec.jpg" } },
-        { _id: B0, ...bill },
-      ],
-    };
-    const pp = buildEbBillMailPayload({ line: withBills, bill: { _id: B0, ...bill } }).data.bill;
-    assert.deepStrictEqual([pp.meterPhoto, pp.previousMeterPhoto, pp.previousBillFromDate, pp.previousBillToDate],
-      ["https://cdn/meter.jpg", "https://cdn/sep.jpg", "01-09-2026", "14-10-2026"]);
     assert.strictEqual(p.data.connection.accountHolderName, "Adinn");
     assert.deepStrictEqual([p.data.connection.bankName, p.data.connection.accountNumber, p.data.connection.ifsc], ["SBI", "1234567890", "SBIN0001234"]);
     assert.ok(!/cmd/i.test(JSON.stringify(p.data)), "no CMD wording for a Rental Manager bill");

@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
-// ✅ NEW — "Adinn One View – EB Bill Details" summary PDF (no external library).
-// Used only when TNPDCL gives no original bill PDF. Every page says it is an
-// Adinn-generated summary and NOT an official TNPDCL invoice.
+// ✅ NEW — "EB Bill Details" summary PDF (no external library).
+// Downloaded when TNPDCL gives no original bill PDF; always the attachment of the EB bill approval mail. Every page says it is an
+// system-generated summary and NOT an official TNPDCL invoice.
 // Standard Helvetica fonts (WinAnsi): non-Latin text is replaced by "?", ₹ by "Rs.".
 // ─────────────────────────────────────────────────────────────
 
@@ -17,6 +17,9 @@ const ascii = (v) =>
     .replace(/[“”]/g, '"')
     .replace(/[^\x20-\x7E]/g, "?");
 const esc = (v) => ascii(v).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+
+/** "2026-12-16" → "16-12-2026" */
+const dmy = (iso) => String(iso).split("-").reverse().join("-");
 
 /** wrap text to roughly maxChars per line (Helvetica average width) */
 const wrap = (text, maxChars) => {
@@ -131,7 +134,7 @@ const buildPdf = (blocks, footer) => {
 };
 
 const DISCLAIMER =
-  "ADINN-GENERATED SUMMARY - NOT AN OFFICIAL TNPDCL INVOICE. Details were read from the TNPDCL bill-status website at the time shown below. Verify the amount and due date on the official TNPDCL website before payment.";
+  "SYSTEM-GENERATED SUMMARY - NOT AN OFFICIAL TNPDCL INVOICE. Details were read from the TNPDCL bill-status website at the time shown below. Verify the amount and due date on the official TNPDCL website before payment.";
 
 const inr = (n) => (n === null || n === undefined || n === "" ? "" : `Rs. ${Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const istStamp = (d) => {
@@ -145,14 +148,15 @@ const billSummaryPdf = (bill) => {
   const c = bill.consumer || {};
   const w = (bill.verification && bill.verification.warnings) || [];
   const blocks = [
-    { type: "title", text: "Adinn One View - EB Bill Details" },
+    { type: "title", text: "EB Bill Details" },
     { type: "note", text: DISCLAIMER },
     { type: "heading", text: "Current Bill" },
     { type: "row", label: "Bill Amount (payable)", value: inr(bill.billAmount), strong: true },
     { type: "row", label: "Bill Month / Year", value: [bill.billMonth, bill.billYear].filter(Boolean).join(" ") },
     { type: "row", label: "Bill Date", value: bill.billDate },
     { type: "row", label: "Due Date", value: bill.dueDateText },
-    { type: "row", label: "Billing Period", value: bill.billingPeriod },
+    { type: "row", label: "Billing Period", value: bill.billFromDate && bill.billToDate ? `${dmy(bill.billFromDate)} to ${dmy(bill.billToDate)}` : "" },
+    { type: "row", label: "Units", value: bill.units ?? "" },
     { type: "row", label: "Account Description", value: bill.accountDescription },
     { type: "row", label: "Description", value: bill.description },
     { type: "heading", text: "Consumer Details" },
@@ -172,7 +176,10 @@ const billSummaryPdf = (bill) => {
     { type: "row", label: "Fetched At", value: istStamp(bill.fetchedAt) },
     { type: "row", label: "Source", value: "TNPDCL bill-status website (user-assisted enquiry)" },
   ];
-  return buildPdf(blocks, "Adinn-generated summary - not an official TNPDCL invoice");
+  return buildPdf(blocks, "System-generated summary - not an official TNPDCL invoice");
 };
 
-module.exports = { buildPdf, billSummaryPdf, DISCLAIMER, ascii };
+/** EB_Bill_Summary_<service no>_<period>.pdf */
+const summaryFileName = (bill) => `EB_Bill_Summary_${String(bill.serviceConnectionNumber || "").replace(/\D/g, "")}_${bill.periodKey}.pdf`;
+
+module.exports = { buildPdf, billSummaryPdf, summaryFileName, DISCLAIMER, ascii };

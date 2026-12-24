@@ -45,6 +45,9 @@ const EbTnpdclBillSchema = new mongoose.Schema(
     billMonth: { type: String, default: "" },
     billYear: { type: String, default: "" },
     billDate: { type: String, default: "" }, // as shown by TNPDCL
+    billFromDate: { type: String, default: "" }, // YYYY-MM-DD, from the meter assessment dates
+    billToDate: { type: String, default: "" },
+    units: { type: Number, default: null },
     billAmount: { type: Number, required: true },
     amountSource: { type: String, default: "" }, // duesTotal | duesRow | duesLatestRow
     dueDateText: { type: String, default: "" }, // as shown by TNPDCL

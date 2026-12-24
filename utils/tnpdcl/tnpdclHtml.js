@@ -157,7 +157,12 @@ const amountOf = (v) => {
   const n = Number(m[0]);
   return /\bcr\b/i.test(s) ? -Math.abs(n) : n;
 };
-const findCol = (header, res) => header.findIndex((h) => res.some((re) => re.test(h)));
+/** "15-12-2026", "15/12/2026", "15-DEC-2026", "2026-12-15" (a time may follow); "12" or "2026" is not a date */
+const isDateText = (v) => /^\s*(\d{1,2}[-/. ](\d{1,2}|[A-Za-z]{3,9})[-/. ]\d{2,4}|\d{4}-\d{1,2}-\d{1,2})\b/.test(String(v || ""));
+/** the matching header cell with the shortest text: the live page's first cell also carries the table title
+ *  ("... not paid with in due date ..."), which must not win over the real "Due Date**" column */
+const findCol = (header, res) =>
+  header.reduce((best, h, i) => (res.some((re) => re.test(h)) && (best < 0 || h.length < header[best].length) ? i : best), -1);
 
 /**
  * "Dues To Be Paid Details": rows by header, the total row (if any) and the payable amount.
@@ -175,16 +180,23 @@ const parseDues = (html) => {
   const col = {
     billMonth: findCol(header, [/bill\s*month|^month$/i]),
     billYear: findCol(header, [/bill\s*year|^year$/i]),
-    accountDescription: findCol(header, [/account\s*desc/i]),
+    accountDescription: findCol(header, [/acc(oun)?t\.?\s*desc/i]),
     amount: findCol(header, [/current\s*bill\s*amount|bill\s*amount|amount/i]),
     dueDate: findCol(header, [/due\s*date/i]),
     billDate: findCol(header, [/bill\s*date|assessment\s*date/i]),
     description: findCol(header, [/^description$|^desc/i]),
   };
   const cell = (r, i) => (i >= 0 && i < r.length ? r[i] : "");
+  // the due date must be a date. When the columns are shifted, the row's only date is used if "Due Date" is the only date column
+  const dueDateOf = (r) => {
+    if (isDateText(cell(r, col.dueDate))) return cell(r, col.dueDate);
+    const dates = r.filter(isDateText);
+    const onlyDueColumn = col.dueDate >= 0 && header.filter((h) => /date/i.test(h)).length === 1;
+    return onlyDueColumn && dates.length === 1 ? dates[0] : "";
+  };
   for (const r of rows.slice(hi + 1)) {
     const joined = r.join(" ");
-    if (/^\s*(grand\s*)?total\b/i.test(r[0] || "") || (/\btotal\b/i.test(joined) && !cell(r, col.dueDate))) {
+    if (/^\s*(grand\s*)?total\b/i.test(r[0] || "") || r.some((c) => /^(grand\s*)?total\s*:?$/i.test(c)) || (/\btotal\b/i.test(joined) && !cell(r, col.dueDate))) {
       const amounts = r.map(amountOf).filter((n) => n !== null);
       result.totalRow = { amount: col.amount >= 0 && amountOf(cell(r, col.amount)) !== null ? amountOf(cell(r, col.amount)) : amounts.length ? amounts[amounts.length - 1] : null, raw: r };
       continue;
@@ -196,7 +208,7 @@ const parseDues = (html) => {
       accountDescription: cell(r, col.accountDescription),
       amount: amountOf(cell(r, col.amount)),
       amountText: cell(r, col.amount),
-      dueDate: cell(r, col.dueDate),
+      dueDate: dueDateOf(r),
       billDate: cell(r, col.billDate),
       description: cell(r, col.description),
     });
@@ -240,6 +252,48 @@ const parseConsumption = (html) => {
     }));
   const latest = entries.slice().sort((a, b) => periodRank(b) - periodRank(a))[0] || null;
   return { found: true, latest };
+};
+
+/** "05/01/2027" / "05-01-2027" → "2027-01-05"; anything else → "" */
+const isoOf = (v) => {
+  const m = /^\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/.exec(String(v || ""));
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : "";
+};
+const nextDay = (iso) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+
+/**
+ * Meter assessments of the live "Consumption Charges & Collection Details" table, newest first.
+ * The table is found by its sub-header row (Date | Entry Date | … in Units | … | Due Date | …); a data row
+ * is read only when it has the same number of cells as that header.
+ */
+const parseAssessments = (html) => {
+  const rows = rowsOf(stripNoise(html));
+  const hi = rows.findIndex((r) => r.some((c) => /^entry\s*date$/i.test(c)) && r.some((c) => /in\s*units/i.test(c)));
+  if (hi < 0) return [];
+  const header = rows[hi];
+  const at = (re) => header.findIndex((h) => re.test(h));
+  const col = { date: at(/^(assessment\s*)?date$/i), units: at(/in\s*units/i), payable: at(/amount\s*to\s*be\s*paid/i), dueDate: at(/^due\s*date/i) };
+  if (col.date < 0 || col.date > at(/^entry\s*date$/i)) return []; // the receipt's "Date" is not the assessment date
+  return rows
+    .slice(hi + 1)
+    .filter((r) => r.length === header.length && isoOf(r[col.date]))
+    .map((r) => ({
+      date: isoOf(r[col.date]),
+      units: amountOf(r[col.units]),
+      payable: col.payable < 0 ? null : amountOf(r[col.payable]),
+      dueDate: col.dueDate < 0 ? "" : isoOf(r[col.dueDate]),
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+};
+
+/** the assessment of the current bill (same due date) + its period: day after the previous assessment → assessment date */
+const currentAssessment = (assessments, dueDate) => {
+  const due = isoOf(dueDate);
+  const i = due ? assessments.findIndex((a) => a.dueDate === due) : -1;
+  if (i < 0) return null;
+  const cur = assessments[i];
+  const prev = assessments.slice(i + 1).find((a) => a.date < cur.date);
+  return { billDate: cur.date, from: prev ? nextDay(prev.date) : "", to: prev ? cur.date : "", units: cur.units };
 };
 
 /**
@@ -299,7 +353,10 @@ const parseBillResponse = (html, baseUrl) => {
   const stillForm = /name="serviceno"/i.test(String(html || "")) && !consumer.name && !dues.found;
   const fail = (code, message) => ({ ok: false, code, message, consumer, dues, consumption, pdfLinks: [] });
 
-  if (msg.code) return fail(msg.code, msg.message);
+  // a page that shows consumer / dues data is a result page: words like "session expired" in its scripts or
+  // hidden dialogs are not errors
+  const hasData = !!consumer.name || dues.rows.length > 0;
+  if (msg.code && !hasData) return fail(msg.code, msg.message);
   if (stillForm) return fail("INVALID_CAPTCHA_OR_INPUT", msg.message || "The website returned the enquiry form again (CAPTCHA or details not accepted)");
   if (!consumer.name && !consumer.serviceNumber && !dues.found) return fail("UNEXPECTED_HTML", "Consumer details were not found in the website response");
   if (!dues.found || (!dues.rows.length && !dues.totalRow)) return fail("NO_CURRENT_BILL", "No current bill (Dues To Be Paid Details) was found");
@@ -325,6 +382,8 @@ const parseBillResponse = (html, baseUrl) => {
   const due = latestRow ? latestRow.dueDate : "";
   if (!due) warnings.push("Due date not found on the website response");
 
+  const assessed = currentAssessment(parseAssessments(html), due);
+
   // cross-check with the latest billing entry (never summed)
   const lc = consumption.latest;
   if (lc && lc.finalAmount !== null && latestRow && latestRow.amount !== null && Math.abs(lc.finalAmount - latestRow.amount) > 0.5) {
@@ -343,7 +402,10 @@ const parseBillResponse = (html, baseUrl) => {
     currentBill: {
       billMonth: latestRow ? latestRow.billMonth : "",
       billYear: latestRow ? latestRow.billYear : "",
-      billDate: (latestRow && latestRow.billDate) || (lc && periodRank(lc) === periodRank(latestRow || {}) ? lc.billDate : "") || "",
+      billDate: (assessed && assessed.billDate.split("-").reverse().join("-")) || (latestRow && latestRow.billDate) || (lc && periodRank(lc) === periodRank(latestRow || {}) ? lc.billDate : "") || "",
+      billFromDate: assessed ? assessed.from : "", // YYYY-MM-DD; "" when TNPDCL shows no previous assessment
+      billToDate: assessed ? assessed.to : "",
+      units: assessed ? assessed.units : null,
       billAmount,
       dueDate: due,
       accountDescription: latestRow ? latestRow.accountDescription : "",
@@ -359,6 +421,6 @@ const parseBillResponse = (html, baseUrl) => {
 };
 
 module.exports = {
-  decode, textOf, extractViewState, extractForm, rowsOf, tokensOf, parseConsumer, parseDues, parseConsumption,
+  parseAssessments, sectionOf, decode, textOf, extractViewState, extractForm, rowsOf, tokensOf, parseConsumer, parseDues, parseConsumption,
   classifyMessages, pdfLinksOf, parseBillResponse, monthNumber, amountOf, periodRank,
 };

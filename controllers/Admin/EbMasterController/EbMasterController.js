@@ -8,7 +8,7 @@
 //   6  POST /admin/eb-balance-request        userType 7  dynamic items + one payee
 //   7  POST /admin/eb-balance-approval       Rental Manager (2) → CMD (3) (→ mail on CMD approve, overall)
 //   8  POST /admin/eb-connection             userType 7  SC No / Meter / Bank → Active
-//   9  POST /admin/eb-bill                   userType 7  bill create / edit (period, units, amount, meter photo)
+//   9  POST /admin/eb-bill                   userType 7  bill create / edit (period, units, amount, fetched TNPDCL bill)
 //  10  POST /admin/eb-bill-approval          < 5000 Rental Manager (2) / ≥ 5000 CMD (3)
 // ─────────────────────────────────────────────────────────────
 const mongoose = require("mongoose");
@@ -17,6 +17,7 @@ const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/Med
 const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
+const { EbTnpdclBill } = require("../../../models/Admin/EbMasterSchema/EbTnpdclSchema");
 const { sendEbCmdMail } = require("./ebCmdMail");
 const { sendEbBillMail } = require("./ebBillMail");
 const { notifyEbChat } = require("./ebChat"); // ✅ NEW — Google Chat (EB space)
@@ -93,7 +94,8 @@ const toBillResponse = (bill, line) => {
     billDays: b.billDays || 0,
     units: b.units || 0,
     amount: b.amount || 0,
-    meterPhoto: H.plainFile(b.meterPhoto),
+    tnpdclBillId: b.tnpdclBillId || null, // PDF: GET /admin/eb/tnpdcl/bills/:billId/pdf
+    meterPhoto: H.plainFile(b.meterPhoto), // older bills only
     remark: b.remark || "",
     approvalRole: b.approvalRole,
     approvalRoleName: E.ROLE_NAMES[b.approvalRole] || "",
@@ -714,6 +716,19 @@ const overlapOf = (bills, from, to, exceptId) =>
   );
 const billSentMessage = (role, resubmitted) => `EB bill ${resubmitted ? "resubmitted" : "sent"} to ${E.ROLE_NAMES[role]} for approval`;
 
+/** the fetched TNPDCL bill this EB bill was filled from (must be of the same service number); not sent → undefined */
+const readTnpdclBillId = async (body, line) => {
+  if (!isSent(body.tnpdclBillId)) return undefined;
+  if (!isId(body.tnpdclBillId)) throw badRequest("tnpdclBillId is not valid");
+  const fetched = await EbTnpdclBill.findById(body.tnpdclBillId).select("serviceConnectionNumber").lean();
+  if (!fetched) throw badRequest("The fetched TNPDCL bill was not found — get the bill again");
+  const digits = (s) => String(s || "").replace(/\D/g, "");
+  if (digits(fetched.serviceConnectionNumber) !== digits(line.connection?.serviceConnectionNumber)) {
+    throw badRequest("The fetched TNPDCL bill is of another service connection number");
+  }
+  return String(fetched._id);
+};
+
 const saveEbBill = async (req, res) => {
   try {
     requireEb(req);
@@ -737,7 +752,8 @@ const saveEbBill = async (req, res) => {
     const to = H.readDate(body, "billToDate");
     const units = isSent(body.units) ? E.readPositive(body.units, "units") : undefined;
     const amount = isSent(body.amount) ? E.readPositive(body.amount, "amount") : undefined;
-    const meterPhoto = E.fileFromReq(req, "meterPhoto");
+    const meterPhoto = E.fileFromReq(req, "meterPhoto"); // optional: only an older app version still sends it
+    const tnpdclBillId = await readTnpdclBillId(body, doc);
     const remark = H.readText(body, "remark");
     const bills = plainList(doc.bills);
 
@@ -770,6 +786,10 @@ const saveEbBill = async (req, res) => {
         bill.meterPhoto = meterPhoto;
         changedFields.push("meterPhoto");
       }
+      if (tnpdclBillId && !sameText(tnpdclBillId, bill.tnpdclBillId)) {
+        bill.tnpdclBillId = tnpdclBillId;
+        changedFields.push("tnpdclBillId");
+      }
       if (!changedFields.length && bill.status === "Pending") {
         return successResponse(res, "No changes to update", { ...toBillResponse(bill, doc), changedFields: [] }, 200);
       }
@@ -792,7 +812,6 @@ const saveEbBill = async (req, res) => {
     noFutureBillDate(to); // ✅ NEW
     if (units === undefined) throw badRequest("units must be greater than 0");
     if (amount === undefined) throw badRequest("amount must be greater than 0");
-    if (!meterPhoto) throw badRequest("meterPhoto is required");
     const clash = overlapOf(bills, from, to);
     if (clash) throw badRequest(`Bill period overlaps an existing bill (${fmtIso(clash.billFromDate)} to ${fmtIso(clash.billToDate)})`);
     const approvalRole = E.billApprovalRole(amount);
@@ -803,7 +822,8 @@ const saveEbBill = async (req, res) => {
       billDays: E.billDaysOf(from, to),
       units,
       amount,
-      meterPhoto,
+      tnpdclBillId: tnpdclBillId || null,
+      meterPhoto: meterPhoto || null,
       remark: remark || "",
       approvalRole,
       ...E.newBlock(user, now, approvalRole),

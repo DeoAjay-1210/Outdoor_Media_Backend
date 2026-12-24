@@ -5,7 +5,7 @@
 //   POST /admin/eb/tnpdcl/fetch-bill       → submit + parse → stored bill (structured JSON)
 //   GET  /admin/eb/tnpdcl/bills            → fetched bills (history; ?serviceConnectionNumber=)
 //   GET  /admin/eb/tnpdcl/bills/:billId    → one stored bill
-//   GET  /admin/eb/tnpdcl/bills/:billId/pdf → original TNPDCL PDF, else an Adinn-labelled summary PDF
+//   GET  /admin/eb/tnpdcl/bills/:billId/pdf → original TNPDCL PDF, else a system-generated summary PDF
 // Website calls run only when TNPDCL_BILL_FETCH_ENABLED=true (awaiting TNPDCL authorization).
 // No CAPTCHA solving, no scheduled / bulk requests. Cookies + ViewState stay on the server.
 // ─────────────────────────────────────────────────────────────
@@ -17,7 +17,8 @@ const EbMaster = require("../../../models/Admin/EbMasterSchema/EbMasterSchema");
 const client = require("../../../utils/tnpdcl/tnpdclClient");
 const P = require("../../../utils/tnpdcl/tnpdclHtml");
 const store = require("../../../utils/tnpdcl/tnpdclEnquiryStore");
-const { billSummaryPdf } = require("../../../utils/tnpdcl/summaryPdf");
+const { billSummaryPdf, summaryFileName } = require("../../../utils/tnpdcl/summaryPdf");
+const { logUnreadReply } = require("../../../utils/tnpdcl/tnpdclDebugLog");
 
 // Rental Executive, Rental Manager, CMD, Admin, License & EB Executive
 const ALLOWED_ROLES = [1, 2, 3, 6, 7];
@@ -116,6 +117,9 @@ const toBillResponse = (b) => ({
     billMonth: b.billMonth || "",
     billYear: b.billYear || "",
     billDate: b.billDate || "",
+    billFromDate: b.billFromDate || "",
+    billToDate: b.billToDate || "",
+    units: b.units ?? null,
     billAmount: b.billAmount,
     dueDate: b.dueDateText || "",
     accountDescription: b.accountDescription || "",
@@ -125,7 +129,7 @@ const toBillResponse = (b) => ({
   },
   verification: { status: b.verification?.status || "verified", warnings: b.verification?.warnings || [] },
   duesRows: b.duesRows || [],
-  pdf: { kind: b.pdf?.kind || "none", available: true, label: b.pdf?.kind === "original" ? "TNPDCL bill PDF" : "Adinn bill summary PDF (not an official TNPDCL invoice)" },
+  pdf: { kind: b.pdf?.kind || "none", available: true, label: b.pdf?.kind === "original" ? "TNPDCL bill PDF" : "Bill summary PDF (not an official TNPDCL invoice)" },
   fetchCount: b.fetchCount || 1,
   fetchedAt: b.fetchedAt,
   fetchedBy: b.fetchedBy || "",
@@ -192,6 +196,7 @@ const fetchBill = async (req, res) => {
     const { html, url } = await deps.client.submitEnquiry(enquiry.session, { serviceNumber, mobile, captcha }, deps.fetchImpl);
     const parsed = P.parseBillResponse(html, url);
     if (!parsed.ok) {
+      logUnreadReply(parsed.code, html); // only with TNPDCL_DEBUG_LOG=true; masked
       const [message, status] = ERROR_TEXT[parsed.code] || ERROR_TEXT.UNEXPECTED_HTML;
       // the used CAPTCHA is spent: give a fresh one on the same session so the user can retry
       if (RETRY_WITH_NEW_CAPTCHA.has(parsed.code)) {
@@ -206,6 +211,8 @@ const fetchBill = async (req, res) => {
       return fail(res, parsed.code || "UNEXPECTED_HTML", message, status);
     }
     store.remove(enquiry.id); // one successful enquiry per CAPTCHA
+    if (!parsed.currentBill.dueDate) logUnreadReply("DUE_DATE_NOT_FOUND", html);
+    else if (!parsed.currentBill.billToDate) logUnreadReply("BILL_PERIOD_NOT_FOUND", html);
 
     // original PDF, only when the result page links one on the TNPDCL host
     let pdf = null;
@@ -253,6 +260,9 @@ const saveBill = async ({ serviceNumber, mobile, parsed, pdf, user }) => {
     billMonth: cb.billMonth,
     billYear: cb.billYear,
     billDate: cb.billDate,
+    billFromDate: cb.billFromDate,
+    billToDate: cb.billToDate,
+    units: cb.units,
     billAmount: cb.billAmount,
     amountSource: cb.amountSource,
     dueDateText: cb.dueDate,
@@ -317,10 +327,10 @@ const billPdf = async (req, res) => {
     if (!b) return fail(res, "NOT_FOUND", "Bill not found", 404);
     const original = b.pdf?.kind === "original" && b.pdf?.data;
     const buf = original ? Buffer.from(b.pdf.data.buffer || b.pdf.data) : billSummaryPdf(b);
-    const name = `${original ? "TNPDCL_Bill" : "Adinn_EB_Bill_Summary"}_${digits(b.serviceConnectionNumber)}_${b.periodKey}.pdf`;
+    const name = original ? `TNPDCL_Bill_${digits(b.serviceConnectionNumber)}_${b.periodKey}.pdf` : summaryFileName(b);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
-    res.setHeader("X-Bill-Pdf-Kind", original ? "original" : "adinn-summary");
+    res.setHeader("X-Bill-Pdf-Kind", original ? "original" : "summary");
     res.setHeader("Access-Control-Expose-Headers", "Content-Disposition, X-Bill-Pdf-Kind");
     res.setHeader("Cache-Control", "private, no-store");
     return res.status(200).send(buf);

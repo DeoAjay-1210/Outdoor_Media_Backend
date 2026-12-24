@@ -201,6 +201,7 @@ const EbMasterSchema = new mongoose.Schema(
         {
           serviceConnectionNumber: { type: String, trim: true, default: "" },
           meterNumber: { type: String, trim: true, default: "" },
+          registeredMobileNumber: { type: String, trim: true, default: "" }, // registered with TNPDCL — used to fetch the EB bill
           accountHolderName: { type: String, trim: true, default: "" },
           bankName: { type: String, trim: true, default: "" },
           accountNumber: { type: String, trim: true, default: "" },
@@ -228,7 +229,8 @@ const EbMasterSchema = new mongoose.Schema(
             billDays: { type: Number, default: 0 },
             units: { type: Number, default: 0 },
             amount: { type: Number, default: 0 },
-            meterPhoto: { type: fileSchema, default: null }, // image
+            tnpdclBillId: { type: ObjectId, ref: "EbTnpdclBill", default: null }, // fetched TNPDCL bill: its summary PDF goes with the approval mail
+            meterPhoto: { type: fileSchema, default: null }, // image of older bills; no longer asked for
             remark: { type: String, trim: true, default: "" },
             approvalRole: { type: Number, enum: [2, 3], required: true }, // 2 Rental Manager / 3 CMD
             ...approvalFields(),

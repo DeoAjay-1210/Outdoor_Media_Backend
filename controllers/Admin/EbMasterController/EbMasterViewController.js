@@ -11,7 +11,6 @@ const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
 const { toEbResponse, toBillResponse } = require("./EbMasterController");
-const { previousBillOf } = require("./ebBillMail"); // ✅ NEW — previous meter photo for the approvers
 
 const { badRequest, notFound, isId, isSent, escapeRegex, round2 } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
@@ -414,16 +413,6 @@ const sendBillGroups = async (res, rows, lines, summary, pageNumber, count) => {
     list: await withBillFaces(groups.slice((pageNumber - 1) * count, pageNumber * count), lines),
   }, 200);
 };
-// ✅ NEW — the line's previous bill (before this one, not rejected): its meter photo + period, for RM / CMD
-const withPreviousMeter = (row, line, bill) => {
-  const prev = previousBillOf(line, bill);
-  return {
-    ...row,
-    previousMeterPhoto: prev ? H.plainFile(prev.meterPhoto) : null,
-    previousBillFromDate: prev?.billFromDate || null,
-    previousBillToDate: prev?.billToDate || null,
-  };
-};
 const listEbBills = async (req, res) => {
   try {
     const body = { ...(req.query || {}), ...(req.body || {}) };
@@ -470,7 +459,7 @@ const listEbBills = async (req, res) => {
 
     const lines = await EbMaster.find(filter).lean();
     let rows = [];
-    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(withPreviousMeter(toBillResponse(b, l), l, b))));
+    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(toBillResponse(b, l))));
     if (status) rows = rows.filter((b) => b.status === status);
     if (approvalRole) rows = rows.filter((b) => Number(b.approvalRole) === approvalRole);
     // date range → bills whose period overlaps it

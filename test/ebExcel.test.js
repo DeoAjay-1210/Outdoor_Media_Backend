@@ -22,8 +22,8 @@ const LINES = [
   { _id: "l2", entryType: 1, mediaName: "Anna Nagar", faces: [{ mediaCode: "ADINCHN0003" }], application: { applicantName: "Kumar" }, bills: [] },
 ];
 
-test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month-wise with month names + meter URL", () => {
-  const { details, bills, meterCol } = X.buildEbExcelRows(LINES, { fromMonth: "2026-10", toMonth: "2026-11" });
+test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month-wise with month names", () => {
+  const { details, bills } = X.buildEbExcelRows(LINES, { fromMonth: "2026-10", toMonth: "2026-11" });
   assert.strictEqual(details.length, 2);
   const parrys = details.find((r) => r[1] === "Parrys Junction");
   assert.strictEqual(parrys[10], "Commercial Supply");
@@ -44,13 +44,13 @@ test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month
   assert.deepStrictEqual(details.map((r) => r[0]), [1, 2]);
   assert.deepStrictEqual(bills.map((r) => [r[1], r[10], r[12]]), [["October 2026", 2500, "Approved"], ["November 2026", 3600, "Pending"]]);
   assert.strictEqual(bills[0][6], "01 Oct 2026");
-  assert.strictEqual(bills[0][meterCol], "https://files.example/eb/oct.jpg");
+  assert.strictEqual(bills[0].length, 17); // ends with Remark, no meter photo URL
   assert.strictEqual(bills[0][13], "02 Nov 2026, 02:00 PM");
   // no months → all bills
   assert.strictEqual(X.buildEbExcelRows(LINES).bills.length, 3);
 });
 
-test("X2 download: xlsx with 2 sheets, total row, meter link; bad month → 400", async () => {
+test("X2 download: xlsx with 2 sheets, total row, no meter photo; bad month → 400", async () => {
   const realFind = EbMaster.find;
   EbMaster.find = () => ({ lean: async () => LINES });
   try {
@@ -72,7 +72,8 @@ test("X2 download: xlsx with 2 sheets, total row, meter link; bad month → 400"
     assert.strictEqual(rows[8][0], "🗓️ NOVEMBER 2026");
     assert.strictEqual(rows[12][0], "🗓️ DECEMBER 2026");
     assert.deepStrictEqual([rows[16][0], rows[16][9], rows[16][10]], ["GRAND TOTAL (3 bills)", 305, 7000]);
-    assert.strictEqual(ws["R6"].l.Target, "https://files.example/eb/oct.jpg");
+    assert.strictEqual(rows[3].at(-1), "Remark");
+    assert.ok(!/meter photo|files\.example/i.test(JSON.stringify(rows)));
     assert.strictEqual(ws["K6"].z, "₹ #,##,##0");
     const d = XLSX.utils.sheet_to_json(wb.Sheets["EB Details"], { header: 1, defval: "" });
     assert.strictEqual(d[0][0], "EB REPORT - EB DETAILS");

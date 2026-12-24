@@ -99,13 +99,23 @@ const openSession = async (fetchImpl) => {
   return session;
 };
 
+/** image type from the first bytes ("" = not an image): the live website sends the CAPTCHA without a Content-Type */
+const imageMimeOf = (buf) => {
+  const hex = buf.subarray(0, 4).toString("hex");
+  if (hex.startsWith("ffd8ff")) return "image/jpeg";
+  if (hex === "89504e47") return "image/png";
+  if (hex === "47494638") return "image/gif";
+  return "";
+};
+
 /** Request 2: a fresh CAPTCHA image of the same session → { mime, base64 } */
 const fetchCaptcha = async (session, fetchImpl) => {
   const u = new URL(session.captchaUrl);
   u.searchParams.set("_", String(Date.now())); // no cached image
   const { res } = await request(session, u.toString(), { method: "GET", headers: { Accept: "image/*" } }, fetchImpl);
-  const mime = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const sent = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   const buf = await readCapped(res, MAX_CAPTCHA_BYTES, "CAPTCHA_UNAVAILABLE");
+  const mime = sent || imageMimeOf(buf);
   if (!mime.startsWith("image/") || !buf.length) throw new TnpdclError("CAPTCHA_UNAVAILABLE", "The CAPTCHA image could not be loaded");
   return { mime, base64: buf.toString("base64") };
 };

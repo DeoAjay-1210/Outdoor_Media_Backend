@@ -170,7 +170,7 @@ test("TN9 enquiry store: owner only, expires after TTL; rate limit window", () =
 });
 
 // ── PDF ──
-test("TN10 summary PDF: valid structure, labelled as Adinn summary (not an official TNPDCL invoice)", () => {
+test("TN10 summary PDF: valid structure, labelled as a system summary, no company name (not an official TNPDCL invoice)", () => {
   const pdf = billSummaryPdf({
     serviceConnectionNumber: "09101123456", billAmount: 4250, billMonth: "NOV", billYear: "2026", dueDateText: "15-12-2026",
     consumer: { name: "ADINN (தமிழ்)" }, verification: { status: "warning", warnings: ["Check arrears"] }, fetchedAt: new Date("2026-12-24T05:00:00Z"),
@@ -305,4 +305,88 @@ test("TN14 validation helpers and due-date formats", () => {
   assert.strictEqual(T.captchaOf("ab#1"), "");
   assert.deepStrictEqual(["15-12-2026", "15/12/2026", "15-DEC-2026", "2026-12-15"].map((x) => T.parseDay(x).toISOString().slice(0, 10)), Array(4).fill("2026-12-15"));
   assert.strictEqual(T.periodKeyOf({ billMonth: "NOV", billYear: "2026" }), "2026-11");
+});
+
+test("CAPTCHA without a Content-Type (as the live website sends it): JPEG accepted, HTML refused", async () => {
+  const captchaClient = require("../utils/tnpdcl/tnpdclClient");
+  const session = { cookies: {}, captchaUrl: "https://www.tnebltd.gov.in/BillStatus/captcha.jpg" };
+  const reply = (buf) => async () => new Response(buf, { status: 200 });
+  const ok = await captchaClient.fetchCaptcha(session, reply(Buffer.from("ffd8ffe000104a46", "hex")));
+  assert.strictEqual(ok.mime, "image/jpeg");
+  await assert.rejects(captchaClient.fetchCaptcha(session, reply(Buffer.from("<html></html>"))), { code: "CAPTCHA_UNAVAILABLE" });
+});
+
+test("a result page whose scripts / hidden dialog mention an expired session is still a bill; without data it is an error", () => {
+  const html = require("fs").readFileSync(require("path").join(__dirname, "fixtures/tnpdcl_result.html"), "utf8");
+  const base = "https://www.tnebltd.gov.in/BillStatus/billstatus.xhtml";
+  const noise = "<script>function idle(){alert('Session expired');}</script><div class=\"ui-message\">Your view expired</div>";
+  const parser = require("../utils/tnpdcl/tnpdclHtml");
+  const parsed = parser.parseBillResponse(html.replace("</body>", noise + "</body>"), base);
+  assert.strictEqual(parsed.ok, true, parsed.code);
+  assert.strictEqual(parsed.currentBill.billAmount, 4250);
+  assert.strictEqual(parser.parseBillResponse("<html><body>" + noise + "</body></html>", base).code, "SESSION_EXPIRED");
+});
+
+test("debug outline keeps labels and masks consumer data", () => {
+  const html = require("fs").readFileSync(require("path").join(__dirname, "fixtures/tnpdcl_result.html"), "utf8");
+  const text = JSON.stringify(require("../utils/tnpdcl/tnpdclDebugLog").outlineOf(html));
+  assert.match(text, /Consumer Name/);
+  assert.match(text, /Bill Month/);
+  assert.doesNotMatch(text, /ADINN|ANNA|SALAI|MTR|0912345|4,250/);
+});
+
+test("due date: a month number is never shown as the due date; a shifted row's only date is used", () => {
+  const parser = require("../utils/tnpdcl/tnpdclHtml");
+  const page = (row) => "<h3>Dues To Be Paid Details</h3><table><tr><th>Due Date</th><th>Bill Month</th><th>Bill Year</th><th>Amount</th></tr><tr>" + row.map((c) => "<td>" + c + "</td>").join("") + "</tr></table>";
+  assert.strictEqual(parser.parseDues(page(["12", "12", "2026", "296"])).rows[0].dueDate, "");
+  assert.strictEqual(parser.parseDues(page(["12", "12", "2026", "296", "05/01/2027"])).rows[0].dueDate, "05/01/2027");
+  assert.strictEqual(parser.parseDues(page(["05-JAN-2027", "12", "2026", "296"])).rows[0].dueDate, "05-JAN-2027");
+  const parsed = parser.parseBillResponse(page(["12", "12", "2026", "296"]), "https://www.tnebltd.gov.in/");
+  assert.strictEqual(parsed.verification.status, "warning");
+});
+
+test("live dues table: title mentions 'due date', Due Date**, Acct.Description, Total row with PAY ONLINE", () => {
+  const parser = require("../utils/tnpdcl/tnpdclHtml");
+  const title = "Dues To Be Paid Details<br>(If Dues are not paid with in due date, service is liable for Disconnection)";
+  const head = "<th>Bill Month</th><th>Bill Year</th><th>Acct.Description</th><th>Amount</th><th>Due Date**</th><th>Description</th>";
+  const body =
+    "<tr><td>12</td><td>2026</td><td>23100-Cc Charges</td><td>296</td><td>05-01-2027</td><td>CC CHARGES</td></tr>" +
+    "<tr><td></td><td></td><td>Total:</td><td>296</td><td colspan=2><a href='#'>PAY ONLINE</a></td></tr>" +
+    "<tr><td colspan=6>Belated Payment Surcharge: Surcharge @ 1.5% per month</td></tr>";
+  const layouts = {
+    titleRow: "<table><tr><td colspan=6>" + title + "</td></tr><tr>" + head + "</tr>" + body + "</table>",
+    nested: "<table><tr><td>" + title + "<table><tr>" + head + "</tr>" + body + "</table></td></tr></table>",
+    thead: "<table><thead><tr><th colspan=6>" + title + "</th></tr><tr>" + head + "</tr></thead>" + body + "</table>",
+  };
+  for (const [name, html] of Object.entries(layouts)) {
+    const r = parser.parseBillResponse(html, "https://www.tnebltd.gov.in/");
+    assert.strictEqual(r.ok, true, name + " " + r.code);
+    assert.strictEqual(r.currentBill.dueDate, "05-01-2027", name);
+    assert.strictEqual(r.currentBill.billMonth, "12", name);
+    assert.strictEqual(r.currentBill.accountDescription, "23100-Cc Charges", name);
+    assert.deepStrictEqual([r.currentBill.billAmount, r.currentBill.amountSource, r.dues.rows.length], [296, "duesTotal", 1], name);
+    assert.deepStrictEqual(r.verification.warnings, [], name);
+  }
+});
+
+test("live consumption table: bill date, billing period and units of the bill with the same due date", () => {
+  const parser = require("../utils/tnpdcl/tnpdclHtml");
+  const row = (cells) => "<tr>" + cells.map((c) => "<td>" + c + "</td>").join("") + "</tr>";
+  const dues = "<h3>Dues To Be Paid Details</h3><table>" + row(["Bill Month", "Bill Year", "Acct.Description", "Amount", "Due Date**", "Description"]) + row(["12", "2026", "Cc", "296", "05-01-2027", "CC CHARGES"]) + "</table>";
+  const sub = ["Date", "Entry Date", "Status", "Reading", "KVAH", "Recorded Demand", "Power Factor", "in Units", "CC Charges", "E. Tax", "FC", "Excess Demand", "PF Pen", "Other Charges", "14=9+..+13", "Advance Amount Paid", "Adjustment", "Amount To Be paid", "Due Date", "Amount Paid", "Receipt No", "Date"];
+  const data = (date, units, due, receiptDate) => [date, date, "Normal", "12345", "", ".5", "", units, "296.0", "0", "0", "0", "0", "0", "296", "0", "0", "296", due, "0", "", receiptDate];
+  const table = (rows) => "<p>(Current Consumption Charges) note</p>" + dues + "<h3>Consumption Charges and Collection Details</h3><table>" + row(["Assessment", "Consumption Reading", "Consumption"]) + row(sub) + row(sub.map((_, i) => String(i + 1))) + rows.map(row).join("") + "</table>";
+  const read = (rows) => parser.parseBillResponse(table(rows), "https://www.tnebltd.gov.in/").currentBill;
+
+  const b = read([data("16/12/2026", "210", "05/01/2027", ""), data("15/10/2026", "180", "04/11/2026", "01/11/2026")]);
+  assert.deepStrictEqual([b.billDate, b.billFromDate, b.billToDate, b.units, b.dueDate], ["16-12-2026", "2026-10-16", "2026-12-16", 210, "05-01-2027"]);
+  const first = read([data("16/12/2026", "210", "05/01/2027", "")]); // no earlier assessment: no invented period
+  assert.deepStrictEqual([first.billDate, first.billFromDate, first.billToDate], ["16-12-2026", "", ""]);
+  const other = read([data("15/10/2026", "180", "04/11/2026", "")]); // another bill's row is never used
+  assert.deepStrictEqual([other.billDate, other.billToDate, other.units], ["", "", null]);
+});
+
+test("summary PDF shows bill date, billing period and units", () => {
+  const pdf = require("../utils/tnpdcl/summaryPdf").billSummaryPdf({ billAmount: 296, billDate: "16-12-2026", billFromDate: "2026-10-16", billToDate: "2026-12-16", units: 210, dueDateText: "05-01-2027", consumer: {}, duesRows: [] }).toString("latin1");
+  for (const x of ["16-10-2026 to 16-12-2026", "(210)", "05-01-2027"]) assert.ok(pdf.includes(x), x);
 });
