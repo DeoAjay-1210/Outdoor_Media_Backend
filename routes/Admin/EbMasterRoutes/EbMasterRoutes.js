@@ -11,6 +11,8 @@ const authProtect = require("../../../middleware/authMiddleware");
 // ✅ NEW — every EB Master API needs the "eb" permission (User Access Management)
 const { requirePermission } = require("../../../middleware/permissionMiddleware");
 const protect = [authProtect, requirePermission("eb", "You do not have EB Master access")];
+// ✅ NEW — create / edit / approve need full access ("View only" users can only read)
+const write = [...protect, requirePermission("eb.full", "EB Master is view only for you")];
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const C = require("../../../controllers/Admin/EbMasterController/EbMasterController");
 const V = require("../../../controllers/Admin/EbMasterController/EbMasterViewController");
@@ -27,21 +29,21 @@ const withFiles = [
   },
 ];
 
-router.post("/eb-application", protect, ...withFiles, C.saveEbApplication);
-router.post("/eb-application-approval", protect, C.approveEbApplication);
-router.post("/eb-application-receipt", protect, ...withFiles, C.saveEbReceipt);
-router.post("/eb-advance-request", protect, C.saveEbAdvanceRequest);
-router.post("/eb-advance-approval", protect, C.approveEbAdvance);
-router.post("/eb-balance-request", protect, C.saveEbBalanceRequest);
-router.post("/eb-balance-approval", protect, C.approveEbBalance);
-router.post("/eb-connection", protect, ...withFiles, C.saveEbConnection); // ✅ CHANGED — form-data: + paymentType / ddPDF
-router.post("/eb-bill", protect, ...withFiles, C.saveEbBill);
-router.post("/eb-bill-approval", protect, C.approveEbBill);
+router.post("/eb-application", write, ...withFiles, C.saveEbApplication);
+router.post("/eb-application-approval", write, C.approveEbApplication);
+router.post("/eb-application-receipt", write, ...withFiles, C.saveEbReceipt);
+router.post("/eb-advance-request", write, C.saveEbAdvanceRequest);
+router.post("/eb-advance-approval", write, C.approveEbAdvance);
+router.post("/eb-balance-request", write, C.saveEbBalanceRequest);
+router.post("/eb-balance-approval", write, C.approveEbBalance);
+router.post("/eb-connection", write, ...withFiles, C.saveEbConnection); // ✅ CHANGED — form-data: + paymentType / ddPDF
+router.post("/eb-bill", write, ...withFiles, C.saveEbBill);
+router.post("/eb-bill-approval", write, C.approveEbBill);
 router.post("/eb-connection-list", protect, V.listEbConnections);
 router.post("/eb-connection-detail", protect, V.getEbConnectionDetail);
 router.post("/eb-bill-list", protect, V.listEbBills);
 router.post("/eb-charge-name-list", protect, CN.listEbChargeNames); // ✅ NEW
-router.post("/eb-charge-name", protect, CN.saveEbChargeName); // ✅ NEW
+router.post("/eb-charge-name", write, CN.saveEbChargeName); // ✅ NEW
 router.get("/eb-excel", protect, X.downloadEbExcel); // ✅ NEW
 router.post("/eb-excel", protect, X.downloadEbExcel); // ✅ NEW
 

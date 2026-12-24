@@ -16,7 +16,8 @@ const {
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const protect = require("../../../middleware/authMiddleware");
 const { requirePermission } = require("../../../middleware/permissionMiddleware"); // ✅ NEW
-const canMedia = requirePermission("media", "You do not have Media Master access");
+// ✅ CHANGED — create / edit / delete need full access ("View only" users can only read)
+const canMedia = requirePermission("media.full", "Media Master is view only for you");
 // Create uploader for media images
 const { upload, processFile } = createUploader("mediaImages", {
   "agreement[agreementPDF]": "agreementPDF",
@@ -70,7 +71,7 @@ router.post("/sync-billing-cycles", syncBillingCyclesNow);
 router.post(
   "/update-agreement",
   protect,
-  requirePermission("agreement", "You do not have Agreement Master access"), // ✅ NEW
+  requirePermission("agreement.full", "Agreement Master is view only for you"), // ✅ CHANGED
   upload.fields([{ name: "agreementPDF" }]),
   (req, res, next) => {
     req.processFile = processFile;

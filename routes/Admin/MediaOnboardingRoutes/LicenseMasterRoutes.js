@@ -8,6 +8,8 @@ const authProtect = require("../../../middleware/authMiddleware");
 // ✅ NEW — every License Master API needs the "license" permission (User Access Management)
 const { requirePermission } = require("../../../middleware/permissionMiddleware");
 const protect = [authProtect, requirePermission("license", "You do not have License Master access")];
+// ✅ NEW — create / edit / approve need full access ("View only" users can only read)
+const write = [...protect, requirePermission("license.full", "License Master is view only for you")];
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const {
   saveLicenseApplication,
@@ -50,12 +52,12 @@ const withFiles = [
   },
 ];
 
-router.post("/license-application", protect, ...withFiles, saveLicenseApplication);
-router.post("/license-application-approval", protect, approveLicenseApplication);
-router.post("/license-application-receipt", protect, ...withFiles, saveLicenseApplicationReceipt);
-router.post("/license-amount-request", protect, ...withFiles, saveLicenseAmountRequest);
-router.post("/license-amount-approval", protect, approveLicenseAmountRequest);
-router.post("/license-issue", protect, ...withFiles, issueLicense);
+router.post("/license-application", write, ...withFiles, saveLicenseApplication);
+router.post("/license-application-approval", write, approveLicenseApplication);
+router.post("/license-application-receipt", write, ...withFiles, saveLicenseApplicationReceipt);
+router.post("/license-amount-request", write, ...withFiles, saveLicenseAmountRequest);
+router.post("/license-amount-approval", write, approveLicenseAmountRequest);
+router.post("/license-issue", write, ...withFiles, issueLicense);
 router.post("/license-application-list", protect, listLicenseApplications);
 router.post("/license-application-detail", protect, getLicenseApplicationDetail);
 router.get("/license-application-detail/:id", protect, getLicenseApplicationDetailById); // ✅ NEW — full data of one face
@@ -65,7 +67,7 @@ router.get("/license-excel", protect, downloadLicenseExcel);
 router.post("/license-excel", protect, downloadLicenseExcel);
 // ✅ NEW — saved person names of the "Other Amount" distribution
 router.post("/license-distribution-name-list", protect, listDistributionNames);
-router.post("/license-distribution-name", protect, saveDistributionName);
+router.post("/license-distribution-name", write, saveDistributionName);
 // ✅ NEW — Other Amounts step (after the Payment Receipt, before the License Amount Request)
 const {
   saveLicenseOtherAmountRequest,
@@ -75,10 +77,10 @@ const {
   listLicenseOtherAmountRequests,
   getLicenseOtherAmountRequest,
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseOtherAmountController");
-router.post("/license-other-amount-request", protect, saveLicenseOtherAmountRequest);
-router.post("/license-other-amount-approval", protect, approveLicenseOtherAmountRequest);
-router.post("/license-other-amount-status", protect, updateLicenseOtherAmountStatus);
-router.post("/license-other-amount-withdraw", protect, withdrawLicenseOtherAmountRequest);
+router.post("/license-other-amount-request", write, saveLicenseOtherAmountRequest);
+router.post("/license-other-amount-approval", write, approveLicenseOtherAmountRequest);
+router.post("/license-other-amount-status", write, updateLicenseOtherAmountStatus);
+router.post("/license-other-amount-withdraw", write, withdrawLicenseOtherAmountRequest);
 router.post("/license-other-amount-list", protect, listLicenseOtherAmountRequests);
 router.get("/license-other-amount-request/:id", protect, getLicenseOtherAmountRequest);
 // ✅ NEW — Application Status (Not Uploaded / Zone / Police / Committee / Cancelled) + activity
@@ -89,6 +91,6 @@ const {
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseApplicationStatusController");
 router.get("/license-application-status-options", protect, getApplicationStatusOptions);
 router.get("/license-application-status/:id", protect, getApplicationStatus);
-router.post("/license-application-status", protect, updateApplicationStatus);
+router.post("/license-application-status", write, updateApplicationStatus);
 
 module.exports = router;

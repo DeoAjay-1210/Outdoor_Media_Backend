@@ -12,5 +12,10 @@ router.get("/user-access/user/:userId", protect, requireAccessManager, C.getUser
 router.get("/user-access/history/:userId", protect, requireAccessManager, C.getUserAccessHistory);
 router.post("/user-access/save", protect, requireAccessManager, C.saveUserAccess);
 router.post("/user-access/reset", protect, requireAccessManager, C.resetUserAccess);
+// login-type (role) access
+router.get("/user-access/role/:userType", protect, requireAccessManager, C.getRoleAccess);
+router.get("/user-access/role-history/:userType", protect, requireAccessManager, C.getRoleAccessHistory);
+router.post("/user-access/role/save", protect, requireAccessManager, C.saveRoleAccess);
+router.post("/user-access/role/reset", protect, requireAccessManager, C.resetRoleAccess);
 
 module.exports = router;

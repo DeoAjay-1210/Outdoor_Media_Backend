@@ -1,10 +1,21 @@
 // ✅ NEW — permission checks for protected APIs. Use AFTER `protect`.
 //   router.post("/x", protect, requirePermission("media"), handler)
 //   requirePermission(["rental.approve", "rental.newBill"])  → any of these
-const { UserPermission } = require("../models/Admin/UserSchema/UserPermissionSchema");
+const { UserPermission, RolePermission } = require("../models/Admin/UserSchema/UserPermissionSchema");
 const { defaultsFor, expand, ACCESS_MANAGER_TYPES } = require("../utils/permissions");
 
-/** Effective permission keys of a user (saved per-user doc, else login-type defaults). */
+/** Login-type access: saved RolePermission doc, else code defaults. */
+async function getRolePermissions(userType) {
+  let doc = null;
+  try {
+    doc = await RolePermission.findOne({ userType: Number(userType) }).lean();
+  } catch (_) {
+    doc = null;
+  }
+  return doc ? expand(doc.permissions) : defaultsFor(userType);
+}
+
+/** Effective permission keys of a user: per-user override → login-type access → defaults. */
 async function getEffectivePermissions(userId, userType) {
   let doc = null;
   try {
@@ -12,7 +23,7 @@ async function getEffectivePermissions(userId, userType) {
   } catch (_) {
     doc = null;
   }
-  return doc ? expand(doc.permissions) : defaultsFor(userType);
+  return doc ? expand(doc.permissions) : getRolePermissions(userType);
 }
 
 async function loadPermissions(req) {
@@ -45,4 +56,11 @@ const requireAccessManager = (req, res, next) => {
   return res.status(403).json({ success: false, message: "Only CMD / Admin can manage user access" });
 };
 
-module.exports = { requirePermission, requireAccessManager, getEffectivePermissions, loadPermissions, hasAny };
+module.exports = {
+  requirePermission,
+  requireAccessManager,
+  getEffectivePermissions,
+  getRolePermissions,
+  loadPermissions,
+  hasAny,
+};

@@ -10,7 +10,8 @@ const {
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const protect = require("../../../middleware/authMiddleware");
 const { requirePermission } = require("../../../middleware/permissionMiddleware"); // ✅ NEW
-const canLandlord = requirePermission("landlord", "You do not have Landlord Master access");
+// ✅ CHANGED — add / edit / delete need full access ("View only" users can only read)
+const canLandlord = requirePermission("landlord.full", "Landlord Master is view only for you");
 
 // Same folder as mediaRoutes.js — "mediaImages" — not a new folder.
 const { upload, processFile } = createUploader("mediaImages", {
