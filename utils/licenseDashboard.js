@@ -3,8 +3,8 @@
 // Inputs are lean documents; nothing here writes to the DB.
 //
 // Sites            = every face of MediaOnboarding.mediaDetails.
-// Applications     = every LicenseApplication (rejected included, so CMD "not approved" can be shown).
-// Amount requests  = every LicenseAmountRequest (rejected included).
+// Applications     = every LicenseApplication except Rejected (✅ CHANGED — no reject on the dashboard).
+// Amount requests  = every LicenseAmountRequest except Rejected (✅ CHANGED).
 // Expiring soon    = license valid till today … today + 60 days (same rule as licenseStatusSync).
 // Yet to apply     = a site with no license application and no license.
 // Renewal license  = a license renewed at least once (renewalCount > 0 or its current version is a Renewal).
@@ -20,6 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 const { licenseStatusOf, EXPIRING_SOON_DAYS } = require("./licenseStatusSync");
 const { APPLICATION_STATUSES, applicationStatusOf } = require("./licenseApplicationStatus");
+const { managerApprovalStatusOf } = require("./licenseFlowHelpers"); // ✅ NEW — Rental Manager step
 
 const MS_DAY = 86400000;
 const pad = (n) => String(n).padStart(2, "0");
@@ -48,6 +49,9 @@ const APP_STATUSES = [
   { key: "Existing", label: "Existing" },
   { key: "Rejected", label: "Rejected by CMD" },
 ];
+/** ✅ NEW — statuses shown on the dashboard (Rejected left out: no reject on the License Dashboard) */
+const DASH_APP_STATUSES = APP_STATUSES.filter((s) => s.key !== "Rejected");
+const notRejected = (doc) => doc?.status !== "Rejected";
 const LICENSE_STATUS_KEYS = { 1: "active", 2: "expiringSoon", 3: "expired" };
 const LICENSE_STATUS_LABELS = { active: "Active", expiringSoon: "Expiring Soon", expired: "Expired", noLicense: "No License" };
 const EXPIRY_BUCKETS = [
@@ -79,6 +83,18 @@ const appCmdStatus = (a) => {
   if (a.status === "Rejected") return "rejected";
   if (a.status === "Pending") return "pending";
   if (a.status === "Approved" || a.status === "Receipt Uploaded" || a.cmdApprovedAt) return "approved";
+  return "";
+};
+
+/**
+ * ✅ NEW — Rental Manager view of an application / amount request: approved | pending | rejected | ""
+ * ("" = no Manager step: type 2 / 3, Existing request, or Skipped because the CMD decided first).
+ */
+const managerOf = (doc) => {
+  const s = managerApprovalStatusOf(doc);
+  if (s === "Approved") return "approved";
+  if (s === "Rejected") return "rejected";
+  if (s === "Pending" && doc.status === "Pending") return "pending";
   return "";
 };
 
@@ -162,7 +178,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
     zones: sortedUnique((applications || []).map((a) => a.hoardingBoundary?.zone)),
     users: f.allUsers ? [...userMap.values()].sort((a, b) => a.name.localeCompare(b.name)) : [],
     financialYears: Array.from({ length: fyOf(today) - firstFy + 1 }, (_, i) => fyOf(today) - i),
-    applicationStatuses: APP_STATUSES.map((s) => ({ key: s.key, label: s.label })),
+    applicationStatuses: DASH_APP_STATUSES.map((s) => ({ key: s.key, label: s.label })),
     progressStatuses: APPLICATION_STATUSES.map((s) => ({ key: s, label: PROGRESS_LABELS[s] || s })),
     applicationTypes: Object.entries(APP_TYPE_NAMES).map(([key, label]) => ({ key: Number(key), label })),
   };
@@ -188,7 +204,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
     (!f.progressStatus || applicationStatusOf(a) === f.progressStatus) &&
     (!f.applicationType || (num(a.applicationType) || 1) === f.applicationType) &&
     (!f.zone || text(a.hoardingBoundary?.zone) === f.zone);
-  const appsAll = (applications || []).filter(onFace).filter(appMatches).sort(byNewest);
+  const appsAll = (applications || []).filter(notRejected).filter(onFace).filter(appMatches).sort(byNewest); // ✅ CHANGED — Rejected left out
   const appIds = new Set(appsAll.map((a) => idOf(a._id)));
   const scopeFaces = new Set(appsAll.map((a) => idOf(a.mediaDetailId)));
   if (appFiltersOn) for (const k of [...faces.keys()]) if (!scopeFaces.has(k)) faces.delete(k);
@@ -197,7 +213,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
   const faceOf = (doc) => faces.get(idOf(doc.mediaDetailId)) || allFaces.find((x) => x.mediaDetailId === idOf(doc.mediaDetailId)) || fallbackFace(doc);
 
   const lic = (licenses || []).filter(keep);
-  const reqsAll = (requests || []).filter(onFace).filter(linked).sort(byNewest);
+  const reqsAll = (requests || []).filter(notRejected).filter(onFace).filter(linked).sort(byNewest); // ✅ CHANGED — Rejected left out
   // period
   const apps = appsAll.filter((a) => inPeriod(toDate(a.createdAt)));
   const reqs = reqsAll.filter((r) => inPeriod(toDate(r.requestedAt) || toDate(r.createdAt)));
@@ -328,6 +344,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
   const typeCounts = new Map(Object.keys(APP_TYPE_NAMES).map((k) => [Number(k), 0]));
   const lifecycle = { inProgress: 0, completed: 0, cancelled: 0, rejected: 0 };
   const appCmd = { approved: 0, pending: 0, rejected: 0 };
+  const appManager = { approved: 0, pending: 0, rejected: 0 }; // ✅ NEW
   const users = new Map();
   let renewalApplications = 0;
   let applicationFees = 0;
@@ -337,6 +354,8 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
     if (statusCounts.has(a.status)) statusCounts.set(a.status, statusCounts.get(a.status) + 1);
     typeCounts.set(type, (typeCounts.get(type) || 0) + 1);
     if (cmdStatus) appCmd[cmdStatus] += 1;
+    const managerStatus = managerOf(a); // ✅ NEW
+    if (managerStatus) appManager[managerStatus] += 1;
     if (type === 2 || type === 4) renewalApplications += 1;
     const created = toDate(a.createdAt);
     const l = licenseByFace.get(idOf(a.mediaDetailId));
@@ -378,6 +397,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
       status: text(a.status),
       statusLabel: APP_STATUSES.find((x) => x.key === a.status)?.label || text(a.status),
       cmdStatus, // approved | pending | rejected | '' (no CMD step)
+      managerStatus, // ✅ NEW — approved | pending | rejected | '' (no Rental Manager step)
       lifecycle: life, // inProgress | completed | cancelled | rejected
       lifecycleLabel: LIFECYCLE_LABELS[life],
       createdBy: text(a.createdBy),
@@ -450,10 +470,13 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
 
   // ── amount requests (CMD amount approvals + financial overview, in the period) ──
   const amountCmd = { approved: 0, pending: 0, rejected: 0 };
+  const amountManager = { approved: 0, pending: 0, rejected: 0 }; // ✅ NEW
   const money = { requested: 0, approved: 0, paid: 0, awaitingIssue: 0, pendingCmd: 0, rejected: 0 };
   const amountRows = reqs.map((r) => {
     const cmdStatus = requestCmdStatus(r);
     if (cmdStatus) amountCmd[cmdStatus] += 1;
+    const managerStatus = text(r.requestType) === "Existing" ? "" : managerOf(r); // ✅ NEW
+    if (managerStatus) amountManager[managerStatus] += 1;
     const total = num(r.totalAmount);
     if (r.status !== "Rejected") money.requested += total;
     if (r.status === "Approved" || r.status === "Licensed") money.approved += total;
@@ -470,6 +493,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
       requestType: text(r.requestType),
       status: text(r.status),
       cmdStatus,
+      managerStatus, // ✅ NEW
       payment, // paid | awaitingIssue | pendingCmd | rejected
       licenseAmount: r2(r.licenseAmount),
       otherAmount: r2(r.otherAmount),
@@ -542,7 +566,8 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
     // ✅ User-wise Overview (period): applications created by each user
     users: [...users.values()].sort((a, b) => b.created - a.created || a.name.localeCompare(b.name)),
     cmd: { application: appCmd, amount: amountCmd },
-    applicationStatus: APP_STATUSES.map((s) => ({ ...s, count: statusCounts.get(s.key), percent: pct(statusCounts.get(s.key), totalApplications) })),
+    manager: { application: appManager, amount: amountManager }, // ✅ NEW — Rental Manager approvals
+    applicationStatus: DASH_APP_STATUSES.map((s) => ({ ...s, count: statusCounts.get(s.key), percent: pct(statusCounts.get(s.key), totalApplications) })),
     applicationTypes: [...typeCounts].map(([key, count]) => ({ key, label: APP_TYPE_NAMES[key], count, percent: pct(count, totalApplications) })),
     licenseStatus: Object.entries(licenseStatusCounts).map(([key, count]) => ({ key, label: LICENSE_STATUS_LABELS[key], count, percent: pct(count, totalSites) })),
     expiryBuckets: [...expiry.values()],

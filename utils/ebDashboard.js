@@ -22,7 +22,7 @@
 //                or that has no bill and was activated more than BILL_DUE_DAYS ago.
 // Pending days = New lines: application date → connection activated (ongoing: up to today).
 // ─────────────────────────────────────────────────────────────
-const { EB_STATUS_TYPES, ebStatusTypeOf, nextActionOf } = require("../controllers/Admin/EbMasterController/ebHelpers");
+const { EB_STATUS_TYPES, ebStatusTypeOf, nextActionOf, managerStatusOf } = require("../controllers/Admin/EbMasterController/ebHelpers");
 
 const BILL_DUE_DAYS = 60;
 const COUNTED_BILL = ["Pending", "Approved", "Existing"]; // rejected bills are left out
@@ -90,6 +90,14 @@ const cmdOf = (block) => {
   return "";
 };
 
+/** ✅ NEW — Rental Manager view of an approval block: approved | pending | '' (none / skipped by the CMD / rejected) */
+const managerOf = (block) => {
+  const s = managerStatusOf(block);
+  if (s === "Approved") return "approved";
+  if (s === "Pending" && text(block?.status) === "Pending") return "pending";
+  return "";
+};
+
 /** category of a counted bill */
 const billCategoryOf = (b) => {
   if (b.status === "Existing") return "existing";
@@ -154,6 +162,12 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     advance: { approved: 0, pending: 0 },
     balance: { approved: 0, pending: 0 },
   };
+  // ✅ NEW — same counts for the Rental Manager step
+  const manager = {
+    application: { approved: 0, pending: 0 },
+    advance: { approved: 0, pending: 0 },
+    balance: { approved: 0, pending: 0 },
+  };
   const windows = new Map(DAY_WINDOWS.map((w) => [w.key, { key: w.key, label: w.label, total: 0, completed: 0, ongoing: 0 }]));
   const completedDays = [];
   const supply = new Map();
@@ -168,6 +182,21 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
   }
   const billRows = [];
   const lineRows = [];
+  // ✅ NEW — person-wise payout: balance distribution (AE, WireMan, …) + the Payment Receiver's own share
+  // + the Other Amount (advance, paid to its receiver), CMD-approved (or Existing) and paid in the period;
+  // monthly = the last 12 months to the period end / today
+  const RECEIVER = "Payment Receiver";
+  const OTHER_AMOUNT = "Other Amount";
+  const LAST = [RECEIVER, OTHER_AMOUNT]; // shown after the distribution persons
+  const persons = new Map();
+  const personRows = [];
+  let payoutTotal = 0;
+  const payoutEnd = f.end && toDate(f.end) < today ? toDate(f.end) : today;
+  const payoutMonths = new Map();
+  for (let i = 11; i >= 0; i -= 1) {
+    const k = monthKey(new Date(Date.UTC(payoutEnd.getUTCFullYear(), payoutEnd.getUTCMonth() - i, 1)));
+    payoutMonths.set(k, { key: k, total: 0, persons: {} });
+  }
   const lineById = new Map();
   let billsDue = 0;
 
@@ -191,6 +220,13 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     if (inScope && appCmd) cmd.application[appCmd] += 1;
     if (inScope && advCmd) cmd.advance[advCmd] += 1;
     if (inScope && balCmd) cmd.balance[balCmd] += 1;
+    // ✅ NEW — Rental Manager step (New lines only)
+    const appMgr = type === 1 && !rejected ? managerOf(d.application) : "";
+    const advMgr = type === 1 && !rejected ? managerOf(d.advanceRequest) : "";
+    const balMgr = type === 1 && !rejected ? managerOf(d.balanceRequest) : "";
+    if (inScope && appMgr) manager.application[appMgr] += 1;
+    if (inScope && advMgr) manager.advance[advMgr] += 1;
+    if (inScope && balMgr) manager.balance[balMgr] += 1;
 
     // cost: application fee + approved / existing advance and balance (rejected lines left out)
     const paid = (block, v) => (block && (block.status === "Approved" || block.status === "Existing") ? num(v) : 0);
@@ -309,6 +345,9 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
       applicationCmd: appCmd,
       advanceCmd: advCmd,
       balanceCmd: balCmd,
+      applicationManager: appMgr, // ✅ NEW
+      advanceManager: advMgr,
+      balanceManager: balMgr,
       supplyType,
       phase: num(d.application?.phase) || null,
       meterNumber: text(d.connection?.meterNumber),
@@ -327,6 +366,49 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
       daysSinceBill,
       billDue,
     };
+    // ✅ NEW — person-wise payout of this line: Other Amount (advance) + balance (distribution + receiver share)
+    const paidBlocks = [
+      { block: d.advanceRequest, shares: (b) => [{ name: OTHER_AMOUNT, amount: num(b.amount) }] },
+      {
+        block: d.balanceRequest,
+        shares: (b) => [
+          ...(Array.isArray(b.items) ? b.items : []).map((it) => ({ name: text(it.name), amount: num(it.amount) })),
+          { name: RECEIVER, amount: num(b.payeeAmount) },
+        ],
+      },
+    ];
+    for (const { block: br, shares: sharesOf } of paidBlocks) {
+      if (!br || (br.status !== "Approved" && br.status !== "Existing")) continue;
+      const paidAt = toDate(br.approvedAt) || toDate(br.requestedAt) || toDate(br.updatedAt);
+      if (inPeriod(paidAt)) {
+        const mk = paidAt ? monthKey(paidAt) : null;
+        const shares = sharesOf(br);
+        for (const sh of shares) {
+          if (!sh.name || sh.amount <= 0) continue;
+          const key = sh.name.toUpperCase();
+          if (!persons.has(key)) persons.set(key, { name: sh.name, total: 0, entries: 0, lines: new Set() });
+          const ps = persons.get(key);
+          ps.total += sh.amount;
+          ps.entries += 1;
+          ps.lines.add(id);
+          payoutTotal += sh.amount;
+          const m = mk && payoutMonths.get(mk);
+          if (m) {
+            m.total += sh.amount;
+            m.persons[ps.name] = r2((m.persons[ps.name] || 0) + sh.amount);
+          }
+          personRows.push({
+            ...lineInfo,
+            person: ps.name,
+            amount: r2(sh.amount),
+            payeeName: text(br.payeeName),
+            balanceStatus: text(br.status),
+            source: sharesOf === paidBlocks[0].shares ? "otherAmount" : "balance", // ✅ NEW
+            paidOn: dayKey(paidAt),
+          });
+        }
+      }
+    }
     if (inScope) lineRows.push(row); // ✅ NEW — the period's lines; sites still see every line
     lineById.set(id, row);
   }
@@ -435,6 +517,7 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     },
     siteStatus: Object.entries(siteCounts).map(([key, count]) => ({ key, label: SITE_CATEGORIES[key], count, percent: pct(count, totalSites) })),
     cmd,
+    manager, // ✅ NEW
     stages: [...stageCounts].map(([type, count]) => ({ type, label: EB_STATUS_TYPES[type], count, percent: pct(count, stagedLines) })),
     dayWindows: {
       buckets: [...windows.values()],
@@ -470,6 +553,15 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     sites: siteRows,
     lines: lineRows,
     bills: billRows,
+    // ✅ NEW — who was paid how much (balance distribution + Payment Receiver share)
+    personAmounts: {
+      grandTotal: r2(payoutTotal),
+      persons: [...persons.values()]
+        .sort((a, b) => LAST.indexOf(a.name) - LAST.indexOf(b.name) || b.total - a.total || a.name.localeCompare(b.name))
+        .map((p) => ({ name: p.name, total: r2(p.total), entries: p.entries, lines: p.lines.size, percent: pct(p.total, payoutTotal) })),
+      months: [...payoutMonths.values()].map((m) => ({ ...m, total: r2(m.total) })),
+      rows: personRows.sort((a, b) => String(b.paidOn || "").localeCompare(String(a.paidOn || ""))),
+    },
   };
 };
 

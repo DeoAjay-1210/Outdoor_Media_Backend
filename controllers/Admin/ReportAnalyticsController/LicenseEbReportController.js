@@ -40,12 +40,12 @@ const db = {
   // ✅ NEW — License Dashboard: rejected records included (CMD "not approved" counts)
   allApplications: () =>
     LicenseApplication.find({})
-      .select(`${SELECT.application} licenseId rejectReason lastRejectReason applicationStatus applicationStatusAt applicationStatusHistory.status applicationStatusHistory.statusAt applicationStatusHistory.at createdBy createdByUserId hoardingBoundary.zone`)
+      .select(`${SELECT.application} licenseId approvalSteps rejectReason lastRejectReason applicationStatus applicationStatusAt applicationStatusHistory.status applicationStatusHistory.statusAt applicationStatusHistory.at createdBy createdByUserId hoardingBoundary.zone`)
       .maxTimeMS(25000)
       .lean(),
   allRequests: () =>
     LicenseAmountRequest.find({})
-      .select(`${SELECT.request} rejectReason lastRejectReason createdAt licensedAt licenseAmount otherAmount flagAmountEnabled flagAmount requestedBy requestedByUserId`)
+      .select(`${SELECT.request} approvalSteps rejectReason lastRejectReason createdAt licensedAt licenseAmount otherAmount flagAmountEnabled flagAmount requestedBy requestedByUserId`)
       .maxTimeMS(25000)
       .lean(),
   dashboardLicenses: () => LicenseMaster.find({}).select(`${SELECT.license} licenseApplicationId applicationNumber licenseHistory.licenseApplicationId`).maxTimeMS(25000).lean(),
@@ -59,10 +59,10 @@ const db = {
     EbMaster.find({})
       .select(
         "entryType mediaId mediaName city mediaDetailIds lineStatus createdAt " +
-          "application.status application.applicationFee application.supplyType application.categoryOfSupply application.phase application.applicationDate application.createdAt application.approvedAt " +
+          "application.status application.approvalSteps application.applicationFee application.supplyType application.categoryOfSupply application.phase application.applicationDate application.createdAt application.approvedAt " +
           "receipt.uploadedAt " +
-          "advanceRequest.status advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt " +
-          "balanceRequest.status balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt " +
+          "advanceRequest.status advanceRequest.approvalSteps advanceRequest.payeeName advanceRequest.updatedAt advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt " +
+          "balanceRequest.status balanceRequest.approvalSteps balanceRequest.items balanceRequest.payeeName balanceRequest.payeeAmount balanceRequest.updatedAt balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt " +
           "connection.serviceConnectionNumber connection.meterNumber connection.activatedAt " +
           "bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole bills.createdAt",
       )

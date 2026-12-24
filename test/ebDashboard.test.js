@@ -158,3 +158,33 @@ test("EB7 handler: period sent → applied; no period → everything; bad dates 
     C.db.dashboardEbLines = saved.lines;
   }
 });
+
+// ✅ NEW — person-wise payout: approved / existing balance distribution + receiver share, by paid month
+test("EB8 personAmounts: distribution persons + Payment Receiver, approved balances, months and period", () => {
+  const pay = (id, status, at, items, payeeAmount) => ({
+    _id: id, entryType: 1, mediaId: "m1", mediaDetailIds: ["f1"], lineStatus: "In Progress",
+    application: { status: "Approved", applicationDate: D("2026-10-01") },
+    balanceRequest: { status, approvedAt: at, payeeName: "Kumar", payeeAmount, items },
+  });
+  const data = [
+    pay("P1", "Approved", D("2026-12-10"), [{ name: "AE", amount: 1000 }, { name: "WireMan", amount: 500 }], 300),
+    pay("P2", "Approved", D("2026-11-05"), [{ name: "ae", amount: 2000 }], 0),
+    pay("P3", "Pending", D("2026-12-11"), [{ name: "AE", amount: 9999 }], 100),
+  ];
+  data[0].advanceRequest = { status: "Approved", approvedAt: D("2026-12-02"), payeeName: "Ravi", amount: 700 };
+  data[1].advanceRequest = { status: "Pending", amount: 5000 };
+  const r = computeEbDashboard({ media, lines: data }, {}, today);
+  const p = r.personAmounts;
+  assert.strictEqual(p.grandTotal, 4500);
+  assert.deepStrictEqual(p.persons.map((x) => [x.name, x.total, x.lines]), [["AE", 3000, 2], ["WireMan", 500, 1], ["Payment Receiver", 300, 1], ["Other Amount", 700, 1]]);
+  const oa = p.rows.find((x) => x.person === "Other Amount");
+  assert.deepStrictEqual([oa.payeeName, oa.paidOn, oa.source], ["Ravi", "2026-12-02", "otherAmount"]);
+  assert.strictEqual(p.months.length, 12);
+  assert.deepStrictEqual(p.months.at(-1), { key: "2026-12", total: 2500, persons: { "Other Amount": 700, AE: 1000, WireMan: 500, "Payment Receiver": 300 } });
+  assert.deepStrictEqual(p.months.at(-2), { key: "2026-11", total: 2000, persons: { AE: 2000 } });
+  assert.strictEqual(p.rows[0].paidOn, "2026-12-10");
+  assert.strictEqual(p.rows.find((x) => x.person === "Payment Receiver").payeeName, "Kumar");
+  // period = December only → November payout left out
+  const dec = computeEbDashboard({ media, lines: data }, { start: D("2026-12-01"), end: D("2026-12-31") }, today);
+  assert.strictEqual(dec.personAmounts.grandTotal, 2500);
+});
