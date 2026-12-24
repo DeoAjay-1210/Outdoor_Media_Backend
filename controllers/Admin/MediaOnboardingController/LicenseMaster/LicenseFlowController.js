@@ -110,7 +110,11 @@ const toApplicationResponse = (doc, opts = {}) => {
     applicationStatusInfo: AS.toApplicationStatusResponse(a, opts),
     isCancelled: AS.isCancelledApplication(a),
     remark: a.remark || "",
-    nextAction: AS.isCancelledApplication(a) ? "Cancelled — create a new application" : APPLICATION_NEXT_ACTION[a.status] || "",
+    nextAction: AS.isCancelledApplication(a)
+      ? "Cancelled — create a new application"
+      : a.status === "Pending" && H.managerApprovalStatusOf(a) === "Pending"
+      ? "Waiting for Rental Manager / CMD approval (application)" // ✅ NEW
+      : APPLICATION_NEXT_ACTION[a.status] || "",
     createdBy: a.createdBy,
     createdAt: a.createdAt,
     updatedBy: a.updatedBy,
@@ -160,7 +164,9 @@ const toAmountResponse = (doc) => {
     issuedLicenseNumber: r.issuedLicenseNumber || "",
     licensedAt: r.licensedAt || null,
     remark: r.remark || "",
-    nextAction: AMOUNT_NEXT_ACTION[r.status] || "",
+    nextAction: r.status === "Pending" && r.requestType !== "Existing" && H.managerApprovalStatusOf(r) === "Pending"
+      ? "Waiting for Rental Manager / CMD approval (amount)" // ✅ NEW
+      : AMOUNT_NEXT_ACTION[r.status] || "",
     requestedBy: r.requestedBy,
     requestedAt: r.requestedAt,
     updatedBy: r.updatedBy,
@@ -853,6 +859,7 @@ const approveLicenseApplicationByManager = async (req, res) => {
   AS.assertNotCancelled(doc);
   H.applyManagerDecision(doc, action, remark, req.user, nowIST());
   await doc.save();
+  notifyLicenseChat("applicationManagerDecision", { application: doc, action }); // ✅ NEW — webhook only
   return successResponse(
     res,
     action === 1 ? "License application approved by Rental Manager — sent to CMD" : "License application rejected by Rental Manager",
@@ -912,7 +919,6 @@ const saveLicenseApplicationReceipt = async (req, res) => {
     doc.updatedBy = req.user?.userName || "";
     doc.updatedAt = now;
     await doc.save();
-    notifyLicenseChat("applicationManagerDecision", { application: doc, action }); // ✅ NEW — webhook only
     return successResponse(res, "Application receipt saved", toApplicationResponse(doc), 200);
   } catch (error) {
     return fail(res, error);
