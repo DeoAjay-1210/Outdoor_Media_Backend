@@ -116,7 +116,7 @@ const readPropertyOwners = (body) => {
 };
 
 // ── ✅ NEW — hoarding boundary details ───────────────────────
-const HOARDING_BOUNDARY_KEYS = ["zone", "zoneCode", "ward", "wardCode", "area", "location", "localityId", "street", "roadId", "streetLocation"];
+const HOARDING_BOUNDARY_KEYS = ["zone", "zoneCode", "ward", "wardCode", "area", "areaCode", "location", "localityId", "street", "roadId", "streetLocation"];
 const emptyHoardingBoundary = () => ({
   zone: "",
   ward: "",
@@ -124,7 +124,7 @@ const emptyHoardingBoundary = () => ({
   location: "",
   street: "",
 });
-/** stored value → { zone, ward, area, location, street, [zoneCode, wardCode, localityId, roadId, streetLocation] } */
+/** stored value → { zone, ward, area, location, street, [zoneCode, wardCode, areaCode, localityId, roadId, streetLocation] } */
 const plainHoardingBoundary = (v) => {
   const o = v && v.toObject ? v.toObject() : v || {};
   const out = emptyHoardingBoundary();
@@ -139,6 +139,9 @@ const plainHoardingBoundary = (v) => {
 
   const wCode = String(o?.wardCode ?? o?.ward_code ?? "").trim();
   if (wCode) out.wardCode = wCode;
+
+  const aCode = String(o?.areaCode ?? o?.area_code ?? "").trim();
+  if (aCode) out.areaCode = aCode;
 
   const locId = String(o?.localityId ?? o?.locality_id ?? "").trim();
   if (locId) out.localityId = locId;
