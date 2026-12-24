@@ -123,6 +123,7 @@ const EbMasterSchema = new mongoose.Schema(
           phase: { type: Number, enum: [1, 3, null], default: null }, // 1 Single / 3 Three phase
           applicationFee: { type: Number, default: 0 },
           documents: {
+            applicationPDF: { type: fileSchema, default: null }, // ✅ NEW — TNPDCL application PDF
             saleDeedPDF: { type: fileSchema, default: null },
             consentLetterPDF: { type: fileSchema, default: null },
             applicantPhoto: { type: fileSchema, default: null }, // image
@@ -148,6 +149,11 @@ const EbMasterSchema = new mongoose.Schema(
           receiptDate: { type: Date, default: null },
           receiptAmount: { type: Number, default: 0 },
           receiptPDF: { type: fileSchema, default: null },
+          // ✅ NEW — Payment Type (Online / DD); DD → DD PDF + URN Number + Beneficiary Name
+          paymentType: { type: String, trim: true, default: "" },
+          ddPDF: { type: fileSchema, default: null },
+          urnNumber: { type: String, trim: true, default: "" },
+          beneficiaryName: { type: String, trim: true, default: "" },
           remark: { type: String, trim: true, default: "" },
           uploadedBy: { type: String, default: "" },
           uploadedByUserId: { type: ObjectId, default: null },
@@ -172,7 +178,8 @@ const EbMasterSchema = new mongoose.Schema(
           ...requestFields(),
           items: {
             // ✅ CHANGED — + percent (share of the balance when it is split by percentage; 0 = amount entered directly)
-            type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 }, percent: { type: Number, default: 0 } }, { _id: false })],
+            // ✅ NEW — fixed: the amount was entered directly (₹) instead of a percentage (then percent = 0)
+            type: [new mongoose.Schema({ name: { type: String, trim: true, default: "" }, amount: { type: Number, default: 0 }, percent: { type: Number, default: 0 }, fixed: { type: Boolean, default: false } }, { _id: false })],
             default: [],
           },
           totalAmount: { type: Number, default: 0 }, // Σ items
@@ -181,6 +188,7 @@ const EbMasterSchema = new mongoose.Schema(
           // ✅ NEW — Payment Receiver's own share of the balance (percentage split only; 0 = none)
           payeePercent: { type: Number, default: 0 },
           payeeAmount: { type: Number, default: 0 },
+          payeeFixed: { type: Boolean, default: false }, // ✅ NEW — receiver's share entered as a fixed amount (₹)
         },
         { _id: false },
       ),

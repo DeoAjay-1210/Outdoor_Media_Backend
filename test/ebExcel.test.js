@@ -30,7 +30,7 @@ test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month
   assert.strictEqual(parrys[12], "Three Phase");
   assert.deepStrictEqual([parrys[14], parrys[16]], [10000, 50000]);
   // ✅ NEW — Advance Details: Paid To + Phone only
-  assert.strictEqual(X.DETAIL_HEAD[15], "Advance Details");
+  assert.strictEqual(X.DETAIL_HEAD[15], "Other Amount Details");
   assert.strictEqual(parrys[15], "Paid To: Arun\nPhone: 9876543210");
   assert.strictEqual(details.find((r) => r[1] === "Anna Nagar")[15], "");
   // ✅ CHANGED — Bills / Bill Amount (selected months) removed; Balance Distribution after Balance Amount

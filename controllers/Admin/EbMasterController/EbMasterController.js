@@ -142,7 +142,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
       createdBy: a.createdBy || "",
       createdAt: a.createdAt || null,
     },
-    receipt: d.receipt ? { ...d.receipt, receiptAmount: E.receiptAmountOf(d), receiptPDF: H.plainFile(d.receipt.receiptPDF) } : null, // ✅ CHANGED — amount = approved fee
+    receipt: d.receipt ? { ...d.receipt, receiptAmount: E.receiptAmountOf(d), receiptPDF: H.plainFile(d.receipt.receiptPDF), ddPDF: H.plainFile(d.receipt.ddPDF) /* ✅ NEW */ } : null, // ✅ CHANGED — amount = approved fee
     advanceRequest: d.advanceRequest ? { ...requestView(d.advanceRequest), amount: d.advanceRequest.amount || 0, totalAmount: d.advanceRequest.totalAmount || 0 } : null, // ✅ + totalAmount
     balanceRequest: d.balanceRequest
       ? {
@@ -150,6 +150,7 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
           items: d.balanceRequest.items || [],
           payeePercent: d.balanceRequest.payeePercent || 0, // ✅ NEW — receiver's share
           payeeAmount: d.balanceRequest.payeeAmount || 0,
+          payeeFixed: !!d.balanceRequest.payeeFixed, // ✅ NEW — receiver's share entered as ₹ (the app reloads it as ₹)
           totalAmount: d.balanceRequest.totalAmount || 0,
           advancePaid: d.balanceRequest.advancePaid || 0,
           balanceAmount: d.balanceRequest.balanceAmount || 0,
@@ -266,9 +267,13 @@ const EXISTING_REQUIRED = ["applicantName", "address", "supplyType", "loadApplie
 
 // ✅ CHANGED — New and Existing: all 5 application documents are mandatory
 // ✅ CHANGED — GST Registration Certificate is optional
-const missingDocuments = (docs) => Object.keys(E.EB_DOCUMENTS).filter((k) => !E.OPTIONAL_EB_DOCUMENTS.has(k) && !H.plainFile(docs?.[k]));
-const requireNewDocuments = (docs) => {
-  const missing = missingDocuments(docs);
+// ✅ NEW — Application PDF: mandatory for New (entryType 1), optional for Existing
+const missingDocuments = (docs, entryType) =>
+  Object.keys(E.EB_DOCUMENTS).filter(
+    (k) => !E.OPTIONAL_EB_DOCUMENTS.has(k) && !(E.NEW_ONLY_EB_DOCUMENTS.has(k) && entryType !== 1) && !H.plainFile(docs?.[k]),
+  );
+const requireNewDocuments = (docs, entryType) => {
+  const missing = missingDocuments(docs, entryType);
   if (missing.length) throw badRequest(`Upload the mandatory documents: ${missing.map((k) => E.EB_DOCUMENTS[k]).join(", ")}`);
 };
 
@@ -304,7 +309,7 @@ const saveEbApplication = async (req, res) => {
       if (doc.entryType === 1 && !["Pending", "Rejected"].includes(app.status)) throw badRequest("Application already approved — cannot edit");
       if (fields.applicationFee !== undefined && doc.entryType === 1 && !(fields.applicationFee > 0)) throw badRequest("applicationFee must be greater than 0");
       const changedFields = applyApplicationChanges(app, fields, documents);
-      requireNewDocuments(app.documents); // saved + newly sent files together — ✅ CHANGED: New and Existing
+      requireNewDocuments(app.documents, doc.entryType); // saved + newly sent files together — ✅ CHANGED: New and Existing
       if (faceIds) changedFields.push(...applyFaces(doc, await loadFaces(doc.mediaId, faceIds), faceIds));
 
       // Existing — connection / advance / balance editable too, no approval
@@ -371,7 +376,7 @@ const saveEbApplication = async (req, res) => {
       if (!fields.applicationDate) throw badRequest("applicationDate is required");
       if (!(fields.applicationFee > 0)) throw badRequest("applicationFee must be greater than 0");
     }
-    requireNewDocuments(documents); // ✅ CHANGED — the 5 documents are mandatory for New and Existing
+    requireNewDocuments(documents, entryType); // ✅ CHANGED — the 5 documents are mandatory for New and Existing
     const documentsFull = {};
     Object.keys(E.EB_DOCUMENTS).forEach((k) => (documentsFull[k] = documents[k] || null));
 
@@ -440,7 +445,7 @@ const saveEbApplication = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 const APPROVALS = {
   application: { key: "application", label: "EB application", notPending: "Application is not pending CMD approval" },
-  advance: { key: "advanceRequest", label: "Advance", notPending: "Advance is not pending CMD approval" },
+  advance: { key: "advanceRequest", label: "Other Amount", notPending: "Other Amount is not pending CMD approval" },
   balance: { key: "balanceRequest", label: "Balance", notPending: "Balance is not pending CMD approval" },
 };
 // ✅ CHANGED — Rental Manager (2) or CMD (3). The Manager acts only while the block is Pending and its
@@ -516,10 +521,25 @@ const saveEbReceipt = async (req, res) => {
     const doc = await findLine(body);
     if (doc.entryType === 2) throw badRequest("Receipt is not needed for an Existing EB line");
     if (doc.application?.status !== "Approved") throw badRequest("Application not approved yet");
-    if (doc.advanceRequest) throw badRequest("Advance already requested — receipt cannot be changed");
+    if (doc.advanceRequest) throw badRequest("Other Amount already requested — receipt cannot be changed");
     const old = plain(doc.receipt);
     const receiptPDF = E.fileFromReq(req, "receiptPDF") || old?.receiptPDF || null;
     if (!H.plainFile(receiptPDF)) throw badRequest("receiptPDF is required");
+    // ✅ NEW — Payment Type (Online / DD); not sent → the saved one. DD → DD PDF + URN Number + Beneficiary Name required
+    const sentType = H.readText(body, "paymentType");
+    if (sentType && !["Online", "DD"].includes(sentType)) throw badRequest("paymentType must be Online or DD");
+    const paymentType = sentType || old?.paymentType || "";
+    let dd = { ddPDF: null, urnNumber: "", beneficiaryName: "" };
+    if (paymentType === "DD") {
+      dd = {
+        ddPDF: E.fileFromReq(req, "ddPDF") || old?.ddPDF || null,
+        urnNumber: H.readText(body, "urnNumber") ?? old?.urnNumber ?? "",
+        beneficiaryName: H.readText(body, "beneficiaryName") ?? old?.beneficiaryName ?? "",
+      };
+      if (!H.plainFile(dd.ddPDF)) throw badRequest("ddPDF is required for DD");
+      if (!dd.urnNumber) throw badRequest("urnNumber is required for DD");
+      if (!dd.beneficiaryName) throw badRequest("beneficiaryName is required for DD");
+    }
     const sentReceiptDate = H.readDate(body, "receiptDate");
     // ✅ NEW — receipt date cannot be in the future (today = IST date)
     if (sentReceiptDate) {
@@ -535,6 +555,8 @@ const saveEbReceipt = async (req, res) => {
       // ✅ CHANGED — not sent → the approved application fee
       receiptAmount: H.readAmount(body, "receiptAmount") ?? (Number(old?.receiptAmount) || Number(doc.application?.applicationFee) || 0),
       receiptPDF,
+      paymentType, // ✅ NEW
+      ...dd, // ✅ NEW — DD details (empty for Online)
       remark: H.readText(body, "remark") ?? old?.remark ?? "",
       uploadedBy: req.user?.userName || "",
       uploadedByUserId: userIdOf(req.user),
@@ -594,7 +616,7 @@ const saveEbAdvanceRequest = async (req, res) => {
   try {
     return await saveRequest(req, res, {
       key: "advanceRequest",
-      label: "Advance",
+      label: "Other Amount",
       ready: (doc) => {
         if (!doc.receipt?.uploadedAt) throw badRequest("Receipt not uploaded yet");
       },
@@ -616,7 +638,7 @@ const saveEbBalanceRequest = async (req, res) => {
       key: "balanceRequest",
       label: "Balance",
       ready: (doc) => {
-        if (doc.advanceRequest?.status !== "Approved") throw badRequest("Advance not approved yet");
+        if (doc.advanceRequest?.status !== "Approved") throw badRequest("Other Amount not approved yet");
       },
       readValues: (body, doc) => {
         // ✅ CHANGED — advance with a total amount → the balance (total − advance) is split by percentage

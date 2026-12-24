@@ -99,7 +99,7 @@ test("LR2 EB report: bills by to-date (rejected out), manager / CMD pending, new
   // ✅ NEW — combined EB connections (new + existing)
   assert.deepStrictEqual(r.connections.cost, { totalLines: 1, newLines: 1, existingLines: 0, inProgress: r.newConnections.rows.length, applicationFee: 1500, advanceAmount: 0, balanceAmount: 0, grandTotal: 1500 });
   assert.strictEqual(r.newConnections.rows[0].daysWaiting, 10);
-  assert.deepStrictEqual(r.newConnections.costRows.map((x) => [x.mediaName, x.stageLabel, x.grandTotal]), [["Site Two", "Advance - Waiting for CMD Approval", 1500]]);
+  assert.deepStrictEqual(r.newConnections.costRows.map((x) => [x.mediaName, x.stageLabel, x.grandTotal]), [["Site Two", "Other Amount - Waiting for CMD Approval", 1500]]);
 });
 
 test("LR3 handler: roles 1-7 allowed, others 403; bad period 400", async () => {
@@ -145,9 +145,9 @@ test("LR-EX existing connections: cost of Existing lines entered in the period, 
   assert.deepStrictEqual(x.cost, { lines: 3, applicationFee: 1000, advanceAmount: 15000, advanceTotal: 50000, balanceAmount: 40000, grandTotal: 56000 });
   assert.deepStrictEqual(x.groups.map((g) => [g.key, g.lines, g.amount]), [["both", 1, 51000], ["advance", 1, 5000], ["balance", 0, 0], ["none", 1, 0]]);
   assert.deepStrictEqual(x.rows.map((row) => [row.serviceConnectionNumber, row.enteredOn, row.groupLabel, row.grandTotal]), [
-    ["SC-X1", "2026-11-10", "Advance + Balance", 51000],
-    ["SC-X2", "2026-10-05", "Advance Only", 5000],
-    ["SC-X3", "2026-09-01", "No Advance / Balance", 0],
+    ["SC-X1", "2026-11-10", "Other Amount + Balance", 51000],
+    ["SC-X2", "2026-10-05", "Other Amount Only", 5000],
+    ["SC-X3", "2026-09-01", "No Other Amount / Balance", 0],
   ]);
   // New connections untouched by Existing lines
   assert.strictEqual(r.newConnections.cost.lines, 0);
