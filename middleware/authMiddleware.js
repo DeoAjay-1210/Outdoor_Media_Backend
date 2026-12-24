@@ -5,6 +5,7 @@ const { blockReadOnlyPhone } = require("./readOnlyPhones");
 // 7 = License & EB Executive → the Rental Executive (1) now handles License + EB.
 const REMOVED_USER_TYPES = [7];
 
+
 const protect = (req, res, next) => {
   let token;
 
