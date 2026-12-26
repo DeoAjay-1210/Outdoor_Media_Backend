@@ -56,6 +56,7 @@ const LicenseApplicationSchema = new mongoose.Schema(
           onlineReceiptPDF: { type: licenseFileSchema, default: null },
           ddPDF: { type: licenseFileSchema, default: null },
           urnNumber: { type: String, trim: true, default: "" }, // ✅ NEW — URN Number for DD payments
+          beneficiaryName: { type: String, trim: true, default: "" }, // ✅ NEW — DD beneficiary
           receiptNumber: { type: String, trim: true, default: "" },
           receiptDate: { type: Date, default: null },
           receiptPDF: { type: licenseFileSchema, default: null }, // application receipt PDF
@@ -72,7 +73,7 @@ const LicenseApplicationSchema = new mongoose.Schema(
     // ✅ NEW — Application Status (Not Uploaded → Zone / Police / Committee / Cancelled): set to
     // "Not Uploaded" when the receipt is saved (type 1 / 4) or the renewal is saved (type 2);
     // "" = not reached yet. Every change (with the user-entered date & time) is in the history.
-    applicationStatus: { type: String, enum: ["", "Not Uploaded", "Zone", "Police", "Committee", "Cancelled"], default: "", index: true },
+    applicationStatus: { type: String, enum: ["", "Not Uploaded", "Zone", "Police", "Committee", "Cancelled", "Licensed"] /* ✅ + Licensed (system) */, default: "", index: true },
     applicationStatusAt: { type: Date, default: null }, // date & time entered for the current status
     applicationStatusBy: { type: String, default: "" },
     applicationStatusHistory: {

@@ -270,6 +270,7 @@ const listLicenseApplications = async (req, res) => {
     apps.forEach((a) => {
       const f = at(a.mediaDetailId);
       f.app = newerApp(f.app, a); // ✅ CHANGED — newest application of the face
+      if (AS.isCancelledApplication(a)) f.cancelledCount = (f.cancelledCount || 0) + 1; // ✅ NEW — every cancelled application
     });
     licenses.forEach((l) => (at(l.mediaDetailId).lic = l));
     // ✅ NEW — licensed face whose newest application was cancelled: the newest live application is current
@@ -289,7 +290,7 @@ const listLicenseApplications = async (req, res) => {
       f.reqs.push(r);
     });
 
-    let rows = [...faces.values()].map(({ app, lic, req: latest, reqs }) => {
+    let rows = [...faces.values()].map(({ app, lic, req: latest, reqs, cancelledCount }) => {
       const src = app || lic || latest;
       const renewalOpen = isRenewalOpen(app, reqs); // ✅ NEW
       const st = faceStage(app, latest, lic, renewalOpen);
@@ -323,9 +324,13 @@ const listLicenseApplications = async (req, res) => {
         applicationNumber: app?.applicationNumber || lic?.applicationNumber || "",
         applicationStatus: app?.status || "",
         // ✅ NEW — Application Status of the newest application ("" = not reached yet)
-        applicationStatusName: AS.applicationStatusOf(app),
+        // ✅ CHANGED — "Licensed" once its amount request is Licensed (also older licensed applications)
+        applicationStatusName: AS.applicationStatusOf(app, {
+          licensed: !!app && (reqs || []).some((x) => String(x.licenseApplicationId) === String(app._id) && x.status === "Licensed"),
+        }),
         applicationStatusAt: app?.applicationStatusAt || null,
         applicationCancelled: AS.isCancelledApplication(app),
+        cancelledApplicationCount: cancelledCount || 0, // ✅ NEW — cancelled applications of the face (incl. older ones)
         stage: st.stage,
         status: st.status,
         latestAmountRequest: latest
@@ -391,7 +396,11 @@ const listLicenseApplications = async (req, res) => {
     if (fyIn) rows = rows.filter((r) => r._years.has(fyIn));
     if (applicationTypeIn) rows = rows.filter((r) => r.applicationType === applicationTypeIn);
     if (otherAmountPersonIn) rows = rows.filter((r) => OA.keyOf(r.otherAmountStatus) === otherAmountPersonIn); // ✅ NEW
-    if (applicationStatusIn) rows = rows.filter((r) => r.applicationStatusName === applicationStatusIn); // ✅ NEW
+    // ✅ CHANGED — "Cancelled" = every face with a cancelled application, also when a newer
+    // application replaced it on the same site (same rule as the Cancelled Applications card)
+    const hasCancelledApplication = (r) => (r.cancelledApplicationCount || 0) > 0 || r.applicationCancelled || r.stage === "cancelled" || r.applicationStatusName === "Cancelled";
+    if (applicationStatusIn === "Cancelled") rows = rows.filter(hasCancelledApplication);
+    else if (applicationStatusIn) rows = rows.filter((r) => r.applicationStatusName === applicationStatusIn);
 
     // ✅ NEW — count per licenseStatusType (after search / mediaDetailId, before the stage / status / type filters)
     const licenseStatusTypeCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
@@ -419,6 +428,8 @@ const listLicenseApplications = async (req, res) => {
       pendingLicenseAmount: 0, // total of the amount requests waiting for CMD
       pendingApplicationAmount: 0, // application amount of the applications waiting for CMD
       pendingOtherAmountApprovals: rows.filter((r) => r.pendingOtherAmountApproval).length, // ✅ NEW
+      // ✅ CHANGED — every cancelled application, also when a newer application replaced it on the face
+      cancelledApplications: rows.reduce((n, r) => n + Math.max(r.cancelledApplicationCount || 0, r.applicationCancelled || r.stage === 'cancelled' || r.applicationStatusName === 'Cancelled' ? 1 : 0), 0),
     };
     rows.forEach(({ stage, _src: { app, lic, reqs } }) => {
       if (app?.status === "Pending") {
@@ -622,7 +633,9 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
   if (!appDoc && !license && !requests.length) throw notFound(notFoundMessage);
   // ✅ NEW — Application Status is locked once the application's amount request is sent
   const sentFor = (a) => requests.some((r) => String(r.licenseApplicationId || "") === String(a?._id || "-") && r.requestType !== "Existing");
-  const appResponse = (a) => toApplicationResponse(a, { amountRequestSent: sentFor(a) });
+  // ✅ NEW — its amount request is Licensed → Application Status "Licensed" (older applications too)
+  const licensedFor = (a) => requests.some((r) => String(r.licenseApplicationId || "") === String(a?._id || "-") && r.status === "Licensed");
+  const appResponse = (a) => toApplicationResponse(a, { amountRequestSent: sentFor(a), amountRequestLicensed: licensedFor(a) });
   // ✅ NEW — cancelled applications (details + PDFs + their withdrawn other amounts), newest first;
   // they are not part of the license cycles / past values
   const cancelled = apps.filter(AS.isCancelledApplication);
@@ -664,7 +677,7 @@ async function buildFaceDetail(mediaDetailId, app, notFoundMessage) {
     // ✅ CHANGED — cancelled applications are left out (past values / cycles); see cancelledApplications
     applications: apps.filter((a) => !AS.isCancelledApplication(a)).map(appResponse), // every application of the face (first + renewals)
     cancelledApplications, // ✅ NEW
-    applicationStatusInfo: appDoc ? AS.toApplicationStatusResponse(appDoc, { amountRequestSent: sentFor(appDoc) }) : null, // ✅ NEW
+    applicationStatusInfo: appDoc ? AS.toApplicationStatusResponse(appDoc, { amountRequestSent: sentFor(appDoc), amountRequestLicensed: licensedFor(appDoc) }) : null, // ✅ NEW
     applicationStatusOptions: AS.APPLICATION_STATUSES, // ✅ NEW
     amountRequests: requests.map(toAmountResponse),
     currentLicense: lic ? { ...lic, licenseHistory: undefined } : null,

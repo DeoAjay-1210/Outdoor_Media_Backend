@@ -57,6 +57,20 @@ const setDefaultApplicationStatus = (doc, user, now, remark) => {
   if (typeof doc.markModified === "function") doc.markModified("applicationStatusHistory");
 };
 
+/** ✅ NEW — Application Status "Licensed" set by the system (final license saved / existing license created) */
+const licensedStatusFields = (doc, user, now, remark) => {
+  const previous = AS.applicationStatusOf(doc);
+  return {
+    applicationStatus: AS.LICENSED_STATUS,
+    applicationStatusAt: now,
+    applicationStatusBy: user?.userName || "",
+    applicationStatusHistory: [
+      ...(doc?.applicationStatusHistory || []),
+      AS.statusHistoryEntry({ status: AS.LICENSED_STATUS, previousStatus: previous === AS.LICENSED_STATUS ? "" : previous, statusAt: now, remark, user, at: now }),
+    ],
+  };
+};
+
 // ✅ CHANGED — opts.amountRequestSent: Application Status locked (detail screen passes it)
 const toApplicationResponse = (doc, opts = {}) => {
   const a = plain(doc);
@@ -176,7 +190,7 @@ const toAmountResponse = (doc) => {
 
 const LICENSE_KEYS = [
   "licenseApplicationId", "amountRequestId", "requestType", "applicationNumber", "propertyId", "lightingType",
-  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "onlineReceiptPDF", "validFrom", "licenseValidTill",
+  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "onlineReceiptPDF", "urnNumber", "beneficiaryName", "licenseDate", "validFrom", "licenseValidTill",
   "financialYearAmounts", "licenseAmount", "otherAmounts", "otherAmount", "flagAmountEnabled", "flagAmount",
   "flagAmountPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
 ];
@@ -202,6 +216,8 @@ const licenseView = (l) => ({
   paymentType: l.paymentType || "",
   ddPDF: fileOrNull(l.ddPDF),
   onlineReceiptPDF: fileOrNull(l.onlineReceiptPDF), // ✅ NEW
+  urnNumber: l.urnNumber || "", // ✅ NEW
+  beneficiaryName: l.beneficiaryName || "", // ✅ NEW
   validFrom: l.validFrom || null,
   validTill: l.licenseValidTill || null,
   licenseStatus: l.licenseStatus ?? null,
@@ -341,6 +357,11 @@ const readExistingLicenseFields = (req) => {
   if (receiptOnline !== undefined) receipt.onlineReceiptPDF = receiptOnline;
   const receiptDd = H.pdfFromReq(req, "receiptDdPDF");
   if (receiptDd !== undefined) receipt.ddPDF = receiptDd;
+  // ✅ NEW — receipt DD URN / Beneficiary (own keys: urnNumber / beneficiaryName are the license's)
+  const receiptUrn = H.readText(body, "receiptUrnNumber");
+  if (receiptUrn !== undefined) receipt.urnNumber = receiptUrn;
+  const receiptBeneficiary = H.readText(body, "receiptBeneficiaryName");
+  if (receiptBeneficiary !== undefined) receipt.beneficiaryName = receiptBeneficiary;
   const receiptNumber = H.readText(body, "receiptNumber");
   if (receiptNumber !== undefined) receipt.receiptNumber = receiptNumber;
   const receiptDate = H.readDate(body, "receiptDate");
@@ -415,6 +436,8 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
       receipt: hasReceipt
         ? { receiptNumber: "", receiptDate: null, receiptPDF: null, remark: "", ...receipt, uploadedBy: user?.userName || "", uploadedByUserId: userIdOf(user), uploadedAt: now }
         : null,
+      // ✅ NEW — an existing license is already issued: Application Status "Licensed" (no Zone / Police steps)
+      ...licensedStatusFields(null, user, now, "Existing license created"),
       createdBy: user?.userName || "",
       createdByUserId: userIdOf(user),
       createdAt: now,
@@ -1232,6 +1255,16 @@ const issueLicense = async (req, res) => {
     request.updatedBy = user?.userName || "";
     request.updatedAt = now;
     await request.save();
+
+    // ✅ NEW — final license saved: the application's status becomes "Licensed" automatically
+    if (request.licenseApplicationId) {
+      const appDoc = await LicenseApplication.findById(request.licenseApplicationId);
+      if (appDoc && !AS.isCancelledApplication(appDoc)) {
+        Object.assign(appDoc, licensedStatusFields(appDoc, user, now, `License ${licenseNumber} issued`));
+        appDoc.markModified("applicationStatusHistory");
+        await appDoc.save();
+      }
+    }
 
     notifyLicenseChat("issued", { license });
     return successResponse(res, "License issued successfully", { ...toLicenseResponse(license), requestType: request.requestType }, 200);

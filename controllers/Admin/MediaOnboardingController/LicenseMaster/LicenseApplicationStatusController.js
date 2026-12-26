@@ -33,7 +33,8 @@ const findApplication = async (id) => {
 // GET /admin/license-application-status-options
 const getApplicationStatusOptions = async (req, res) =>
   successResponse(res, "Application status options fetched successfully", {
-    options: AS.APPLICATION_STATUSES,
+    options: AS.USER_APPLICATION_STATUSES, // ✅ CHANGED — Licensed is set by the system only
+    licensedStatus: AS.LICENSED_STATUS,
     defaultStatus: AS.DEFAULT_APPLICATION_STATUS,
     nextStepStatus: AS.COMMITTEE_STATUS,
     cancelledStatus: AS.CANCELLED_STATUS,
@@ -44,6 +45,32 @@ const getApplicationStatus = async (req, res) => {
   try {
     const app = await findApplication(String(req.params?.id ?? "").trim());
     const sent = await amountRequestSentFor(app);
+    // ✅ NEW — licensed before "Licensed" was stored: the license is issued, so save "Licensed"
+    // once (with an activity entry) and the status card shows the Licensed step done
+    const licensedReq = app.applicationStatus !== AS.LICENSED_STATUS && !AS.isCancelledApplication(app)
+      ? await LicenseAmountRequest.findOne({ licenseApplicationId: app._id, status: "Licensed" }).sort({ licensedAt: -1 }).lean()
+      : null;
+    if (licensedReq) {
+      const at = licensedReq.licensedAt || nowIST();
+      const previous = AS.applicationStatusOf(app);
+      const number = licensedReq.issuedLicenseNumber || "";
+      app.applicationStatus = AS.LICENSED_STATUS;
+      app.applicationStatusAt = at;
+      app.applicationStatusBy = licensedReq.issuedBy || "";
+      app.applicationStatusHistory = [
+        ...(app.applicationStatusHistory || []),
+        AS.statusHistoryEntry({
+          status: AS.LICENSED_STATUS,
+          previousStatus: previous === AS.LICENSED_STATUS ? "" : previous,
+          statusAt: at,
+          remark: number ? `License ${number} issued` : "License issued",
+          user: { userName: licensedReq.issuedBy || "System" },
+          at,
+        }),
+      ];
+      app.markModified("applicationStatusHistory");
+      await app.save();
+    }
     return successResponse(res, "Application status fetched successfully", AS.toApplicationStatusResponse(app, { amountRequestSent: sent }), 200);
   } catch (error) {
     return fail(res, error);
@@ -61,8 +88,9 @@ const updateApplicationStatus = async (req, res) => {
     if (await amountRequestSentFor(app)) throw badRequest("License amount request is already sent — the application status cannot be changed");
 
     const status = AS.matchApplicationStatus(body.status);
-    if (!status) throw badRequest(`status must be one of: ${AS.APPLICATION_STATUSES.join(", ")}`);
+    if (!status || status === AS.LICENSED_STATUS) throw badRequest(`status must be one of: ${AS.USER_APPLICATION_STATUSES.join(", ")}`);
     const previous = AS.applicationStatusOf(app);
+    if (previous === AS.LICENSED_STATUS) throw badRequest("The application is already Licensed — the status cannot be changed");
     if (status === previous) throw badRequest(`Application status is already ${status}`);
     const statusAt = AS.readStatusDateTime(body);
     const remark = H.readText(body, "remark") || "";
