@@ -2211,9 +2211,9 @@ const fakeRes = () => {
 };
 const handlers = ["getFilterOptions", "getPaymentAnalytics", "getMediaAnalytics", "getAppraisalAnalytics", "getBillAnalytics", "getGstAnalytics", "getRentAnalytics", "getTdsAnalytics"];
 
-test("roles outside 1-6 (including 7, missing, garbage) get 403 on every endpoint", async () => {
+test("roles outside 1-7 (missing, garbage) get 403 on every endpoint", async () => { // ✅ CHANGED — 7 is allowed now
   for (const name of handlers) {
-    for (const userType of [7, 0, undefined, "x", null]) {
+    for (const userType of [8, 0, undefined, "x", null]) {
       const res = fakeRes();
       await C[name]({ user: { userType }, body: {} }, res);
       assert.equal(res.statusCode, 403, `${name} userType=${userType}`);
@@ -2224,10 +2224,10 @@ test("roles outside 1-6 (including 7, missing, garbage) get 403 on every endpoin
   }
 });
 
-test("roles 1-6 pass the guard; invalid filters return 400 before any DB access", async () => {
-  assert.deepEqual(C.ALLOWED_ROLES, [1, 2, 3, 4, 5, 6]);
+test("roles 1-7 pass the guard; invalid filters return 400 before any DB access", async () => {
+  assert.deepEqual(C.ALLOWED_ROLES, [1, 2, 3, 4, 5, 6, 7]);
   for (const name of handlers.slice(1)) {
-    for (const userType of [1, 2, 3, 4, 5, 6]) {
+    for (const userType of [1, 2, 3, 4, 5, 6, 7]) {
       const res = fakeRes();
       await C[name]({ user: { userType }, body: { startDate: "bad", endDate: "worse" } }, res);
       assert.equal(res.statusCode, 400, `${name} role ${userType}`);

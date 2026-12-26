@@ -1,10 +1,11 @@
 const LandOwnerMaster = require("../../../models/Admin/LandOwnerMasterSchema/LandOwnerMasterSchema");
 const MediaOnboarding = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardingSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
-const { computeRentalDueStats, getFaceRoleStatus, roleStatus } = require("../../../utils/rentalDueStats");
+const { computeRentalDueStats, getFaceRoleStatus, roleStatus, isAdvanceApprovedEarlier } = require("../../../utils/rentalDueStats"); // ✅ CHANGED — + isAdvanceApprovedEarlier
 const { parseBillDateFilter, siteBillDate, billDateInMonth } = require("../../../utils/billDate"); // ✅ NEW — billDate filter
 const mongoose = require("mongoose");
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema"); // ✅ NEW — site-filter billAmount / advanceAmount
+const { findFromBaseDocs } = require("../../../utils/leanProjection"); // ✅ NEW (PERF)
 
 // ✅ NEW — rent revision helpers for landowner/site-filter
 const REVISION_ROLE_NAMES = { 1: "Rental Executive", 2: "Rental Manager", 3: "CMD" };
@@ -1444,6 +1445,34 @@ const isCmdDueFullySettled = (mediaLike, owners, due) => {
   return true;
 };
 
+// ─────────────────────────────────────────────────────────────
+// ✅ PERF — site-filter downloads each site ONCE (was twice: site list +
+// header summary). Data, filters and calculations are unchanged:
+//  • the summary docs (same query, same fields) are fetched first;
+//  • the site list keeps its own query (ids only) and takes ONLY its own
+//    projection fields from those docs as a separate deep copy; sites not in
+//    the summary set (e.g. inactive) are fetched with the old projection.
+//  • big landowner file / linkedSites fields (not read by any summary
+//    calculation) are not downloaded for the summary.
+// ─────────────────────────────────────────────────────────────
+const SITE_FILTER_SUMMARY_FIELDS = [
+  "status", "gstApplicableFlag", "mediaDetails", "updatedAt", "rentalPayment", "landOwners", "ledger",
+  "ledgerHistory", "gstBalanceHistory", "rentalDue", "rentalDueEntries", "appraisal", "arrearsDue",
+];
+const SITE_FILTER_SUMMARY_UNUSED = [
+  "landOwners.linkedSites", "landOwners.aadharCardImage", "landOwners.bankPassbook",
+  "landOwners.cancelCheckLeaf", "landOwners.panCardImage",
+];
+// helpers shared with ledger-list → utils/leanProjection
+const fetchSiteFilterBaseDocs = (summaryQuery, extraFields) =>
+  MediaOnboarding.aggregate([
+    { $match: summaryQuery },
+    { $project: Object.fromEntries([...SITE_FILTER_SUMMARY_FIELDS, ...extraFields].map((f) => [f, 1])) },
+    { $unset: SITE_FILTER_SUMMARY_UNUSED },
+  ]);
+const loadSiteFilterRelatedDocs = (mediaQuery, mediaProjection, baseDocs) =>
+  findFromBaseDocs(MediaOnboarding, mediaQuery, mediaProjection, baseDocs);
+
 const landOwnerSiteFilter = async (req, res) => {
   try {
       const {
@@ -1693,10 +1722,25 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
       }
     }
 
-    let relatedMediaDocs = await MediaOnboarding.find(
-      mediaQuery,
-      mediaProjection,
-    ).lean();
+    // ✅ MOVED UP (unchanged) — header summary query; its docs are now
+    // fetched here once and reused for the site list (see loadSiteFilterRelatedDocs)
+    let summaryQuery = { "mediaDetails.status": 1 };
+    if (city) {
+      if (Array.isArray(city)) {
+        summaryQuery["mediaDetails.city"] = {
+          $in: city.map((c) => new RegExp(`^${escapeRegex(String(c).trim())}$`, "i")),
+        };
+      } else {
+        summaryQuery["mediaDetails.city"] = new RegExp(`^${escapeRegex(String(city).trim())}$`, "i");
+      }
+    }
+    // ✅ PERF — one download for both (+ agreementDocVerification for the site list)
+    const siteFilterBaseDocs = await fetchSiteFilterBaseDocs(summaryQuery, ["agreementDocVerification"]);
+
+    // ✅ CHANGED (PERF) — same docs / fields / order as
+    // MediaOnboarding.find(mediaQuery, mediaProjection).lean(), without
+    // downloading the sites again
+    let relatedMediaDocs = await loadSiteFilterRelatedDocs(mediaQuery, mediaProjection, siteFilterBaseDocs);
 
     // ✅ NEW — billDate (5 / 10 / 15 / 20 / 25 / 30) also filters the SITE LIST:
     // only sites with that bill date are listed, together with pendingSite /
@@ -2329,6 +2373,8 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
     };
 
     const siteMap = new Map();
+    // ✅ NEW — dues approved via an advance that was approved in an earlier month (not approved this month)
+    const earlierAdvanceDues = new WeakSet();
     relatedMediaDocs.forEach((mediaDoc) => {
       const ownersOnThisSite = (mediaDoc.landOwners || []).filter(
         (o) => o.landOwnerMasterId,
@@ -2377,6 +2423,9 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
             ? `${SITE_FILTER_MONTH_NAMES[new Date(due.dueDate).getMonth()]} ${new Date(due.dueDate).getFullYear()}`
             : null,
         };
+      });
+      rentalDue.forEach((due) => {
+        if (isAdvanceApprovedEarlier(mediaDoc, due, referenceYear, referenceMonthIdx + 1)) earlierAdvanceDues.add(due); // ✅ NEW
       });
 
       // ✅ DISCOVERY: Check if any cycle in rentalDue indicates GST is present
@@ -2456,7 +2505,9 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
           parsed &&
           parsed.year === referenceYear &&
           parsed.monthIdx === referenceMonthIdx &&
-          due.approvalStatus === 3
+          due.approvalStatus === 3 &&
+          // ✅ NEW — advance approved in an earlier month → not approved this month (same as approvedCount)
+          !earlierAdvanceDues.has(due)
         );
       });
       const hasPendingSite = rentalDue.some((due) => {
@@ -2554,7 +2605,7 @@ const restrictMediaIds = (Array.isArray(req.body?.mediaIds) ? req.body.mediaIds 
       // ✅ NEW — with roleType, approved / pending / overDue per face follow the
       // same role rule as the header counts (waiting on that role)
       const roleFaceFlags = targetRole
-        ? getFaceRoleStatus(mediaDoc, { year: referenceYear, month: referenceMonthIdx + 1, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, overdueByRole: true, pastOverdueOnly: true, includeZeroAmountBills: true, overdueAnyFacePending: true }) // ✅ CHANGED — overDue = past months only; ✅ NEW — a ₹0 bill counts; any face pending = overdue
+        ? getFaceRoleStatus(mediaDoc, { year: referenceYear, month: referenceMonthIdx + 1, targetRole, pendingAtRoleOnly: true, singleBillAsSite: true, overdueByRole: true, pastOverdueOnly: true, includeZeroAmountBills: true, overdueAnyFacePending: true, advanceFullAmountInApproved: true }) // ✅ CHANGED — overDue = past months only; ✅ NEW — a ₹0 bill counts; any face pending = overdue
         : null;
       // ✅ NEW — overDue = PAST months only (same rule as the overDue header);
       // without roleType: past bills not approved (overall status)
@@ -2810,7 +2861,8 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
 
         const isPending = !isPaidForRent;
 
-        let matchesApproved = due.approvalStatus === 3;
+        // ✅ CHANGED — advance approved in an earlier month → not approved this month (same as approvedCount)
+        let matchesApproved = due.approvalStatus === 3 && !earlierAdvanceDues.has(due);
         let matchesPending = due.approvalStatus === 1 || due.approvalStatus === 2;
         let matchesOverDue =
           due.approvalStatus === 4 ||
@@ -2821,7 +2873,7 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
         // earlier roles approved, this role not yet).
         if (targetRole) {
           const { isApproved: roleApproved, isOpen: roleOpen } = roleStatus(due, targetRole, { pendingAtRoleOnly: true });
-          matchesApproved = roleApproved;
+          matchesApproved = roleApproved && !earlierAdvanceDues.has(due); // ✅ CHANGED — + earlier advance
           matchesPending = roleOpen;
           // ✅ NEW — overDue also follows the role: only dues waiting on that role
           // (e.g. CMD: Executive + Manager approved, CMD not yet)
@@ -3875,21 +3927,12 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
     // now ALWAYS reflect the global system-wide totals for all active sites,
     // regardless of search filters or whether owners were found. This ensures
     // the "180000" and other header data mentioned in your prompt stays consistent.
-  let summaryQuery = { "mediaDetails.status": 1 };
-    if (city) {
-      if (Array.isArray(city)) {
-        summaryQuery["mediaDetails.city"] = {
-          $in: city.map((c) => new RegExp(`^${escapeRegex(String(c).trim())}$`, "i")),
-        };
-      } else {
-        summaryQuery["mediaDetails.city"] = new RegExp(`^${escapeRegex(String(city).trim())}$`, "i");
-      }
-    }
-
-    const summaryDocs = await MediaOnboarding.find(
-      summaryQuery,
-      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries appraisal arrearsDue", // ✅ CHANGED — arrearsDue: rent revision arrears / advance in newOverallLedgerSummary
-    ).lean();
+    // ✅ CHANGED (PERF) — summaryQuery moved up; the docs were fetched once there
+    // (same query and fields: "status gstApplicableFlag mediaDetails updatedAt
+    // rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue
+    // rentalDueEntries appraisal arrearsDue"). The site-list-only field is dropped here.
+    const summaryDocs = siteFilterBaseDocs;
+    summaryDocs.forEach((d) => { delete d.agreementDocVerification; });
 
     for (const media of summaryDocs) {
       await ensureRentalDueForCycles(
@@ -3960,6 +4003,8 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
         overdueAnyFacePending: true,
         // ✅ NEW — dueThisMonth: a bill approved via a full advance shows the full month amount (not ₹0)
         advanceFullAmountInDue: true,
+        // ✅ NEW — approved: a bill approved via a full advance shows the full month amount (not ₹0)
+        advanceFullAmountInApproved: true,
         ...(billDateFilter.length
           ? {
               // ✅ FIXED — never before the bill's OWN due date: billDate slot 15 but
@@ -3990,6 +4035,7 @@ gstBalanceHistory: mediaDoc.gstBalanceHistory,
             includeZeroAmountBills: true, // ✅ NEW — a ₹0 bill counts (same as rentalDueStats above)
             overdueAnyFacePending: true, // ✅ NEW — same as rentalDueStats above
             advanceFullAmountInDue: true, // ✅ NEW — same as rentalDueStats above
+            advanceFullAmountInApproved: true, // ✅ NEW — same as rentalDueStats above
           })
         : rentalDueStats;
     const dueThisMonthOwners = (dueThisMonthStats.landOwners || {}).dueThisMonth || [];
@@ -4187,15 +4233,17 @@ const cityMatchQuery = city
             advanceAmount: bucket("advance"),
           };
         })(),
-        newOverallLedgerSummary: calculateNewOverallLedgerSummary(
-          summaryDocs,
-          parseSiteFilterMonthParam(typeof req.body?.dueMonth === "string" ? req.body.dueMonth.trim() : "") ||
-            // ✅ FIXED — no monthFilter → the CURRENT month (same month as
-            // dueThisMonth), not each site's latest bill cycle (a yearly site
-            // billed in Sep was counted as "current month" in October)
-            outstandingMonthYear,
-          { pendingRevisions: allRevisions.filter((r) => r.status === "Pending") }, // ✅ NEW — Pending revisions in New Bill / Advance OverAll + Remaining
-        ),
+        newOverallLedgerSummary: {
+          ...calculateNewOverallLedgerSummary(
+            summaryDocs,
+            parseSiteFilterMonthParam(typeof req.body?.dueMonth === "string" ? req.body.dueMonth.trim() : "") ||
+              // ✅ FIXED — no monthFilter → the CURRENT month (same month as
+              // dueThisMonth), not each site's latest bill cycle (a yearly site
+              // billed in Sep was counted as "current month" in October)
+              outstandingMonthYear,
+            { pendingRevisions: allRevisions.filter((r) => r.status === "Pending") }, // ✅ NEW — Pending revisions in New Bill / Advance OverAll + Remaining
+          ),
+        },
         // ✅ NEW: Rental Due Stats
         // ✅ CHANGED — not filtered by billDate (see dueThisMonthStats)
         dueThisMonth: {

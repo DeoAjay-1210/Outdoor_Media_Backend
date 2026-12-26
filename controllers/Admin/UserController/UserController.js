@@ -34,10 +34,12 @@ const USER_TYPE_LABELS = {
   4: "Other",
   5: "Accounts", // ✅ NEW
   6: "Admin", // ✅ NEW
+  7: "License & EB Executive", // ✅ CHANGED — login removed; label kept only for older records
 };
 
 // ✅ NEW — userType 4 (Other) and 5 (Accounts) can only register and log in
-const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6]; // ✅ CHANGED — + 6 Admin
+// ✅ CHANGED — 7 (License & EB Executive) removed: the Rental Executive (1) now handles License + EB
+const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6];
 const REGISTER_LOGIN_USER_TYPE_MESSAGE =
   "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD), 4 (Other), 5 (Accounts), 6 (Admin)";
 
