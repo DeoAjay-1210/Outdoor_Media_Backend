@@ -55,6 +55,11 @@ const readMonth = (body, key) => {
 const PHASES = { 1: "Single Phase", 3: "Three Phase" };
 const supplyOf = (a) => a.supplyType || [a.categoryOfSupply, a.tariffApplied].filter(Boolean).join(" / ");
 const codesOf = (l) => (l.faces || []).map((f) => f.mediaCode).filter(Boolean).join(", ");
+/** every site name of the line, one per line: "Site A,\nSite B" */
+const siteNamesOf = (l) => {
+  const names = [...new Set((l.faces || []).map((f) => String(f.mediaName || "").trim()).filter(Boolean))];
+  return names.join(",\n") || l.mediaName || "";
+};
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const inr = (n) => `₹${round2(n).toLocaleString("en-IN")}`;
 // ✅ NEW — balance distribution: receiver (+ share) and each item, one per line
@@ -90,14 +95,15 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
   const inRange = (key) => key && (!fromMonth || key >= fromMonth) && (!toMonth || key <= toMonth);
   const billRows = [];
   const details = [];
-  lines.forEach((l) => {
+  const bySite = (x, y) => String(x.mediaName || "").localeCompare(String(y.mediaName || ""));
+  [...lines].sort(bySite).forEach((l) => {
     const a = l.application || {};
     const c = l.connection || {};
     const bills = (l.bills || []).filter((b) => inRange(monthKeyOf(b.billToDate)));
     bills.forEach((b) => billRows.push({ l, b, key: monthKeyOf(b.billToDate) }));
     details.push([
       0,
-      l.mediaName || "",
+      siteNamesOf(l),
       codesOf(l),
       l.city || "",
       E.ENTRY_TYPES[l.entryType] || "",
@@ -123,15 +129,14 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
       c.ifsc || "",
     ]);
   });
-  details.sort((x, y) => String(x[1]).localeCompare(String(y[1])));
   details.forEach((r, i) => (r[0] = i + 1));
 
   // month (oldest first), then site
-  billRows.sort((x, y) => x.key.localeCompare(y.key) || String(x.l.mediaName || "").localeCompare(String(y.l.mediaName || "")));
+  billRows.sort((x, y) => x.key.localeCompare(y.key) || bySite(x.l, y.l));
   const bills = billRows.map(({ l, b, key }, i) => [
     i + 1,
     monthName(key),
-    l.mediaName || "",
+    siteNamesOf(l),
     codesOf(l),
     l.connection?.serviceConnectionNumber || "",
     l.connection?.meterNumber || "",
@@ -310,4 +315,4 @@ const downloadEbExcel = async (req, res) => {
 };
 
 // ✅ CHANGED — styledSheet / dash / day / dayTime / round2 shared with the License Excel
-module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, DETAIL_HEAD, distributionOf, advanceDetailsOf, monthName, monthKeyOf, styledSheet, dash, day, dayTime, round2 };
+module.exports = { downloadEbExcel, buildEbExcelRows, ebWorkbook, DETAIL_HEAD, distributionOf, advanceDetailsOf, monthName, monthKeyOf, readMonth, styledSheet, dash, day, dayTime, round2 };

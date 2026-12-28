@@ -409,6 +409,19 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.strictEqual(res.body.data.list[0].serviceConnectionNumber, "04-999");
   res = await call(V.listEbBills, { fromDate: "2026-11-01", toDate: "2026-11-30" });
   assert.strictEqual(res.body.data.summary.totalBills, 1);
+  // from / to month (bill month = month of billToDate): bill 1 Dec 2026 (approved), bill 2 Jan 2027 (pending); list + summary
+  const inMonths = async (f) => {
+    const r = await call(V.listEbBills, f);
+    ok(r);
+    const s = r.body.data.summary;
+    return [r.body.data.list.map((b) => b.amount), s.totalBills, s.pending, s.approved];
+  };
+  assert.deepStrictEqual(await inMonths({ fromMonth: "2026-12", toMonth: "2027-01" }), [[4800, 2500], 2, 1, 1]);
+  assert.deepStrictEqual(await inMonths({ fromMonth: "2026-12", toMonth: "2026-12" }), [[2500], 1, 0, 1]);
+  assert.deepStrictEqual(await inMonths({ fromMonth: "2027-01" }), [[4800], 1, 1, 0]);
+  assert.deepStrictEqual(await inMonths({ toMonth: "2026-11" }), [[], 0, 0, 0]); // period starts in Oct, bill month is Dec
+  assert.deepStrictEqual(await inMonths({ fromMonth: "2026-12", toMonth: "2026-12", status: "Pending", groupBy: "line" }), [[], 0, 0, 0]);
+  err(await call(V.listEbBills, { fromMonth: "2026-13" }), 400, /fromMonth must be YYYY-MM/);
   // ✅ approver summary: Rental Manager → its pending + approved bills with amounts; CMD → none here
   res = await call(V.listEbBills, { approvalRole: 2, count: 1 });
   ok(res);

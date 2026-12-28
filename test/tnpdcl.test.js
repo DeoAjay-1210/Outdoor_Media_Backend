@@ -80,6 +80,11 @@ test("TN5 error pages are never a success: captcha message, form again, no dues,
   const captchaPage = FORM.replace("</form>", '<span class="ui-messages-error-summary">Invalid Captcha</span></form>');
   assert.strictEqual(P.parseBillResponse(captchaPage, BASE).code, "INVALID_CAPTCHA");
   assert.strictEqual(P.parseBillResponse(FORM, BASE).code, "INVALID_CAPTCHA_OR_INPUT");
+  // the live website's own messages, shown above the enquiry form
+  const said = (...m) => P.parseBillResponse(`<div class="ui-messages ui-widget">${m.map((x) => `<ul><li><span class="ui-messages-error-summary">${x}</span></li></ul>`).join("")}</div>${FORM}`, BASE).code;
+  assert.strictEqual(said("Kindly enter the registered mobile number for the given service connection number"), "INVALID_MOBILE");
+  assert.strictEqual(said("Kindly Check your Service connection number"), "INVALID_SERVICE_NUMBER");
+  assert.strictEqual(said("Kindly Check your Service connection number", "Captcha is invalid"), "INVALID_CAPTCHA");
   const mobilePage = FORM.replace("</form>", "<script>alert('Mobile number not registered for this service');</script></form>");
   assert.strictEqual(P.parseBillResponse(mobilePage, BASE).code, "INVALID_MOBILE");
   const noDues = RESULT.replace(/<div class="panel"><h3>Dues To Be Paid Details[\s\S]*?<\/div>/, "");
@@ -389,4 +394,26 @@ test("live consumption table: bill date, billing period and units of the bill wi
 test("summary PDF shows bill date, billing period and units", () => {
   const pdf = require("../utils/tnpdcl/summaryPdf").billSummaryPdf({ billAmount: 296, billDate: "16-12-2026", billFromDate: "2026-10-16", billToDate: "2026-12-16", units: 210, dueDateText: "05-01-2027", consumer: {}, duesRows: [] }).toString("latin1");
   for (const x of ["16-10-2026 to 16-12-2026", "(210)", "05-01-2027"]) assert.ok(pdf.includes(x), x);
+});
+
+test("TN wrong mobile / SC No with a correct code: the reply names the wrong number, not the code", async () => {
+  process.env.TNPDCL_BILL_FETCH_ENABLED = "true";
+  const reply = async (said) => {
+    store.reset();
+    const s = withStubs({ submitEnquiry: async () => ({ html: `<div class="ui-messages ui-widget"><span>${said}</span></div>${FORM}`, url: BASE }) });
+    try {
+      const { enquiryId } = (await call(T.startSession, { user })).body.data;
+      const r = await call(T.fetchBill, { user, body: { enquiryId, serviceConnectionNumber: "09101123456", registeredMobileNumber: "9876543210", captcha: "abc12" } });
+      return [r.statusCode, r.body.error.code, r.body.message];
+    } finally {
+      s.restore();
+    }
+  };
+  const mobile = await reply("Kindly enter the registered mobile number for the given service connection number");
+  assert.deepStrictEqual(mobile.slice(0, 2), [400, "INVALID_MOBILE"]);
+  assert.match(mobile[2], /^Wrong mobile number/);
+  const sc = await reply("Kindly Check your Service connection number");
+  assert.deepStrictEqual(sc.slice(0, 2), [400, "INVALID_SERVICE_NUMBER"]);
+  assert.match(sc[2], /^Wrong service connection number/);
+  delete process.env.TNPDCL_BILL_FETCH_ENABLED;
 });

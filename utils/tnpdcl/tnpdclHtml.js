@@ -312,6 +312,10 @@ const classifyMessages = (html, { deep = false } = {}) => {
   if (/ViewExpiredException|view\s*(could\s*not\s*be\s*restored|expired)/i.test(page)) return { code: "SESSION_EXPIRED", message: text };
   if (has(/(invalid|wrong|incorrect|mismatch)[^|]{0,30}captcha|captcha[^|]{0,30}(invalid|wrong|incorrect|mismatch|not\s*match)/i)) return { code: "INVALID_CAPTCHA", message: text };
   if (has(/captcha[^|]{0,30}expired/i)) return { code: "EXPIRED_CAPTCHA", message: text };
+  // the live website's own wording: "Kindly … registered mobile number for the … service connection number" (code accepted,
+  // mobile not registered for this connection) and "Kindly Check your Service connection number"
+  if (has(/kindly[^|]{0,20}registered\s*mobile/i)) return { code: "INVALID_MOBILE", message: text };
+  if (has(/kindly[^|]{0,12}service\s*connection/i)) return { code: "INVALID_SERVICE_NUMBER", message: text };
   if (has(/mobile[^|]{0,40}(invalid|not\s*(registered|match|linked)|incorrect)|(invalid|incorrect)[^|]{0,20}mobile/i)) return { code: "INVALID_MOBILE", message: text };
   if (has(/(service|s\/?c)[^|]{0,30}(invalid|not\s*(found|exist|available)|incorrect)|(invalid|incorrect)[^|]{0,20}(service|s\/?c)/i)) return { code: "INVALID_SERVICE_NUMBER", message: text };
   if (has(/session[^|]{0,20}(expired|timed?\s*out)/i)) return { code: "SESSION_EXPIRED", message: text };

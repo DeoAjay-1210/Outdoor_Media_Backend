@@ -89,3 +89,14 @@ test("X2 download: xlsx with 2 sheets, total row, no meter photo; bad month → 
     EbMaster.find = realFind;
   }
 });
+
+test("X3 combined sites: every site name of the line in both sheets; one site → plain name; sorted by site", () => {
+  const bill = { billFromDate: new Date("2026-10-01T00:00:00Z"), billToDate: new Date("2026-10-31T00:00:00Z"), amount: 1, approvalRole: 2, status: "Pending" };
+  const { details, bills } = X.buildEbExcelRows([
+    { mediaName: "Site B", faces: [{ mediaCode: "3", mediaName: "Site B" }, { mediaCode: "4", mediaName: "Site C" }], bills: [bill] },
+    { mediaName: "Site A", faces: [{ mediaCode: "1", mediaName: "Site A" }, { mediaCode: "2", mediaName: "Site A" }], bills: [bill] },
+    { mediaName: "Site D", faces: [{ mediaCode: "5" }], bills: [] },
+  ]);
+  assert.deepStrictEqual(details.map((r) => [r[0], r[1]]), [[1, "Site A"], [2, "Site B,\nSite C"], [3, "Site D"]]);
+  assert.deepStrictEqual(bills.map((r) => r[2]), ["Site A", "Site B,\nSite C"]);
+});
