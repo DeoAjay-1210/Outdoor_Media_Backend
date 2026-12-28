@@ -36,8 +36,9 @@
   },
   "nodemonConfig": {
     "ignore": [
-      "public/*",
-      "release/*"
+      "public/**",
+      "release/**",
+      "config/appRelease.json"
     ]
   }
 }
