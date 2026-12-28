@@ -109,7 +109,7 @@ test("EB5 handler: roles 1-7, echoes filters", async () => {
     await C.getEbDashboard({ user: { userType: 9 }, body: {} }, denied);
     assert.strictEqual(denied.code, 403);
     const ok = res();
-    await C.getEbDashboard({ user: { userType: 7 }, body: { city: "All Cities" } }, ok);
+    await C.getEbDashboard({ user: { userType: 1 }, body: { city: "All Cities" } }, ok);
     assert.strictEqual(ok.code, 200);
     assert.strictEqual(ok.body.data.summary.totalLines, 3);
     assert.strictEqual(ok.body.data.filters.city, null);

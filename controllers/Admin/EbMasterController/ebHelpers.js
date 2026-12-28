@@ -4,9 +4,9 @@ const H = require("../../../utils/licenseFlowHelpers");
 
 const { badRequest, isSent, isId, round2, userIdOf, ROLE_NAMES, ACTION_LABELS } = H;
 
-const EB_ROLE = 7; // License & EB Executive
-const RENTAL_EXECUTIVE_ROLE = 1; // ✅ NEW — Rental Executive: same EB flow as the License & EB Executive
-const EB_EDITOR_ROLES = [EB_ROLE, RENTAL_EXECUTIVE_ROLE]; // ✅ NEW — who can create / edit / request in the EB flow
+const RENTAL_EXECUTIVE_ROLE = 1; // Rental Executive
+const EB_ROLE = RENTAL_EXECUTIVE_ROLE; // Rental Executive (1)
+const EB_EDITOR_ROLES = [RENTAL_EXECUTIVE_ROLE]; // ✅ CHANGED — only Rental Executive (1) can edit EB (Site Executive on 7 has no EB access)
 const CMD_ROLE = 3;
 const RENTAL_MANAGER_ROLE = 2;
 const EB_BILL_CMD_LIMIT = 5000; // bill amount ≥ this → CMD, below → Rental Manager

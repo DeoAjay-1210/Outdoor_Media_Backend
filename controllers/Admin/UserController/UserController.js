@@ -13,6 +13,7 @@ const { nowIST } = require("../../../utils/updatedAt");
 // ENV VARIABLES FOR REGISTER PASSWORDS & FALLBACK LOGIN PINS
 // ============================================================
 const STAFF_REGISTER_PASSWORD = process.env.STAFF_REGISTER_PASSWORD;
+const SITE_EXECUTIVE_REGISTER_PASSWORD = process.env.SITE_EXECUTIVE_REGISTER_PASSWORD || process.env.STAFF_REGISTER_PASSWORD; // ✅ NEW — userType 7
 const TEAMHEAD_REGISTER_PASSWORD = process.env.TEAMHEAD_REGISTER_PASSWORD;
 const CMD_REGISTER_PASSWORD = process.env.CMD_REGISTER_PASSWORD || process.env.OWNER_REGISTER_PASSWORD;
 const OTHER_REGISTER_PASSWORD = process.env.OTHER_REGISTER_PASSWORD || process.env.Other_REGISTER_PASSWORD; // ✅ NEW — userType 4
@@ -25,7 +26,7 @@ const CMD_LOGIN_PIN = process.env.CMD_LOGIN_PIN || process.env.OWNER_LOGIN_PIN |
 
 // ============================================================
 // USER TYPE LABELS
-// 1 = Rental Executive | 2 = Rental Manager | 3 = CMD | 4 = Other | 5 = Accounts
+// 1 = Rental Executive | 2 = Rental Manager | 3 = CMD | 4 = Other | 5 = Accounts | 7 = Site Executive
 // ============================================================
 const USER_TYPE_LABELS = {
   1: "Rental Executive",
@@ -34,14 +35,13 @@ const USER_TYPE_LABELS = {
   4: "Other",
   5: "Accounts", // ✅ NEW
   6: "Admin", // ✅ NEW
-  7: "License & EB Executive", // ✅ CHANGED — login removed; label kept only for older records
+  7: "Site Executive", // ✅ CHANGED — userType 7 is now Site Executive
 };
 
-// ✅ NEW — userType 4 (Other) and 5 (Accounts) can only register and log in
-// ✅ CHANGED — 7 (License & EB Executive) removed: the Rental Executive (1) now handles License + EB
-const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6];
+// ✅ NEW — userType 7 (Site Executive) allowed for register & login
+const REGISTER_LOGIN_USER_TYPES = [1, 2, 3, 4, 5, 6, 7];
 const REGISTER_LOGIN_USER_TYPE_MESSAGE =
-  "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD), 4 (Other), 5 (Accounts), 6 (Admin)";
+  "Valid userType is required: 1 (Rental Executive), 2 (Rental Manager), 3 (CMD), 4 (Other), 5 (Accounts), 6 (Admin), 7 (Site Executive)";
 
 const logLoginLookup = (phone, userType, matched) => {
   if (process.env.NODE_ENV === "production") return;
@@ -138,6 +138,19 @@ const registerUser = async (req, res) => {
       }
       if (registerPassword !== ADMIN_REGISTER_PASSWORD) {
         return errorResponse(res, "Invalid Admin registration password", null, 400);
+      }
+    }
+
+    // ✅ NEW — userType 7 (Site Executive)
+    if (typeNum === 7) {
+      if (!SITE_EXECUTIVE_REGISTER_PASSWORD) {
+        return errorResponse(res, "Site Executive registration is not configured on the server", null, 400);
+      }
+      if (!registerPassword) {
+        return errorResponse(res, "Site Executive registration password is required", null, 400);
+      }
+      if (registerPassword !== SITE_EXECUTIVE_REGISTER_PASSWORD) {
+        return errorResponse(res, "Invalid Site Executive registration password", null, 400);
       }
     }
 

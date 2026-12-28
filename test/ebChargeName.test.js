@@ -7,7 +7,7 @@ const EbMaster = require("../models/Admin/EbMasterSchema/EbMasterSchema");
 const CN = require("../controllers/Admin/EbMasterController/EbChargeNameController");
 
 const oid = () => new mongoose.Types.ObjectId();
-const EXEC = { _id: oid(), userType: 7, userName: "Ramesh" };
+const EXEC = { _id: oid(), userType: 1, userName: "Ramesh" };
 const REXEC = { _id: oid(), userType: 1, userName: "Ajay" };
 const RM = { _id: oid(), userType: 2, userName: "Manager" };
 const q = (v) => ({ lean: async () => v });

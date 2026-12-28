@@ -24,13 +24,11 @@ const LEDGER_LIB = {
 
 // Roles 1-4 (Rental Executive, Rental Manager, CMD, Other/view-only).
 // Deliberately stricter than the dashboard's helper, which also admits role 5.
-const ALLOWED_ROLES = [1, 2, 3, 4, 5, 6, 7]; // ✅ CHANGED — + 5 Accounts, 6 Admin; ✅ + 7 License & EB Executive (every user type)
+const ALLOWED_ROLES = [1, 2, 3, 4, 5, 6]; // Site Executive (7) is blocked
 const allowedRole = (req) => ALLOWED_ROLES.includes(Number(req.user?.userType));
-// ✅ NEW — /report-analytics/overview only: every role (1-5)
-const OVERVIEW_ROLES = [1, 2, 3, 4, 5, 6, 7]; // ✅ CHANGED — + 6 Admin, + 7
-// ✅ NEW — License & EB Executive (7): only /report-analytics/overview and /report-analytics/rent
+const OVERVIEW_ROLES = [1, 2, 3, 4, 5, 6];
 const LICENSE_EB_ROLE = 7;
-const overviewAllowedRole = (req) => OVERVIEW_ROLES.includes(Number(req.user?.userType)) || Number(req.user?.userType) === LICENSE_EB_ROLE; // ✅ CHANGED — + 7
+const overviewAllowedRole = (req) => OVERVIEW_ROLES.includes(Number(req.user?.userType));
 const allowedRoleOr = (extraRoles) => (req) => allowedRole(req) || extraRoles.includes(Number(req.user?.userType));
 
 // face fields every chart reads: names / type / city for filters and labels, status for the site-status filter
@@ -245,7 +243,7 @@ const getAppraisalAnalytics = makeRowsHandler("appraisal", "Appraisal analytics 
 const getAgreementAnalytics = makeRowsHandler("agreements", "Agreement analytics fetched", buildAgreementRowsPage); // ✅ NEW — + body.rows
 const getTdsStatusAnalytics = makeRowsHandler("tdsStatus", "TDS status analytics fetched", buildTdsRowsPage); // ✅ NEW — + body.rows
 const getCampaignAnalytics = makeRowsHandler("campaign", "Campaign live status analytics fetched", buildCampaignRowsPage); // ✅ NEW — + body.rows
-const getRentAnalytics = makeRowsHandler("rent", "Rent analytics fetched", buildRentRowsPage, [LICENSE_EB_ROLE]); // ✅ NEW — Rent (Ledger rent per bill cycle); ✅ + 7
+const getRentAnalytics = makeRowsHandler("rent", "Rent analytics fetched", buildRentRowsPage); // ✅ NEW — Rent (Ledger rent per bill cycle); ✅ + 7
 
 const getFilterOptions = async (req, res) => {
   try {

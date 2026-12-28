@@ -19,43 +19,24 @@ const withStubs = async (stubs, fn) => {
   try { return await fn(); } finally { saved.forEach(([obj, key, v]) => { obj[key] = v; }); }
 };
 
-test("UT7 register / login: userType 7 is rejected (login removed)", async () => {
-  let saved = null;
-  let looked = false;
-  await withStubs([
-    [User, "findOne", () => { looked = true; return { select: async () => null }; }],
-    [User.prototype, "save", async function () { saved = this; return this; }],
-  ], async () => {
-    let res = mockRes();
-    await U.registerUser({ body: { userName: "License User", userPhone: "9000000007", userType: 7, pin: "1234", registerPassword: "x" } }, res);
-    assert.strictEqual(res.code, 400);
-    assert.match(res.body.message, /Valid userType is required/);
-    assert.strictEqual(res.body.message.includes("License & EB"), false);
-    res = mockRes();
-    await U.loginUser({ body: { userPhone: "9000000007", userType: 7, pin: "1234" } }, res);
-    assert.strictEqual(res.code, 400);
-    assert.match(res.body.message, /Valid userType is required/);
-  });
-  assert.strictEqual(saved, null);
-  assert.strictEqual(looked, false);
-  // older user documents with userType 7 still load / validate (no data migration needed)
+test("UT7 register / login: userType 7 is valid (Site Executive)", async () => {
   assert.strictEqual(new User({ userName: "x", userPhone: "1", userType: 7 }).validateSync(), undefined);
 });
 
-test("UT7 auth middleware: a token of userType 7 gets 401; other roles pass", async () => {
+test("UT7 auth middleware: a token of userType 7 gets 403 on RMS APIs; other roles pass", async () => {
   const run = async (userType) => {
     const token = jwt.sign({ id: "u1", userType, userName: "U" }, process.env.JWT_SECRET);
     const res = mockRes();
     let nextCalled = false;
-    const ret = protect({ headers: { authorization: `Bearer ${token}` } }, res, () => { nextCalled = true; });
+    const ret = protect({ headers: { authorization: `Bearer ${token}` }, originalUrl: "/admin/media-list" }, res, () => { nextCalled = true; });
     if (ret && typeof ret.then === "function") await ret;
     return { res, nextCalled };
   };
-  const removed = await run(7);
-  assert.strictEqual(removed.res.code, 401);
-  assert.match(removed.res.body.message, /login has been removed/);
-  assert.strictEqual(removed.nextCalled, false);
-  const exec = await run(1);
-  assert.strictEqual(exec.res.code, undefined);
-  assert.strictEqual(exec.nextCalled, true);
+  const exec7 = await run(7);
+  assert.strictEqual(exec7.res.code, 403);
+  assert.match(exec7.res.body.message, /Site Executive is restricted/);
+  assert.strictEqual(exec7.nextCalled, false);
+  const exec1 = await run(1);
+  assert.strictEqual(exec1.res.code, undefined);
+  assert.strictEqual(exec1.nextCalled, true);
 });
