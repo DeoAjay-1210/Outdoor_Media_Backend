@@ -16,8 +16,10 @@
 
 const HOST = (process.env.GCC_ERP_HOST || "https://erp.chennaicorporation.gov.in").replace(/\/+$/, "");
 const TX = "/eghordings/transactions/";
-const TIMEOUT_MS = parseInt(process.env.GCC_TIMEOUT_MS, 10) || 15000;
+const TIMEOUT_MS = parseInt(process.env.GCC_TIMEOUT_MS, 10) || 20000;
 const CACHE_TTL_MS = (parseInt(process.env.GCC_CACHE_TTL_MINUTES, 10) || 60) * 60 * 1000;
+// The ERP drops idle sessions; log in afresh before using a session idle longer than this.
+const SESSION_IDLE_MS = (parseInt(process.env.GCC_SESSION_IDLE_MINUTES, 10) || 15) * 60 * 1000;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 const LOG = "[GCC ERP]";
 
@@ -34,6 +36,8 @@ class GccErpError extends Error {
 const jar = new Map();
 let loginPromise = null;
 let loggedIn = false;
+let lastUsedAt = 0; // last successful authenticated request
+let sessionGen = 0; // +1 on every login: a multi-step flow that spans two sessions must restart
 
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
 
@@ -53,13 +57,22 @@ function storeCookies(res) {
 // The ERP's Apache drops idle keep-alive connections; a reused dead socket fails with these codes.
 const STALE_SOCKET_CODES = new Set(["UND_ERR_SOCKET", "ECONNRESET", "EPIPE", "UND_ERR_CLOSED"]);
 
-/** One HTTP hop; retries once on a fresh connection if a pooled socket was already closed by the ERP. */
+/**
+ * One HTTP hop; retries once on a fresh connection if a pooled socket was already closed by the ERP,
+ * or (GET only — safe to repeat) if the ERP stalled past the timeout, which it does intermittently.
+ */
 async function rawRequest(url, opts = {}) {
   try {
     return await rawRequestOnce(url, opts);
   } catch (err) {
-    if (!err.staleSocket) throw err;
-    console.warn(`${LOG} connection closed by ERP (${err.staleSocket}), retrying once`);
+    const isGet = (opts.method || "GET").toUpperCase() === "GET";
+    if (err.staleSocket) {
+      console.warn(`${LOG} connection closed by ERP (${err.staleSocket}), retrying once`);
+    } else if (err.timedOut && isGet) {
+      console.warn(`${LOG} ERP did not answer in ${TIMEOUT_MS} ms (${url.replace(HOST, "").split("?")[0]}), retrying once`);
+    } else {
+      throw err;
+    }
     return rawRequestOnce(url, opts);
   }
 }
@@ -79,7 +92,9 @@ async function rawRequestOnce(url, { method = "GET", body, headers = {} } = {}) 
     return { status: res.status, location: res.headers.get("location") || "", text };
   } catch (err) {
     if (err?.name === "TimeoutError" || err?.name === "AbortError") {
-      throw new GccErpError(`GCC ERP request timed out after ${TIMEOUT_MS} ms`, 504);
+      const e = new GccErpError(`GCC ERP request timed out after ${TIMEOUT_MS} ms`, 504);
+      e.timedOut = true;
+      throw e;
     }
     const code = err?.cause?.code || err?.code;
     const e = new GccErpError(`GCC ERP unreachable: ${code || err.message}`, 502);
@@ -132,10 +147,16 @@ async function doLogin() {
     throw new GccErpError("GCC ERP login failed (check GCC_ERP_USERNAME / GCC_ERP_PASSWORD)", 502);
   }
   loggedIn = true;
+  lastUsedAt = Date.now();
+  sessionGen += 1;
   console.log(`${LOG} logged in`);
 }
 
 function ensureLogin(force = false) {
+  if (loggedIn && !force && Date.now() - lastUsedAt > SESSION_IDLE_MS) {
+    console.log(`${LOG} session idle for ${Math.round((Date.now() - lastUsedAt) / 60000)} min, logging in again`);
+    loggedIn = false;
+  }
   if (loggedIn && !force) return Promise.resolve();
   if (!loginPromise) {
     loginPromise = doLogin().finally(() => {
@@ -158,8 +179,38 @@ async function authRequest(path, opts = {}) {
   }
   if (r.status === 403) throw new GccErpError(`GCC ERP denied access to ${path.split("?")[0]}`, 502);
   if (r.status >= 400) throw new GccErpError(`GCC ERP returned HTTP ${r.status}`, 502);
+  lastUsedAt = Date.now();
   return r;
 }
+
+/**
+ * Runs a whole ERP flow (e.g. open form → Next → read zones, or search → detail) and, if the
+ * session was lost part-way, logs in again and reruns it once from the first step: the ERP keeps
+ * per-session form state, so replaying only the failed request on a new session is not enough.
+ */
+async function withSession(name, flow) {
+  await ensureLogin();
+  const gen = sessionGen;
+  try {
+    return await flow();
+  } catch (err) {
+    const sessionChanged = sessionGen !== gen;
+    const retry = err instanceof GccErpError && (err.sessionSuspect || sessionChanged);
+    if (!retry) throw err;
+    console.warn(`${LOG} ${name}: ${err.message} — ${sessionChanged ? "session was renewed mid-flow" : "possible stale session"}, retrying with a fresh login`);
+    if (!sessionChanged) {
+      loggedIn = false;
+      await ensureLogin(true);
+    }
+    return flow();
+  }
+}
+
+/** An error caused by an unexpected page — often a dead session — worth one retry on a fresh login. */
+const suspect = (err) => {
+  err.sessionSuspect = true;
+  return err;
+};
 
 // ── parsing ──────────────────────────────────────────────────
 /**
@@ -173,7 +224,7 @@ function parseErpResultSet(text, context = "ERP") {
     json = typeof text === "string" ? JSON.parse(text) : text;
   } catch {
     console.error(`${LOG} ${context}: invalid JSON — ${String(text).slice(0, 200).replace(/\s+/g, " ")}`);
-    throw new GccErpError(`GCC ERP returned an unexpected (non-JSON) response for ${context}`, 502);
+    throw suspect(new GccErpError(`GCC ERP returned an unexpected (non-JSON) response for ${context}`, 502));
   }
   if (!json || typeof json !== "object" || !json.ResultSet || typeof json.ResultSet !== "object") {
     console.error(`${LOG} ${context}: missing ResultSet`);
@@ -229,6 +280,14 @@ async function cached(key, loader) {
       cache.set(key, { at: Date.now(), data });
       return data;
     })
+    .catch((err) => {
+      // ERP down / stalled: fall back to the last list GCC actually returned (never an invented or empty one).
+      if (hit && err instanceof GccErpError && err.status >= 502) {
+        console.warn(`${LOG} ${key}: ${err.message} — serving the last good list from ${new Date(hit.at).toISOString()}`);
+        return hit.data;
+      }
+      throw err;
+    })
     .finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
@@ -251,7 +310,7 @@ async function fetchZones() {
   await authRequest(`${TX}hordingsApplication!newform.action`);
   // Step 1 needs a category / sub-category / lighting type to show step 2; the zone list is the same for all.
   const subs = await fetchAjaxList("loadSubCategories", "categoryId", "1", "sub-categories");
-  if (!subs.length) throw new GccErpError("GCC ERP returned no sub-categories; cannot open the zone step", 502);
+  if (!subs.length) throw suspect(new GccErpError("GCC ERP returned no sub-categories; cannot open the zone step", 502));
 
   const form = new FormData();
   form.append("appType", "new");
@@ -268,10 +327,13 @@ async function fetchZones() {
   const zones = parseSelectOptions(r.text, "zone");
   if (!zones) {
     console.error(`${LOG} zone <select> not found on step 2 (HTTP ${r.status}, ${r.text.length} bytes)`);
-    throw new GccErpError("GCC ERP zone list not found on the application form", 502);
+    throw suspect(new GccErpError("GCC ERP zone list not found on the application form", 502));
   }
   return zones;
 }
+
+/** One dependent-dropdown list, retried once on a fresh login if the session turned out to be dead. */
+const ajaxList = (action, param, id, context) => withSession(context, () => fetchAjaxList(action, param, id, context));
 
 // ── application lookup (read-only) ───────────────────────────
 const normLabel = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -332,6 +394,14 @@ async function resolveLocation(labels) {
  */
 async function fetchApplication(applicationNo) {
   const wanted = applicationNo.trim();
+  const details = await withSession(`application ${wanted}`, () => readApplication(wanted));
+  // Location lookups run outside the search → detail flow; each is its own session-safe call.
+  const l = details.locationLabels;
+  return { ...details, location: await resolveLocation([l.zone, l.ward, l.area, l.location, l.street]) };
+}
+
+/** Search → detail pages for one application (one ERP session). */
+async function readApplication(wanted) {
   await authRequest(`${TX}hordingsApplication!view.action`);
   const search = await authRequest(`${TX}hordingsApplication.action`, {
     method: "POST",
@@ -364,7 +434,7 @@ async function fetchApplication(applicationNo) {
   const f = (label) => detailField(t, label);
   if (normLabel(f("Applicant No")) !== normLabel(wanted)) {
     console.error(`${LOG} detail page for ${wanted} did not show the expected application (got "${f("Applicant No")}")`);
-    throw new GccErpError("GCC ERP application detail page could not be read", 502);
+    throw suspect(new GccErpError("GCC ERP application detail page could not be read", 502));
   }
 
   const num = (s) => {
@@ -396,7 +466,6 @@ async function fetchApplication(applicationNo) {
     admissionFee: num(f("Admission Fees")),
     totalLicenseFee: num(f("Total License Fees")),
     locationLabels: { zone: labels[0], ward: labels[1], area: labels[2], location: labels[3], street: labels[4] },
-    location: await resolveLocation(labels),
   };
 }
 
@@ -408,9 +477,9 @@ module.exports = {
   fetchApplication,
   parseErpResultSet,
   parseSelectOptions,
-  getZones: () => cached("zones", fetchZones),
-  getWards: (zoneId) => cached(`wards:${zoneId}`, () => fetchAjaxList("populateDivisions", "zoneId", zoneId, `wards of zone ${zoneId}`)),
-  getAreas: (wardId) => cached(`areas:${wardId}`, () => fetchAjaxList("populateAreas", "wardId", wardId, `areas of ward ${wardId}`)),
-  getLocations: (areaId) => cached(`locations:${areaId}`, () => fetchAjaxList("populateLocations", "areaId", areaId, `locations of area ${areaId}`)),
-  getStreets: (locationId) => cached(`streets:${locationId}`, () => fetchAjaxList("populateStreets", "locationId", locationId, `streets of location ${locationId}`)),
+  getZones: () => cached("zones", () => withSession("zones", fetchZones)),
+  getWards: (zoneId) => cached(`wards:${zoneId}`, () => ajaxList("populateDivisions", "zoneId", zoneId, `wards of zone ${zoneId}`)),
+  getAreas: (wardId) => cached(`areas:${wardId}`, () => ajaxList("populateAreas", "wardId", wardId, `areas of ward ${wardId}`)),
+  getLocations: (areaId) => cached(`locations:${areaId}`, () => ajaxList("populateLocations", "areaId", areaId, `locations of area ${areaId}`)),
+  getStreets: (locationId) => cached(`streets:${locationId}`, () => ajaxList("populateStreets", "locationId", locationId, `streets of location ${locationId}`)),
 };

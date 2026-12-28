@@ -4,11 +4,12 @@ const assert = require("node:assert");
 const AS = require("../utils/licenseApplicationStatus");
 
 test("AS1 options, default status and tracking", () => {
-  assert.deepStrictEqual(AS.APPLICATION_STATUSES, ["Not Uploaded", "Zone", "Police", "Committee", "Cancelled"]);
+  assert.deepStrictEqual(AS.APPLICATION_STATUSES, ["Not Uploaded", "Zone", "Police", "Committee", "Cancelled", "Licensed"]);
   assert.strictEqual(AS.applicationStatusOf({ applicationType: 1, status: "Approved" }), "");
   assert.strictEqual(AS.applicationStatusOf({ applicationType: 1, status: "Receipt Uploaded" }), "Not Uploaded"); // older receipts
   assert.strictEqual(AS.applicationStatusOf({ applicationType: 2, status: "Saved" }), "Not Uploaded");
-  assert.strictEqual(AS.applicationStatusOf({ applicationType: 3, status: "Existing" }), "");
+  assert.strictEqual(AS.applicationStatusOf({ applicationType: 3, status: "Existing" }), "Licensed"); // ✅ existing = Licensed
+  assert.strictEqual(AS.applicationStatusOf({ applicationType: 1, status: "Receipt Uploaded", applicationStatus: "Committee" }, { licensed: true }), "Licensed");
   assert.strictEqual(AS.applicationStatusOf({ applicationType: 4, status: "Receipt Uploaded", applicationStatus: "Zone" }), "Zone");
   assert.strictEqual(AS.matchApplicationStatus("committee"), "Committee");
   assert.strictEqual(AS.matchApplicationStatus("AE"), null);

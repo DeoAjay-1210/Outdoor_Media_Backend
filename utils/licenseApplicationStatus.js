@@ -11,10 +11,14 @@ const H = require("./licenseFlowHelpers");
 const { badRequest } = H;
 
 /** dropdown values (in this order) — the frontend fetches them from the API */
-const APPLICATION_STATUSES = ["Not Uploaded", "Zone", "Police", "Committee", "Cancelled"];
+// ✅ CHANGED — + "Licensed": set by the system only (final license saved / existing license created)
+const APPLICATION_STATUSES = ["Not Uploaded", "Zone", "Police", "Committee", "Cancelled", "Licensed"];
 const DEFAULT_APPLICATION_STATUS = "Not Uploaded";
 const COMMITTEE_STATUS = "Committee";
 const CANCELLED_STATUS = "Cancelled";
+const LICENSED_STATUS = "Licensed";
+/** statuses the user can pick (Licensed is automatic) */
+const USER_APPLICATION_STATUSES = APPLICATION_STATUSES.filter((s) => s !== LICENSED_STATUS);
 
 const isCancelledApplication = (app) => String(app?.applicationStatus || "") === CANCELLED_STATUS;
 
@@ -28,9 +32,20 @@ const tracksApplicationStatus = (app) => {
   return false; // type 3 Existing: the license is saved at once
 };
 
-/** stored status, or "Not Uploaded" for an application saved before this feature */
-const applicationStatusOf = (app) =>
-  String(app?.applicationStatus || "") || (tracksApplicationStatus(app) ? DEFAULT_APPLICATION_STATUS : "");
+/**
+ * stored status, or "Not Uploaded" for an application saved before this feature.
+ * ✅ CHANGED — "Licensed": type 3 Existing (license saved at once) or opts.licensed (its amount request
+ * is Licensed — covers applications licensed before the status was stored). Cancelled stays Cancelled.
+ */
+const applicationStatusOf = (app, opts = {}) => {
+  if (!app) return "";
+  const stored = String(app.applicationStatus || "");
+  if (stored === CANCELLED_STATUS) return stored;
+  if (stored === LICENSED_STATUS || opts.licensed || (Number(app.applicationType) || 1) === 3 || app.status === "Existing") {
+    return LICENSED_STATUS;
+  }
+  return stored || (tracksApplicationStatus(app) ? DEFAULT_APPLICATION_STATUS : "");
+};
 
 /** "Committee" → "Committee" (case-insensitive match against the options); unknown → null */
 const matchApplicationStatus = (value) => {
@@ -70,11 +85,12 @@ const historyOut = (h) => ({
  * Application Status block of an application (detail / step screens).
  * amountRequestSent: the License Amount Request of this application is already sent → locked.
  */
-const toApplicationStatusResponse = (app, { amountRequestSent = false } = {}) => {
+const toApplicationStatusResponse = (app, { amountRequestSent = false, amountRequestLicensed = false } = {}) => {
   if (!app) return null;
-  const status = applicationStatusOf(app);
+  const status = applicationStatusOf(app, { licensed: amountRequestLicensed });
   const tracked = tracksApplicationStatus(app);
   const cancelled = status === CANCELLED_STATUS;
+  const licensed = status === LICENSED_STATUS;
   const history = (app.applicationStatusHistory || []).map(historyOut)
     .sort((a, b) => new Date(a.statusAt || 0) - new Date(b.statusAt || 0) || new Date(a.at || 0) - new Date(b.at || 0));
   return {
@@ -83,12 +99,13 @@ const toApplicationStatusResponse = (app, { amountRequestSent = false } = {}) =>
     applicationStatusAt: app.applicationStatusAt || null,
     applicationStatusBy: app.applicationStatusBy || "",
     applicationStatusHistory: history,
-    applicationStatusOptions: APPLICATION_STATUSES,
+    applicationStatusOptions: USER_APPLICATION_STATUSES,
     isCancelled: cancelled,
+    isLicensed: licensed, // ✅ NEW
     cancelledAt: cancelled ? app.applicationStatusAt || null : null,
     cancelledBy: cancelled ? app.applicationStatusBy || "" : "",
     amountRequestSent: !!amountRequestSent,
-    canChangeApplicationStatus: tracked && !cancelled && !amountRequestSent,
+    canChangeApplicationStatus: tracked && !cancelled && !licensed && !amountRequestSent,
     // ✅ next step (License Amount Request) only after "Committee"; never for a cancelled application
     nextStepAllowed: !cancelled && (!tracked || amountRequestSent || status === COMMITTEE_STATUS),
   };
@@ -109,6 +126,7 @@ const statusHistoryEntry = ({ status, previousStatus, statusAt, remark, user, at
 const assertApplicationStatusReady = (app) => {
   if (!tracksApplicationStatus(app)) return;
   const status = applicationStatusOf(app);
+  if (status === LICENSED_STATUS) return;
   if (status === CANCELLED_STATUS) throw badRequest("This application is cancelled — create a new application for the site");
   if (status !== COMMITTEE_STATUS) {
     throw badRequest(`Application Status is ${status} — change it to Committee before the license amount request`);
@@ -125,6 +143,8 @@ module.exports = {
   DEFAULT_APPLICATION_STATUS,
   COMMITTEE_STATUS,
   CANCELLED_STATUS,
+  LICENSED_STATUS,
+  USER_APPLICATION_STATUSES,
   isCancelledApplication,
   tracksApplicationStatus,
   applicationStatusOf,

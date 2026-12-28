@@ -411,10 +411,21 @@ const downloadLicenseExcel = async (req, res) => {
     const licensedFaces = new Set(licenses.map((l) => String(l.mediaDetailId)));
     let apps = allApps.filter((a) => !(AS.isCancelledApplication(a) && licensedFaces.has(String(a.mediaDetailId))));
     if (applicationStatusIn) {
-      const newest = new Map();
-      apps.forEach((a) => newest.set(String(a.mediaDetailId), V.newerApp(newest.get(String(a.mediaDetailId)) || null, a)));
-      const keep = new Set([...newest].filter(([, a]) => AS.applicationStatusOf(a) === applicationStatusIn).map(([k]) => k));
-      apps = apps.filter((a) => keep.has(String(a.mediaDetailId)));
+      // ✅ CHANGED — same rules as the list: "Cancelled" = every site with a cancelled application (also
+      // when a newer application replaced it); "Licensed" also covers applications licensed earlier
+      let keep;
+      if (applicationStatusIn === AS.CANCELLED_STATUS) {
+        keep = new Set(allApps.filter(AS.isCancelledApplication).map((a) => String(a.mediaDetailId)));
+        apps = allApps.filter((a) => keep.has(String(a.mediaDetailId)));
+      } else {
+        const licensedApps = new Set(requests.filter((r) => r.status === "Licensed").map((r) => String(r.licenseApplicationId)));
+        const newest = new Map();
+        apps.forEach((a) => newest.set(String(a.mediaDetailId), V.newerApp(newest.get(String(a.mediaDetailId)) || null, a)));
+        keep = new Set([...newest]
+          .filter(([, a]) => AS.applicationStatusOf(a, { licensed: licensedApps.has(String(a._id)) }) === applicationStatusIn)
+          .map(([k]) => k));
+        apps = apps.filter((a) => keep.has(String(a.mediaDetailId)));
+      }
     }
     const info = await V.faceInfoOf([...apps, ...licenses, ...requests].map((x) => x.mediaDetailId));
     // ✅ NEW — Other Amount status filter: only the sites whose newest other amount request is with that person

@@ -195,13 +195,16 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
   const onFace = (doc) => !locationFiltered || faces.has(idOf(doc.mediaDetailId));
 
   // ── application filters (all time) ──
+  // ✅ NEW — applications whose amount request is Licensed → Application Status "Licensed"
+  const licensedAppIds = new Set((requests || []).filter((r) => r.status === "Licensed").map((r) => idOf(r.licenseApplicationId)));
+  const progressOf = (a) => applicationStatusOf(a, { licensed: licensedAppIds.has(idOf(a._id)) });
   const userOf = (a) => idOf(a.createdByUserId) || (text(a.createdBy) ? `name:${text(a.createdBy)}` : "");
   const appFiltersOn = !!(f.userId || f.applicationStatus || f.progressStatus || f.applicationType || f.zone);
   const appMatches = (a) =>
     // own applications: by user id, or by the creator's name when no id was stored (license flow saves createdByUserId as null)
     (!f.userId || userOf(a) === f.userId || (!!f.ownName && !idOf(a.createdByUserId) && text(a.createdBy) === f.ownName)) &&
     (!f.applicationStatus || a.status === f.applicationStatus) &&
-    (!f.progressStatus || applicationStatusOf(a) === f.progressStatus) &&
+    (!f.progressStatus || progressOf(a) === f.progressStatus) &&
     (!f.applicationType || (num(a.applicationType) || 1) === f.applicationType) &&
     (!f.zone || text(a.hoardingBoundary?.zone) === f.zone);
   const appsAll = (applications || []).filter(notRejected).filter(onFace).filter(appMatches).sort(byNewest); // ✅ CHANGED — Rejected left out
@@ -348,6 +351,38 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
   const users = new Map();
   let renewalApplications = 0;
   let applicationFees = 0;
+  // ✅ NEW — amounts of each application: its Licensed amount request (else the newest one that is
+  // not rejected) + approved Other Amount requests when the amount request has no other amount
+  const reqByApp = new Map();
+  for (const r of requests || []) {
+    const k = idOf(r.licenseApplicationId);
+    if (!k || r.status === "Rejected") continue;
+    const cur = reqByApp.get(k);
+    const better = !cur
+      || (r.status === "Licensed" && cur.status !== "Licensed")
+      || (r.status === cur.status && (toDate(r.requestedAt || r.createdAt) || 0) > (toDate(cur.requestedAt || cur.createdAt) || 0));
+    if (better) reqByApp.set(k, r);
+  }
+  const oaByApp = new Map();
+  for (const o of otherAmounts || []) {
+    const k = idOf(o.licenseApplicationId);
+    if (!k || o.status !== "Approved") continue;
+    oaByApp.set(k, (oaByApp.get(k) || 0) + num(o.totalAmount));
+  }
+  const amountsOf = (a) => {
+    const k = idOf(a._id);
+    const r = reqByApp.get(k);
+    const licenseAmount = num(r?.licenseAmount);
+    const otherAmount = num(r?.otherAmount) || oaByApp.get(k) || 0;
+    const flagAmount = num(r?.flagAmountEnabled) === 1 ? num(r?.flagAmount) : 0;
+    return {
+      licenseAmount: r2(licenseAmount),
+      otherAmount: r2(otherAmount),
+      flagAmount: r2(flagAmount),
+      licenseTotalAmount: r2(licenseAmount + otherAmount + flagAmount),
+      amountRequestStatus: text(r?.status),
+    };
+  };
   const applicationRows = apps.map((a) => {
     const type = num(a.applicationType) || 1;
     const cmdStatus = appCmdStatus(a);
@@ -359,7 +394,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
     if (type === 2 || type === 4) renewalApplications += 1;
     const created = toDate(a.createdAt);
     const l = licenseByFace.get(idOf(a.mediaDetailId));
-    const progress = applicationStatusOf(a);
+    const progress = progressOf(a);
     if (progressCounts.has(progress)) progressCounts.set(progress, progressCounts.get(progress) + 1);
     const start = progress === "Cancelled" ? null : pendingStartOf(a, progress);
     const end = licensedOn.get(idOf(a._id)) || null;
@@ -404,6 +439,7 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
       createdByKey: uk,
       zone: text(a.hoardingBoundary?.zone),
       applicationAmount: r2(a.applicationAmount),
+      ...amountsOf(a), // ✅ NEW — license / other / flag / total amount of the application
       appliedOn: dayKey(created),
       cmdApprovedAt: dayKey(toDate(a.cmdApprovedAt)),
       rejectReason: text(a.rejectReason) || text(a.lastRejectReason),
