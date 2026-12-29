@@ -117,7 +117,7 @@ function splitToBills(total, billParts) {
 /**
  * What a revision does to the site (no DB write).
  * media: lean / plain media doc. Returns
- * { oldRent, keptMonths[], arrearsBills[], billsUpdated[], heldMonth }
+ * { oldRent, keptMonths[], arrearsBills[], billsUpdated[], heldMonth, heldMessage }
  */
 // ✅ CHANGED — opts.fromMonthIncrease: fromMonth is priced at its own rent +
 // this amount (later months at newRent). opts.gstOnIncrease 0 → no GST on the
@@ -133,6 +133,13 @@ function isLiveFaceBill(m, b) {
   const faces = Array.isArray(m.mediaDetails) ? m.mediaDetails : [];
   if (!faces.length) return true;
   return faces.some((d) => d && String(d._id) === String(b.mediaDetailId));
+}
+
+// ✅ NEW — site rent before the appraisal hold reduced it (the "with appraisal"
+// rent, e.g. 126787), 0 when no hold on the site reduced the rent
+function rentBeforeHold(media) {
+  const held = (media?.rentalDue || []).find((b) => Number(b?.appraisalHold?.hold) === 1 && b.appraisalHold.siteReduced);
+  return Number(held?.appraisalHold?.amountsSnapshot?.before?.rentalPayment?.totalRentalAmount || 0);
 }
 
 function buildRevisionPlan(media, fromDate, newRent, applyToAllMonths = 1, opts = {}) {
@@ -168,8 +175,6 @@ function buildRevisionPlan(media, fromDate, newRent, applyToAllMonths = 1, opts 
     .filter((b) => b && b.dueDate && inPlan(monthKey(b.dueDate)) && isLiveFaceBill(m, b))
     .sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
 
-  const heldBill = bills.find((b) => Number(b?.appraisalHold?.hold) === 1);
-
   const byMonth = new Map();
   bills.forEach((b) => {
     const label = b.dueMonth || monthLabelOfKey(monthKey(b.dueDate));
@@ -180,6 +185,8 @@ function buildRevisionPlan(media, fromDate, newRent, applyToAllMonths = 1, opts 
   const keptMonths = [];
   const arrearsBills = [];
   const billsUpdated = [];
+  let heldMonth = null;
+  let heldMessage = null;
 
   byMonth.forEach((monthBills, dueMonth) => {
     const dueDate = monthBills[0].dueDate;
@@ -187,6 +194,21 @@ function buildRevisionPlan(media, fromDate, newRent, applyToAllMonths = 1, opts 
     const isApprovedMonth = monthBills.some((b) => Number(b.approvalStatus) === 3);
     const target = targetRent(dueDate, monthRent);
     const noGst = noGstFor(dueDate);
+
+    // ✅ CHANGED — month on appraisal hold: a New Bill is allowed when the
+    // month's bill is CMD approved (separate bill — the held bill stays). The
+    // next months' rent may change only to the rent with the held appraisal
+    // (120750 + 6037): any other rent is overwritten by the release / the
+    // appraisal auto-apply. Blocked when the held bill itself would change.
+    if (!heldMonth && monthBills.some((b) => Number(b?.appraisalHold?.hold) === 1)) {
+      const newBillOk = isApprovedMonth && target >= monthRent;
+      const fullRent = rentBeforeHold(m);
+      if (!newBillOk || !(onlyFromMonth || (fullRent > 0 && round(newRent) === fullRent))) {
+        heldMonth = dueMonth;
+        const heldAmount = fullRent - oldRent;
+        heldMessage = `${dueMonth} is on appraisal hold — release it first${newBillOk ? `, or add the new bill without changing the next months' rent${heldAmount > 0 ? ` (or with the held appraisal amount ${heldAmount} for the next months)` : ""}` : ""}`;
+      }
+    }
 
     if (isApprovedMonth) {
       // approved at monthRent → stays; difference = arrears
@@ -286,7 +308,8 @@ function buildRevisionPlan(media, fromDate, newRent, applyToAllMonths = 1, opts 
     keptMonths,
     arrearsBills,
     billsUpdated,
-    heldMonth: heldBill ? heldBill.dueMonth || monthLabelOfKey(monthKey(heldBill.dueDate)) : null,
+    heldMonth,
+    heldMessage,
   };
 }
 
@@ -1613,6 +1636,7 @@ module.exports = {
   monthLabelOfKey,
   parseFromMonth,
   buildRevisionPlan,
+  rentBeforeHold, // ✅ NEW
   planPreview,
   toArrearsBill,
   buildAdvancePlan, // ✅ NEW

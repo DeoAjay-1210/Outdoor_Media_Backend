@@ -208,6 +208,8 @@ const rentalDueEntrySchema = new mongoose.Schema(
       // ✅ NEW — site appraisal.applicable before the hold (restored on release)
       appraisalApplicableBefore: { type: Number, default: null },
       amountsSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
+      // ✅ NEW — site rent set by a rent revision while on hold (later bills use it)
+      revisedRent: { type: Number, default: null },
     },
 
     // ✅ NEW — identifies which face this entry belongs to (Separate Bill mode)
