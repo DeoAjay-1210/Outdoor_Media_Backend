@@ -20,6 +20,7 @@ const {
   monthLabelOfKey,
   parseFromMonth,
   buildRevisionPlan,
+  rentBeforeHold, // ✅ NEW — appraisal hold
   toArrearsBill,
   arrearsStatus,
   newBillLabel,
@@ -554,7 +555,7 @@ async function createOneRevision(mediaId, { fromDate, fromLabel, increaseAmount,
   const oldRent = Number(media.rentalPayment?.totalRentalAmount || 0);
   const newRent = onlyFromMonth ? oldRent : round(oldRent + nextIncrease);
   const plan = buildRevisionPlan(media, fromDate, newRent, applyToAllMonths, { fromMonthIncrease: increaseAmount, gstOnIncrease: gstFlag });
-  if (plan.heldMonth) return { error: `${plan.heldMonth} is on appraisal hold — release it first` };
+  if (plan.heldMonth) return { error: plan.heldMessage };
 
   const compare = {
     fromMonth: fromLabel,
@@ -692,7 +693,7 @@ async function createOneMonthsRevision(mediaId, media, { billMonths, applyToAllM
     gstOnIncrease: gstFlag,
     monthIncreases: new Map(billMonths.filter((bm) => bm.amount !== 0).map((bm) => [bm.key, bm.amount])),
   });
-  if (plan.heldMonth) return { error: `${plan.heldMonth} is on appraisal hold — release it first` };
+  if (plan.heldMonth) return { error: plan.heldMessage };
 
   const monthsDetail = billMonths.map((bm) => {
     const monthBills = billsOfMonth(bm.key);
@@ -2355,7 +2356,7 @@ async function applyRevision(revision, media, userName) {
     ...(monthIncreases ? { monthIncreases } : {}),
   });
   if (plan.heldMonth) {
-    throw { message: `${plan.heldMonth} is on appraisal hold — release it first`, statusCode: 400 };
+    throw { message: plan.heldMessage, statusCode: 400 };
   }
   const oldRent = Number(media.rentalPayment?.totalRentalAmount || 0);
   // only fromMonth → site rent / owners stay (ratio 1)
@@ -2449,6 +2450,29 @@ async function applyRevision(revision, media, userName) {
     $set[`rentalDue.$[u${i}].updatedBy`] = `${userName} (Rent Revision)`;
     arrayFilters.push({ [`u${i}._id`]: b.rentalDueId });
   });
+
+  // ✅ NEW — site rent moved to the "with appraisal" rent while on hold → the
+  // held appraisal is in the rent now: the hold's saved amounts become the new
+  // ones, so the release does not add the appraisal a second time
+  if (!onlyFromMonth && rentBeforeHold(media) > 0 && newRent === rentBeforeHold(media)) {
+    (media.rentalDue || []).filter((b) => Number(b?.appraisalHold?.hold) === 1).forEach((b, i) => {
+      const path = `rentalDue.$[h${i}].appraisalHold`;
+      const before = b.appraisalHold.amountsSnapshot?.before;
+      $set[`${path}.revisedRent`] = newRent;
+      if (before) {
+        const amounts = {
+          rentalPayment: Object.fromEntries(Object.keys(before.rentalPayment || {}).map((k) => [k, Number($set[`rentalPayment.${k}`] ?? rp[k])])),
+          landOwners: (before.landOwners || []).map((o) => {
+            const now2 = landOwners.find((x) => String(x._id) === String(o._id)) || o;
+            return Object.fromEntries(Object.keys(o).map((k) => [k, k === "_id" ? o._id : Number(now2[k] ?? o[k])]));
+          }),
+          entry: before.entry || {},
+        };
+        $set[`${path}.amountsSnapshot`] = { before: amounts, after: amounts };
+      }
+      arrayFilters.push({ [`h${i}._id`]: b._id });
+    });
+  }
 
   const $push = {};
   // ✅ CHANGED — rentalAmountHistory: site rent changed → that row (+ type /
@@ -3151,6 +3175,7 @@ exports.revertCancelRevision = async (req, res) => {
 };
 
 exports.applyAdvance = applyAdvance; // ✅ NEW — tests
+exports.applyRevision = applyRevision; // ✅ NEW — tests
 exports.approveRentRevision = async (req, res) => {
   try {
     const { remark } = req.body || {};

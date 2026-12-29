@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Synthetic TNPDCL bill-status result page (test fixture; layout modelled on the live JSF page, values invented) -->
+<html><head><title>Bill Status</title><script>var x = "Invalid Captcha";</script></head>
+<body>
+<form id="id" name="id" method="post" action="/BillStatus/billstatus.xhtml;SESSIONID=TESTSESSION" enctype="multipart/form-data">
+<div class="panel"><h3>Consumer Details</h3>
+<table class="ui-panelgrid">
+  <tr><td><label>Consumer Name</label></td><td>:</td><td><span>ADINN ADVERTISING SERVICES</span></td>
+      <td><label>Consumer No</label></td><td>:</td><td>0912345</td></tr>
+  <tr><td>Region</td><td>:</td><td>CHENNAI SOUTH</td><td>Circle</td><td>:</td><td>CHENNAI CENTRAL</td></tr>
+  <tr><td>Section</td><td>:</td><td>T.NAGAR</td><td>Distribution</td><td>:</td><td>101</td></tr>
+  <tr><td>Service No</td><td>:</td><td>09-101-123-456</td><td>Meter No</td><td>:</td><td>MTR778899</td></tr>
+  <tr><td>Address</td><td>:</td><td>12, ANNA SALAI, T.NAGAR, CHENNAI</td><td>Service Status</td><td>:</td><td>Live</td></tr>
+  <tr><td>Service Category</td><td>:</td><td>Commercial</td><td>Tariff Code</td><td>:</td><td>LT VA</td></tr>
+  <tr><td>Sanctioned Load</td><td>:</td><td>5 KW</td><td></td><td></td><td></td></tr>
+</table></div>
+<div class="panel"><h3>Dues To Be Paid Details</h3>
+<table>
+  <thead><tr><th>Bill Month</th><th>Bill Year</th><th>Account Description</th><th>Current Bill Amount</th><th>Due Date</th><th>Description</th></tr></thead>
+  <tbody>
+  <tr><td>NOV</td><td>2026</td><td>CC Charges</td><td>Rs. 4,250.00</td><td>15-12-2026</td><td>Current consumption</td></tr>
+  </tbody>
+</table></div>
+<div class="panel"><h3>Consumption Charges and Collection Details</h3>
+<table>
+  <tr><th>Bill Month</th><th>Bill Year</th><th>Assessment Date</th><th>Units</th><th>CC Charges</th><th>Final Bill Amount</th><th>Collection Amount</th></tr>
+  <tr><td>SEP</td><td>2026</td><td>01-10-2026</td><td>410</td><td>3,900.00</td><td>3,900.00</td><td>3,900.00</td></tr>
+  <tr><td>NOV</td><td>2026</td><td>01-12-2026</td><td>455</td><td>4,250.00</td><td>4,250.00</td><td></td></tr>
+</table></div>
+<a href="/BillStatus/printbill.pdf?id=1">Download Bill</a>
+<a href="https://evil.example.com/bill.pdf">Other</a>
+<input type="hidden" name="javax.faces.ViewState" id="j_id1:javax.faces.ViewState:0" value="VIEWSTATE-TEST-2" autocomplete="off" />
+</form></body></html>

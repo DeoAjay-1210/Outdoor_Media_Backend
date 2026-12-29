@@ -28,6 +28,35 @@ const protect = (req, res, next) => {
         message: "Invalid token"
       });
     }
+
+    // ✅ NEW — userType 7 (Site Executive): deny ALL protected APIs by default,
+    // matching exact route paths without the query string.
+    if (Number(req.user.userType) === 7) {
+      const rawUrl = req.originalUrl || req.url || req.path || "";
+      const pathWithoutQuery = rawUrl.split("?")[0].toLowerCase();
+      const allowedSiteExecPaths = [
+        "/fcm/token",
+        "/fcm/remove-token",
+        "/admin/fcm/token",
+        "/admin/fcm/remove-token",
+        "/change-pin",
+        "/admin/change-pin",
+        "/profile",
+        "/admin/profile",
+        "/logout",
+        "/admin/logout",
+      ];
+      const isAllowed = allowedSiteExecPaths.some(
+        (allowed) => pathWithoutQuery === allowed || pathWithoutQuery.endsWith(allowed)
+      );
+      if (!isAllowed) {
+        return res.status(403).json({
+          success: false,
+          message: "Access forbidden: Site Executive is restricted from accessing RMS APIs."
+        });
+      }
+    }
+
     // ✅ NEW — view-only phones (READ_ONLY_PHONES) cannot save on live
     return blockReadOnlyPhone(req, res)
       .then((blocked) => {

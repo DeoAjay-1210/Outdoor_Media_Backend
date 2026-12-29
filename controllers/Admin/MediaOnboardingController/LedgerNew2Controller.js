@@ -4,6 +4,7 @@ const Media = require("../../../models/Admin/MediaOnboardingSchema/MediaOnboardi
 const OverDueHistory = require("../../../models/Admin/MediaOnboardingSchema/OverDueHistorySchema");
 // ✅ NEW — rent revision arrears (paid via ledger-save, shown in ledger-list)
 const RentRevision = require("../../../models/Admin/MediaOnboardingSchema/RentRevisionSchema");
+const { findFromBaseDocs } = require("../../../utils/leanProjection"); // ✅ NEW (PERF) — reuse downloaded docs in ledger-list
 const LedgerPaymentInfo = require("../../../utils/ledgerPaymentInfo"); // ✅ NEW — ledger row payment details + cmdApproval / paymentInfoStatus filters
 const { applyArrearsPayment, arrearsBlock, decorateLedgerItem, decorateLedgerHistoryBlock, overallArrearsTotals, effectiveWithGst, newBillLabel, withSiteOwnerCategory } = require("../../../utils/rentRevisionArrears"); // ✅ CHANGED — + withSiteOwnerCategory
 const escapeRegex = (str) => (str ? String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "");
@@ -1358,6 +1359,14 @@ async function payExtraBillInBatch(mediaId, item, entryType, entryDate, updatedB
 
 exports.createLedgerEntry = async (req, res) => {
   try {
+    // ✅ CHANGED — license payments are no longer entered in the ledger (license flow:
+    // POST /admin/license-issue). entryType "license" items → 400; other bodies unchanged.
+    {
+      const isLicenseItem = (x) => !!x && typeof x === "object" && String(x.entryType || "").toLowerCase() === "license";
+      if (Array.isArray(req.body) ? req.body.some(isLicenseItem) : isLicenseItem(req.body)) {
+        return errorResponse(res, "License payments are not saved in the ledger — use the license flow (license-issue)", null, 400);
+      }
+    }
     // ✅ NEW — handle array of batches
     if (Array.isArray(req.body)) {
       return handleMultiBatchLedgerEntry(req, res);
@@ -3155,25 +3164,32 @@ if (city) {
       return false;
     }
 
+    // ✅ PERF — every active site is downloaded ONCE (was up to 3 times: page
+    // results + overall pending docs + global docs). The global docs (same
+    // query { "mediaDetails.status": 1 }) are fetched first with the fields
+    // of all three; results / overallPendingDocs keep their own filter, sort,
+    // skip, limit (ids only) and get exactly their old fields from those docs
+    // as mongoose documents (same as before). Calculations unchanged.
+    const LEDGER_LIST_RESULT_FIELDS =
+      "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt";
+    const LEDGER_LIST_OVERALL_FIELDS =
+      "gstApplicableFlag rentalPayment ledgerHistory landOwners rentalDue gstBalanceHistory tdsBalanceHistory ledger mediaDetails appraisal";
+    const LEDGER_LIST_GLOBAL_FIELDS =
+      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries";
+    const globalBaseDocs = await Media.find(
+      { "mediaDetails.status": 1 },
+      [...new Set(`${LEDGER_LIST_GLOBAL_FIELDS} ${LEDGER_LIST_RESULT_FIELDS} ${LEDGER_LIST_OVERALL_FIELDS}`.split(" "))].join(" "),
+    ).lean();
     const [results, totalCount, overallPendingDocs] = await Promise.all([
       needsFullFetch
-        ? Media.find(filter)
-            .select(
-              "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt",
-            )
-            .sort({ updatedAt: -1, _id: -1 })
-        : Media.find(filter)
-            .select(
-              "mediaDetails gstApplicableFlag rentalStatus rentalPayment gstBalanceHistory tdsBalanceHistory landOwners ledger withGst1Ledger ledgerHistory rentalDue pendingMonths appraisal createdAt updatedAt",
-            )
-            .sort({ updatedAt: -1, _id: -1 })
-            .skip(skip)
-            .limit(pageSize),
+        ? findFromBaseDocs(Media, filter, LEDGER_LIST_RESULT_FIELDS, globalBaseDocs, { sort: { updatedAt: -1, _id: -1 }, hydrate: true })
+        : findFromBaseDocs(Media, filter, LEDGER_LIST_RESULT_FIELDS, globalBaseDocs, { sort: { updatedAt: -1, _id: -1 }, skip, limit: pageSize, hydrate: true }),
       Media.countDocuments(filter),
-      Media.find(baseFilterForOverallCounts).select(
-        "gstApplicableFlag rentalPayment ledgerHistory landOwners rentalDue gstBalanceHistory tdsBalanceHistory ledger mediaDetails appraisal",
-      ),
+      findFromBaseDocs(Media, baseFilterForOverallCounts, LEDGER_LIST_OVERALL_FIELDS, globalBaseDocs, { hydrate: true }),
     ]);
+    // global docs: only their own old fields (same as the old find below)
+    const globalFieldSet = new Set(["_id", ...LEDGER_LIST_GLOBAL_FIELDS.split(" ")]);
+    globalBaseDocs.forEach((d) => Object.keys(d).forEach((k) => { if (!globalFieldSet.has(k)) delete d[k]; }));
     const ownerMasterIdsInResults = [
       ...new Set(
         results.flatMap((m) =>
@@ -4814,10 +4830,10 @@ const details = (mediaObj.mediaDetails || []).map((d) => ({
       filteredMediaIds.has(String(doc._id)),
     );
 
-    const globalMediaDocs = await Media.find(
-      { "mediaDetails.status": 1 },
-      "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries",
-    ).lean();
+    // ✅ CHANGED (PERF) — already downloaded above (same query and fields:
+    // "status gstApplicableFlag mediaDetails updatedAt rentalPayment landOwners
+    // ledger ledgerHistory gstBalanceHistory rentalDue rentalDueEntries")
+    const globalMediaDocs = globalBaseDocs;
     
 
     // ✅ ensure rentalDue exists for global docs to ensure system-wide accuracy
@@ -5316,6 +5332,32 @@ exports.saveLedgerPaymentInfo = async (req, res) => {
   }
 };
 
+// ✅ CHANGED — ledger-history ledgerType 2 (license — removed → empty) / 3 (EB Bill — not built yet → empty).
+// No rent ledger build, no rentalDue writes.
+async function getLedgerHistoryByType(res, opts) {
+  const { ledgerType, validMediaIds, ownerMasterIdFilter, year, startMonth, endMonth, currentMonth, autoCurrentMonthYM, rangeStart, rangeEnd } = opts;
+  const requestedFilters = {
+    mediaId: validMediaIds,
+    landOwnerMasterId: ownerMasterIdFilter,
+    year: year || null,
+    startMonth: startMonth || null,
+    endMonth: endMonth || null,
+    currentMonth: currentMonth || null,
+    currentMonthResolved: `${String(autoCurrentMonthYM.month).padStart(2, "0")}-${autoCurrentMonthYM.year}`,
+    ledgerType,
+  };
+  const mediaDocs = await Media.find({ _id: { $in: validMediaIds }, "mediaDetails.status": 1 })
+    .select("mediaDetails._id mediaDetails.mediaCode mediaDetails.mediaName mediaDetails.status")
+    .lean();
+  const foundIds = new Set(mediaDocs.map((m) => String(m._id)));
+  const notFoundMediaIds = validMediaIds.filter((id) => !foundIds.has(String(id)));
+
+  // ✅ CHANGED — 2 → license ledger removed (license flow has no ledger); 3 → EB Bill not built yet
+  return successResponse(res, ledgerType === 2 ? "License ledger not available" : "EB Bill ledger not available yet", {
+    requestedFilters, notFoundMediaIds, mediaHistoryList: [], billGroups: [], summary: { totalMediaRequested: validMediaIds.length },
+  }, 200);
+}
+
 exports.getLedgerHistory = async (req, res) => {
   try {
      const { mediaId, landOwnerMasterId, year, startMonth, endMonth, currentMonth } = req.body;
@@ -5401,6 +5443,20 @@ exports.getLedgerHistory = async (req, res) => {
       // neither → currentMonth logic (rule #3)
       rangeStart = null;
       rangeEnd = autoCurrentMonthYM;
+    }
+
+    // ✅ NEW — ledgerType: not sent → everything (unchanged); 1 → rent ledger / GST only;
+    // 2 → license ledger only; 3 → EB Bill (module not built yet → empty)
+    const rawLedgerType = req.body.ledgerType;
+    let ledgerType = null;
+    if (rawLedgerType !== undefined && rawLedgerType !== null && rawLedgerType !== "") {
+      ledgerType = Number(rawLedgerType);
+      if (![1, 2, 3].includes(ledgerType)) return errorResponse(res, "ledgerType must be 1, 2 or 3", null, 400);
+    }
+    if (ledgerType === 2 || ledgerType === 3) {
+      return getLedgerHistoryByType(res, {
+        ledgerType, validMediaIds, ownerMasterIdFilter, year, startMonth, endMonth, currentMonth, autoCurrentMonthYM, rangeStart, rangeEnd,
+      });
     }
 
     const mediaDocs = await Media.find({ _id: { $in: validMediaIds }, "mediaDetails.status": 1 })
@@ -5610,6 +5666,7 @@ exports.getLedgerHistory = async (req, res) => {
           endMonth: endMonth || null,
           currentMonth: currentMonth || null, // ✅ CHANGED — echoes what the frontend actually sent
           currentMonthResolved: `${String(autoCurrentMonthYM.month).padStart(2, "0")}-${autoCurrentMonthYM.year}`, // ✅ RENAMED from currentMonthAuto — the value actually used (frontend's, or server fallback)
+          ...(ledgerType ? { ledgerType } : {}), // ✅ NEW — echoed only when sent
         },
         notFoundMediaIds: notFoundIds,
         mediaHistoryList: await withBillNos(Media, mediaHistoryList), // ✅ CHANGED — + billNo on bill rows

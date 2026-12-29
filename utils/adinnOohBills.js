@@ -352,7 +352,24 @@ function createAdinnOohBills(deps = {}) {
     }
   }
 
-  return { nextSerial, obtainNumber, assignBase, ensureAdinnOohBills, ensureRevisionAdinnOohBill };
+  /**
+   * ✅ NEW — license request (CMD approved) → ADINN OOH bill number, one per request
+   * (groupKey "<mediaId>|license:<requestId>"). Same counter / registry / format.
+   * Never throws; null when no number can be given (counter not set up).
+   */
+  async function ensureLicenseAdinnOohBill({ mediaId, requestId, dueMonth = "", billDate = new Date() }) {
+    try {
+      if (!mediaId || !requestId) return null;
+      const base = { mediaId: idStr(mediaId), dueMonth, billDate, billMode: "license", approvedRowIds: [], existingNo: null };
+      const bill = { groupKey: `${idStr(mediaId)}|license:${idStr(requestId)}`, ownerIndex: 0, owner: null };
+      return (await obtainNumber(base, bill, { source: "approval" })) || null;
+    } catch (err) {
+      log.error("ensureLicenseAdinnOohBill error:", err.message);
+      return null;
+    }
+  }
+
+  return { nextSerial, obtainNumber, assignBase, ensureAdinnOohBills, ensureRevisionAdinnOohBill, ensureLicenseAdinnOohBill };
 }
 
 let defaultInstance = null;
@@ -374,4 +391,5 @@ module.exports = {
   createAdinnOohBills,
   ensureAdinnOohBills: (mediaDoc) => instance().ensureAdinnOohBills(mediaDoc),
   ensureRevisionAdinnOohBill: (opts) => instance().ensureRevisionAdinnOohBill(opts), // ✅ NEW — New Bill / Advance
+  ensureLicenseAdinnOohBill: (opts) => instance().ensureLicenseAdinnOohBill(opts), // ✅ NEW — license request (CMD approved)
 };

@@ -81,7 +81,15 @@ function effectiveAppraisalHold(media, entry) {
     )
     .sort((a, b) => new Date(b.dueDate) - new Date(a.dueDate))[0];
   if (!held) return own || null;
-  return { ...held.appraisalHold, heldDueMonth: held.dueMonth || "", heldRentalDueId: held._id };
+  // ✅ NEW — rent changed by a rent revision during the hold (revisedRent) →
+  // later bills are at that rent, not at the held one
+  const revised = Number(held.appraisalHold.revisedRent || 0);
+  return {
+    ...held.appraisalHold,
+    ...(revised > 0 ? { rentWithoutAppraisal: revised } : {}),
+    heldDueMonth: held.dueMonth || "",
+    heldRentalDueId: held._id,
+  };
 }
 
 // ✅ NEW — held months, CMD-approval based: the held month first, then each

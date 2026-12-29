@@ -492,6 +492,12 @@ const MediaSchema = new mongoose.Schema(
           type: String,
           trim: true,
         },
+        // ✅ NEW — optional authority type of the face (free text)
+        authorityType: {
+          type: String,
+          trim: true,
+          default: "",
+        },
         location: {
           type: String,
           required: true,

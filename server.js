@@ -20,6 +20,10 @@ const cmdNotificationRoutes = require("./routes/Admin/NotificationRoutes/CmdNoti
 const fcmRoutes = require("./routes/Admin/NotificationRoutes/FcmRoutes");
 const billingDateRevertRoutes = require("./routes/Admin/MediaOnboardingRoutes/BillingDateRevertRoutes");
 const rentRevisionRoutes = require("./routes/Admin/MediaOnboardingRoutes/RentRevisionRoutes"); // ✅ NEW — rent revision + arrears
+const licenseMasterRoutes = require("./routes/Admin/MediaOnboardingRoutes/LicenseMasterRoutes"); // ✅ NEW — license master (save / list)
+const locationRoutes = require("./routes/Admin/LocationRoutes/LocationRoutes"); // ✅ NEW — GCC location dropdowns
+const ebMasterRoutes = require("./routes/Admin/EbMasterRoutes/EbMasterRoutes"); // ✅ NEW — EB Master
+const tnpdclRoutes = require("./routes/Admin/EbMasterRoutes/TnpdclRoutes"); // ✅ NEW — TNPDCL bill fetch (feature flag)
 const appUpdateRoutes = require("./routes/Admin/AppUpdateRoutes/AppUpdateRoutes");
 const gmailRoutes = require("./routes/Admin/GmailRoutes/GmailRoutes"); // Gmail UTR integration (read-only OAuth)
 const Media = require("./models/Admin/MediaOnboardingSchema/MediaOnboardingSchema")
@@ -75,6 +79,22 @@ const runSyncAgreementStatuses = async () => {
 if (!SKIP_STARTUP_MAINTENANCE) {
   runSyncAgreementStatuses();
   cron.schedule("15 0 * * *", runSyncAgreementStatuses);
+}
+
+// ✅ NEW — Refresh License Master licenseStatus (Active / Expiring Soon / Expired) from licenseValidTill (startup + daily 00:20)
+const { syncLicenseStatuses } = require("./utils/licenseStatusSync");
+const LicenseMaster = require("./models/Admin/MediaOnboardingSchema/LicenseMasterSchema");
+const runSyncLicenseStatuses = async () => {
+  try {
+    const result = await syncLicenseStatuses(LicenseMaster);
+    if (result.updated) console.log(`[syncLicenseStatuses] checked=${result.checked} updated=${result.updated}`);
+  } catch (err) {
+    console.error("[syncLicenseStatuses] failed:", err.message);
+  }
+};
+if (!SKIP_STARTUP_MAINTENANCE) {
+  runSyncLicenseStatuses();
+  cron.schedule("20 0 * * *", runSyncLicenseStatuses);
 }
 
 // Delete Executive / Manager / CMD notifications read more than
@@ -135,6 +155,11 @@ app.use("/admin", cmdNotificationRoutes);
 app.use("/admin", fcmRoutes);
 app.use("/admin", billingDateRevertRoutes);
 app.use("/admin", rentRevisionRoutes); // ✅ NEW
+app.use("/admin", licenseMasterRoutes); // ✅ NEW — license master
+app.use("/api/location", locationRoutes); // ✅ NEW — GCC location dropdowns (/api/location/zones, etc.)
+app.use("/admin/location", locationRoutes);
+app.use("/admin", ebMasterRoutes); // ✅ NEW — EB Master
+app.use("/admin", tnpdclRoutes); // ✅ NEW — TNPDCL bill fetch: /admin/eb/tnpdcl/*
 app.use("/admin", appUpdateRoutes);
 app.use("/gmail", gmailRoutes);
 
@@ -145,6 +170,8 @@ require("./utils/gmailUtrCron").startGmailUtrCron(cron, { skipMaintenance: SKIP_
 require("./utils/ledgerMonthlyReportMail").startLedgerMonthlyReportCron(cron);
 // ✅ NEW — CMD Approved – UTR Pending Report mail: 5th of every month 09:00 IST (CMD_UNPAID_REPORT_CRON_ENABLED=false to disable)
 require("./utils/cmdApprovedUnpaidReportMail").startCmdApprovedUnpaidReportCron(cron);
+// Landowner EB payment bills: daily 00:25 IST (EB_LANDOWNER_CRON_ENABLED=false to disable)
+require("./utils/ebLandownerBillCron").startEbLandownerBillCron(cron, { skipMaintenance: SKIP_STARTUP_MAINTENANCE });
 // Auto-publish a new release/apk/app-release.apk for the in-app updater (APP_UPDATE_AUTO_PUBLISH=0 to disable)
 if (process.env.APP_UPDATE_AUTO_PUBLISH !== "0") require("./utils/apkAutoPublish").startApkAutoPublish();
 app.use('/gstdetails', gstDetailRoutes);
