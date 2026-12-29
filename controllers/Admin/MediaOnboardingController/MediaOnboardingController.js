@@ -4644,6 +4644,7 @@ const uploadExcel = async (req, res) => {
       }
 
       const mediaDetail = {
+        _id: new mongoose.Types.ObjectId(), // pipeline updates add no _id; without it the face cannot be selected
         mediaCode: mapped.mediaCode,
         mediaName: mapped.mediaName,
         mediaType: mapped.mediaType,
@@ -4742,7 +4743,8 @@ const uploadExcel = async (req, res) => {
                                     },
                                   },
                                 },
-                                in: { $ifNull: ["$$match", "$$e"] },
+                                // a face uploaded again keeps its _id (EB lines, licenses and bills point to it)
+                                in: { $mergeObjects: [{ $ifNull: ["$$match", "$$e"] }, { _id: { $ifNull: ["$$e._id", "$$match._id"] } }] },
                               },
                             },
                           },

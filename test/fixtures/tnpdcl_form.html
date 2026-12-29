@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><head id="j_idt3"><link type="text/css" rel="stylesheet" href="/BillStatus/javax.faces.resource/theme.css.xhtml;SESSIONID=TESTSESSION?ln=primefaces-saga&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0" /><link type="text/css" rel="stylesheet" href="/BillStatus/javax.faces.resource/primeicons/primeicons.css.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0" /><link type="text/css" rel="stylesheet" href="/BillStatus/javax.faces.resource/components.css.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0" /><script type="text/javascript" src="/BillStatus/javax.faces.resource/jquery/jquery.js.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0"></script><script type="text/javascript" src="/BillStatus/javax.faces.resource/jquery/jquery-plugins.js.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0"></script><script type="text/javascript" src="/BillStatus/javax.faces.resource/core.js.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0"></script><script type="text/javascript" src="/BillStatus/javax.faces.resource/components.js.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0"></script><script type="text/javascript">if(window.PrimeFaces){PrimeFaces.settings.locale='en_US';PrimeFaces.settings.viewId='/billstatus.xhtml';PrimeFaces.settings.contextPath='/BillStatus';PrimeFaces.settings.cookiesSecure=false;}</script>
+        <meta charset="utf-8" />
+        <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+
+       <title>TNPDCL - Bill status</title>
+        <meta content="TNPDCL Website" name="descriptison" />
+        <meta content="HTML" name="keywords" />
+        <meta content="TNPDCL IT" name="author" />   
+
+        <!-- Favicons -->
+        <link href="assets/img/tangedco_icon.png" rel="icon" />
+       
+      
+
+        <!-- external CSS Files -->
+        <link href="assets/external/bootstrap/css/bootstrap.css" rel="stylesheet" />
+        <link href="assets/external/icofont/icofont.min.css" rel="stylesheet" />
+        <link href="assets/external/animate.css/animate.min.css" rel="stylesheet" />
+        <link href="assets/external/aos/aos.css" rel="stylesheet" />
+        <!-- Template Main CSS File -->
+        <link href="assets/css/style.css" rel="stylesheet" />
+        <link rel="stylesheet" href="assets/css/ticker.css" />  
+      
+        <!-- Common JS for Loading Header -->
+        <script src="assets/js/topheader.js"></script>
+
+        <script src="assets/external/bootstrap/js/bootstrap.bundle.min.js"></script></head>
+
+    <body>
+
+        <header>
+            <!-- Header complaints area  -->
+            <div class="nsc-online-header">
+
+                <div class="complaints">
+
+                    <div class="complaint-item">
+                        <img src="assets/images/call-icon.png" alt="Call Icon" /> <span style=" font-size: 0.9em;color:#FF6F61">
+                            Power Support Line - <strong>9498794987</strong>
+                        </span>
+                    </div>
+
+                    
+
+                 <div class="complaint-item">
+                        <img src="assets/images/date-time.png" alt="Date Time Icon" />
+                        <span id="date-time" style=" font-size: 0.9em;color:#FF6F61;"></span>
+                    </div>
+
+
+                </div>
+
+                <!-- Right Toolbar  Zoom in Zoom Out-->
+                <div class="toolbar">
+
+                    <a href="#main-content" id="skipLink" class="menu-item">Skip Menu</a>
+                    <button onclick="changeFontSize(1)" class="menu-item">A+</button>
+                    <button onclick="resetFont()" class="menu-item">A</button>
+                    <button onclick="changeFontSize(-1)" class="menu-item">A-</button>
+                    <button onclick="toggleDarkMode()" class="menu-item">🌙</button>
+
+                </div> 
+            </div>
+
+            <!-- company Logo -->
+            <div class="nsc-logo" id="logoBox">
+                <img src="assets/images/tnpdclelogo-full.png" width="120px" height="auto" class="img-fluid" alt="nsc online Logo" />
+
+            </div>
+
+        </header>
+       
+
+<!-- Banner Section -->
+  
+            <div class="banner" style="height:185px;font-size:26px;">
+
+                <h1 style="color: #FF6F61;margin-bottom: 30px">TNPDCL - Bill Status </h1>
+                <h3 style="color: #FF6F61;margin-bottom: 30px">Enter Service connection Number and Registered Mobile number  to view Bill Status </h3>
+
+          
+            </div> 
+       
+
+<!-- Main Section -->
+
+        <main id="main">
+
+            <section class="consumer">
+                <div class="container">
+                    <div class="row justify-content-center align-items-center h-100">
+                        <div class="col">
+<form id="id" name="id" method="post" action="/BillStatus/billstatus.xhtml;SESSIONID=TESTSESSION" enctype="multipart/form-data">
+<input type="hidden" name="id" value="id" />
+<fieldset id="panel" class="ui-fieldset ui-widget ui-widget-content ui-corner-all ui-hidden-container" data-widget="widget_panel"><legend class="ui-fieldset-legend ui-corner-all ui-state-default">Bill Status</legend><div class="ui-fieldset-content"><div id="messages" class="ui-messages ui-widget" aria-live="polite"></div>  
+
+
+                                        <div class="ui-g">   <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><label id="j_idt8" class="ui-outputlabel ui-widget" style="font-weight: bold;" for="serviceno">Enter Service Connection Number<span class="ui-outputlabel-rfi">*</span></label>
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><input id="serviceno" name="serviceno" type="text" style="font-size: 14px;" class="ui-inputfield ui-inputtext ui-widget ui-state-default ui-corner-all " aria-required="true" maxlength="13" placeholder="S/C Number" /><script id="serviceno_s" type="text/javascript">$(function(){PrimeFaces.cw("InputText","widget_serviceno",{id:"serviceno",maxlength:13});});</script>
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><div id="j_idt11" role="alert" aria-atomic="true" aria-live="polite" class="ui-message"></div><script id="j_idt11_s" type="text/javascript">$(function(){PrimeFaces.cw("Message","widget_j_idt11",{id:"j_idt11",target:"serviceno"});});</script>
+
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><label id="j_idt13" class="ui-outputlabel ui-widget" style="font-weight: bold;" for="mob">Enter Registered Mobile Number<span class="ui-outputlabel-rfi">*</span></label> 
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><input id="mob" name="mob" type="text" style="font-size: 14px;" class="ui-inputfield ui-inputtext ui-widget ui-state-default ui-corner-all " aria-required="true" maxlength="10" placeholder="Registered Mobile Number" /><script id="mob_s" type="text/javascript">$(function(){PrimeFaces.cw("InputText","widget_mob",{id:"mob",maxlength:10});});</script>   </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><div id="j_idt16" role="alert" aria-atomic="true" aria-live="polite" class="ui-message"></div><script id="j_idt16_s" type="text/javascript">$(function(){PrimeFaces.cw("Message","widget_j_idt16",{id:"j_idt16",target:"mob"});});</script>
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><label for="cap" style="font-weight: bold;">Enter text shown in the Image: *</label>  
+                                            </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><input id="cap" name="cap" type="text" class="ui-inputfield ui-inputtext ui-widget ui-state-default ui-corner-all " aria-required="true" maxlength="6" placeholder="Enter Captcha" /><script id="cap_s" type="text/javascript">$(function(){PrimeFaces.cw("InputText","widget_cap",{id:"cap",maxlength:6});});</script>  </div> <div class="ui-g-12 ui-md-4 ui-lg-4 ui-xl-4 ui-sm-4"><img id="imgCaptchaId" src="captcha.jpg;SESSIONID=TESTSESSION?pfdrid_c=true" alt="Image not found" />
+<script type="text/javascript" src="/BillStatus/javax.faces.resource/jsf.js.xhtml?ln=javax.faces"></script>
+<a href="#" onclick="mojarra.jsfcljs(document.getElementById('id'),{'j_idt21':'j_idt21'},'');return false"><button id="j_idt22" name="j_idt22" class="ui-button ui-widget ui-state-default ui-corner-all ui-button-icon-only" onclick="PrimeFaces.bcn(this,event,[function(event){generateCaptchaText();},function(event){PrimeFaces.ab({s:&quot;j_idt22&quot;,f:&quot;id&quot;,u:&quot;imgCaptchaId&quot;});return false;}]);" type="submit"><span class="ui-button-icon-left ui-icon ui-c pi pi-refresh"></span><span class="ui-button-text ui-c">ui-button</span></button><script id="j_idt22_s" type="text/javascript">$(function(){PrimeFaces.cw("CommandButton","widget_j_idt22",{id:"j_idt22"});});</script></a>
+                                            </div> 
+                                        </div>
+                                       <br> </br>
+                                        <p style="color: red">Note:To view sample SMS/Bill Receipt/White meter card to enter Service Connection Number  <a href="consguide.xhtml">Click here</a></p> 
+
+                                        <p style="color: red">If you want to update Your Mobile Number <a href="https://www.tnebltd.gov.in/mobilenoentry/">Click here</a></p></div></fieldset><script id="panel_s" type="text/javascript">$(function(){PrimeFaces.cw("Fieldset","widget_panel",{id:"panel"});});</script>
+<br />                            <div class="text-center"><input id="submit3" type="submit" name="submit3" value="Submit" class="command-button" /> </div><input type="hidden" name="javax.faces.ViewState" id="j_id1:javax.faces.ViewState:0" value="VIEWSTATE-TEST-1" autocomplete="off" />
+</form> 
+                        </div>
+
+                    </div>     
+
+                </div>
+            </section><!-- End Icon Boxes Section -->
+
+        </main><!-- End #main -->
+
+        <!-- Footer -->
+ 
+        <footer class="mt-auto"><html xmlns="http://www.w3.org/1999/html"><head id="j_idt28"><link type="text/css" rel="stylesheet" href="/BillStatus/javax.faces.resource/theme.css.xhtml;SESSIONID=TESTSESSION?ln=primefaces-saga&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0" /><link type="text/css" rel="stylesheet" href="/BillStatus/javax.faces.resource/primeicons/primeicons.css.xhtml;SESSIONID=TESTSESSION?ln=primefaces&amp;v=10.0.0&amp;v=10.0.0&amp;e=11.0.0" /><script type="text/javascript">if(window.PrimeFaces){PrimeFaces.settings.locale='en_US';PrimeFaces.settings.viewId='/billstatus.xhtml';PrimeFaces.settings.contextPath='/BillStatus';PrimeFaces.settings.cookiesSecure=false;}</script>
+        
+       <meta charset="utf-8" />
+        <meta content="width=device-width, initial-scale=1.0" name="viewport" />
+        <title>TNPDCL - Bill status</title>
+        <meta content="" name="description" />
+        <meta content="" name="keywords" />
+        <!-- Common Header/Footer CSS -->
+        <link rel="stylesheet" href="assets/css/customheaderfooter.css" />
+        <link rel="stylesheet" as="style" href="assets/css/custom.css" /></head>
+       
+    <body>       
+     <footer class="ht-Online-footer">
+            <div>
+                <h3>Our Trusted Websites</h3>
+                            <ul>
+                                <li><i class="icofont-dotted-right"></i> <a href="https://www.tnpdcl.org/">TNPDCL</a></li>
+                                <li><i class="icofont-dotted-right"></i> <a href="https://www.tngecl.org/">TNGECL</a></li>
+                                <li> <i class="icofont-dotted-right"> </i><a href="https://www.tnpgcl.org/">TNPGCL</a></li>
+                                <li><i class="icofont-dotted-right"></i><a href="https://www.tantransco.org/" target="_blank"><strong>TANTRANSCO</strong></a></li>
+                                <li><i class="icofont-dotted-right"></i><a href="https://www.tnebltd.gov.org/" target="_blank"><strong>TNEB LTD</strong></a></li>
+                            </ul>
+            </div>
+            <div>
+                <h3>External Links</h3>
+                            <ul>
+                                       <li><i class="icofont-dotted-right"></i><a href="https://www.tnebnet.org/awp/login" target="_blank">Pay Online</a></li>
+
+                            </ul>
+            </div>
+
+            <div class="ht-Online-contact-info">
+                <h3>Contact Us</h3> 
+                
+                            <p>
+                                NPKRR Maaligai<br />
+                                144, Annasalai, Chennai 600002<br />
+                                Tamilnadu, India<br />
+
+                            </p>
+
+                 
+                <h3>Connect With Us</h3>
+                <div class="ht-Online-social-icons">
+                    <a href="https://x.com/TANGEDCO_Offcl" target="_blank" rel="noopener noreferrer"> <img src="assets/images/twitterX.png" alt="Twitter" class="social-icon" />
+                    </a> <a href="https://www.facebook.com/TANGEDCOOffcl" target="_blank" rel="noopener noreferrer"> <img src="assets/images/facebook.png" alt="Facebook" class="social-icon" />
+                    </a> <a href="https://www.instagram.com/tangedco_official/#" target="_blank" rel="noopener noreferrer"> <img src="assets/images/Insta.png" alt="Insta" class="social-icon" />
+                    </a> <a href="https://www.youtube.com/channel/UCrxNwnwxRy3EYOzy3iXsiUw" target="_blank" rel="noopener noreferrer"> <img src="assets/images/youtube-icon.png" alt="youtube" class="social-icon" />
+                    </a>
+                </div>
+
+            </div> 
+         
+                
+             <div>
+                <h3>Disclaimer</h3>
+                <p>While care has been taken to ensure the accuracy of information,<br />
+                   TNPDCL is not responsible for any damage or loss caused<br />
+                   due to action taken on the basis of this information.</p>
+
+
+            </div>
+
+
+          
+        </footer>
+        <div class="footer-copy">
+            © TNPDCL. All rights reserved.
+        </div> 
+
+        
+                
+          
+
+        <div id="preloader"></div>
+        <a href="#" class="back-to-top"><i class="icofont-simple-up"></i></a>
+
+     
+    </body>
+</html>
+        </footer>
+
+
+        <!-- Template Main JS File -->
+        <script src="assets/js/main.js"></script>
+
+
+
+    </body>
+
+</html>

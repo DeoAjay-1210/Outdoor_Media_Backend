@@ -276,7 +276,7 @@ const balanceTotals = (items, advancePaid = 0) => {
   return { totalAmount, advancePaid: paid, balanceAmount: round2(totalAmount - paid) };
 };
 
-const CONNECTION_KEYS = ["serviceConnectionNumber", "meterNumber", "accountHolderName", "bankName", "accountNumber", "ifsc"];
+const CONNECTION_KEYS = ["serviceConnectionNumber", "meterNumber", "registeredMobileNumber", "accountHolderName", "bankName", "accountNumber", "ifsc"];
 /** connection fields sent (ifsc upper-cased + checked) */
 const readConnection = (body) => {
   const out = {};
@@ -288,6 +288,8 @@ const readConnection = (body) => {
     out.ifsc = out.ifsc.toUpperCase();
     if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(out.ifsc)) throw badRequest("ifsc is invalid");
   }
+  // optional here: older app versions and lines saved before this field do not have it
+  if (out.registeredMobileNumber && !/^[6-9]\d{9}$/.test(out.registeredMobileNumber)) throw badRequest("registeredMobileNumber must be a valid 10-digit mobile number");
   return out;
 };
 const checkConnection = (c) => {

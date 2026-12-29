@@ -23,6 +23,7 @@ const rentRevisionRoutes = require("./routes/Admin/MediaOnboardingRoutes/RentRev
 const licenseMasterRoutes = require("./routes/Admin/MediaOnboardingRoutes/LicenseMasterRoutes"); // ✅ NEW — license master (save / list)
 const locationRoutes = require("./routes/Admin/LocationRoutes/LocationRoutes"); // ✅ NEW — GCC location dropdowns
 const ebMasterRoutes = require("./routes/Admin/EbMasterRoutes/EbMasterRoutes"); // ✅ NEW — EB Master
+const tnpdclRoutes = require("./routes/Admin/EbMasterRoutes/TnpdclRoutes"); // ✅ NEW — TNPDCL bill fetch (feature flag)
 const appUpdateRoutes = require("./routes/Admin/AppUpdateRoutes/AppUpdateRoutes");
 const gmailRoutes = require("./routes/Admin/GmailRoutes/GmailRoutes"); // Gmail UTR integration (read-only OAuth)
 const Media = require("./models/Admin/MediaOnboardingSchema/MediaOnboardingSchema")
@@ -158,6 +159,7 @@ app.use("/admin", licenseMasterRoutes); // ✅ NEW — license master
 app.use("/api/location", locationRoutes); // ✅ NEW — GCC location dropdowns (/api/location/zones, etc.)
 app.use("/admin/location", locationRoutes);
 app.use("/admin", ebMasterRoutes); // ✅ NEW — EB Master
+app.use("/admin", tnpdclRoutes); // ✅ NEW — TNPDCL bill fetch: /admin/eb/tnpdcl/*
 app.use("/admin", appUpdateRoutes);
 app.use("/gmail", gmailRoutes);
 

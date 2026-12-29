@@ -11,7 +11,7 @@ const { successResponse, errorResponse } = require("../../../utils/response");
 const H = require("../../../utils/licenseFlowHelpers");
 const E = require("./ebHelpers");
 const { toEbResponse, toBillResponse } = require("./EbMasterController");
-const { previousBillOf } = require("./ebBillMail"); // ✅ NEW — previous meter photo for the approvers
+const { monthKeyOf, readMonth } = require("./EbExcelController");
 
 const { badRequest, notFound, isId, isSent, escapeRegex, round2 } = H;
 const fail = (res, error) => errorResponse(res, error.message, null, error.statusCode || 500);
@@ -350,7 +350,8 @@ const getEbConnectionDetail = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, period, groupBy
+// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, fromMonth, toMonth, period, groupBy
+//      fromMonth / toMonth "YYYY-MM" (either or both) → bills whose bill month (month of billToDate, as in the EB Excel) is in them; the summary too
 //      groupBy "line" → one row per EB line (its latest bill) + history[] of all its bills; pagination is over lines
 // ─────────────────────────────────────────────────────────────
 const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
@@ -414,16 +415,6 @@ const sendBillGroups = async (res, rows, lines, summary, pageNumber, count) => {
     list: await withBillFaces(groups.slice((pageNumber - 1) * count, pageNumber * count), lines),
   }, 200);
 };
-// ✅ NEW — the line's previous bill (before this one, not rejected): its meter photo + period, for RM / CMD
-const withPreviousMeter = (row, line, bill) => {
-  const prev = previousBillOf(line, bill);
-  return {
-    ...row,
-    previousMeterPhoto: prev ? H.plainFile(prev.meterPhoto) : null,
-    previousBillFromDate: prev?.billFromDate || null,
-    previousBillToDate: prev?.billToDate || null,
-  };
-};
 const listEbBills = async (req, res) => {
   try {
     const body = { ...(req.query || {}), ...(req.body || {}) };
@@ -460,6 +451,9 @@ const listEbBills = async (req, res) => {
     const fromDate = H.readDate(body, "fromDate");
     const toDate = H.readDate(body, "toDate");
     if (fromDate && toDate && toDate < fromDate) throw badRequest("toDate must be on or after fromDate");
+    let fromMonth = readMonth(body, "fromMonth");
+    let toMonth = readMonth(body, "toMonth");
+    if (fromMonth && toMonth && toMonth < fromMonth) [fromMonth, toMonth] = [toMonth, fromMonth];
     // ✅ NEW — period: all (default) / current (this month's bills) / past (earlier months' bills)
     const period = String(body.period ?? "").trim().toLowerCase() || "all";
     if (!BILL_PERIODS.includes(period)) throw badRequest(`period must be one of ${BILL_PERIODS.join(", ")}`);
@@ -470,12 +464,14 @@ const listEbBills = async (req, res) => {
 
     const lines = await EbMaster.find(filter).lean();
     let rows = [];
-    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(withPreviousMeter(toBillResponse(b, l), l, b))));
+    lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(toBillResponse(b, l))));
     if (status) rows = rows.filter((b) => b.status === status);
     if (approvalRole) rows = rows.filter((b) => Number(b.approvalRole) === approvalRole);
     // date range → bills whose period overlaps it
     if (fromDate) rows = rows.filter((b) => new Date(b.billToDate) >= fromDate);
     if (toDate) rows = rows.filter((b) => new Date(b.billFromDate) <= toDate);
+    if (fromMonth) rows = rows.filter((b) => monthKeyOf(b.billToDate) >= fromMonth);
+    if (toMonth) rows = rows.filter((b) => monthKeyOf(b.billToDate) <= toMonth);
 
     // ✅ NEW — current / past split of the pending + approved bills (before the period filter, so the cards get both)
     const monthStart = currentMonthStart();
