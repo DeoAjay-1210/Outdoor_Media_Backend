@@ -142,7 +142,7 @@ test("LR-EX existing connections: cost of Existing lines entered in the period, 
   ];
   const r = computeEbReport({ media, lines }, f, today);
   const x = r.existingConnections;
-  assert.deepStrictEqual(x.cost, { lines: 3, applicationFee: 1000, advanceAmount: 15000, advanceTotal: 50000, balanceAmount: 40000, grandTotal: 56000 });
+  assert.deepStrictEqual(x.cost, { lines: 3, applicationFee: 1000, advanceAmount: 15000, balanceAmount: 40000, grandTotal: 56000 });
   assert.deepStrictEqual(x.groups.map((g) => [g.key, g.lines, g.amount]), [["both", 1, 51000], ["advance", 1, 5000], ["balance", 0, 0], ["none", 1, 0]]);
   assert.deepStrictEqual(x.rows.map((row) => [row.serviceConnectionNumber, row.enteredOn, row.groupLabel, row.grandTotal]), [
     ["SC-X1", "2026-11-10", "Other Amount + Balance", 51000],

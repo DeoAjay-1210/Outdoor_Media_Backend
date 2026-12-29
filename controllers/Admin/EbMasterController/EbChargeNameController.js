@@ -21,14 +21,14 @@ const keyOf = (v) => cleanName(v).toLowerCase();
 /** saved names first, then names used in balance requests that are not saved yet; A → Z */
 const allNames = async () => {
   const saved = await EbChargeName.find({}, "name nameKey").lean();
-  const lines = await EbMaster.find({ "balanceRequest.items.0": { $exists: true } }, "balanceRequest.items.name").lean();
+  const lines = await EbMaster.find({ balanceRequest: { $ne: null } }, "balanceRequest.items.name earlierBalances.items.name").lean();
   const byKey = new Map();
   (saved || []).forEach((s) => {
     const k = s.nameKey || keyOf(s.name);
     if (k && !byKey.has(k)) byKey.set(k, { name: cleanName(s.name), saved: true });
   });
   (lines || []).forEach((l) =>
-    (l.balanceRequest?.items || []).forEach((it) => {
+    [...(l.earlierBalances || []), l.balanceRequest].flatMap((b) => b?.items || []).forEach((it) => {
       const k = keyOf(it?.name);
       if (k && !byKey.has(k)) byKey.set(k, { name: cleanName(it.name), saved: false });
     }),

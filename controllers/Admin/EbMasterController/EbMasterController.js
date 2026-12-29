@@ -78,6 +78,20 @@ const requestView = (r) =>
       }
     : null;
 
+const balanceView = (b) => ({
+  ...requestView(b),
+  items: b.items || [],
+  payeePercent: b.payeePercent || 0, // ✅ NEW — receiver's share
+  payeeAmount: b.payeeAmount || 0,
+  payeeFixed: !!b.payeeFixed, // ✅ NEW — receiver's share entered as ₹ (the app reloads it as ₹)
+  meterAmount: b.meterAmount || 0,
+  meterInvoicePDF: H.plainFile(b.meterInvoicePDF),
+  totalAmount: b.totalAmount || 0,
+  advancePaid: b.advancePaid || 0,
+  deduction: E.balanceDeduction(b),
+  balanceAmount: b.balanceAmount || 0,
+});
+
 const toBillResponse = (bill, line) => {
   const b = plain(bill);
   if (!b) return null;
@@ -96,6 +110,10 @@ const toBillResponse = (bill, line) => {
     amount: b.amount || 0,
     tnpdclBillId: b.tnpdclBillId || null, // PDF: GET /admin/eb/tnpdcl/bills/:billId/pdf
     meterPhoto: H.plainFile(b.meterPhoto), // older bills only
+    billType: b.billType || "tnpdcl", // "landowner" = fixed amount to the landowner
+    landowner: b.landowner || null,
+    planAmount: b.planAmount || 0,
+    amountChanges: b.amountChanges || [],
     remark: b.remark || "",
     approvalRole: b.approvalRole,
     approvalRoleName: E.ROLE_NAMES[b.approvalRole] || "",
@@ -146,19 +164,10 @@ const toEbResponse = (doc, { withBills = false } = {}) => {
     },
     receipt: d.receipt ? { ...d.receipt, receiptAmount: E.receiptAmountOf(d), receiptPDF: H.plainFile(d.receipt.receiptPDF), ddPDF: H.plainFile(d.receipt.ddPDF) /* ✅ NEW */ } : null, // ✅ CHANGED — amount = approved fee
     advanceRequest: d.advanceRequest ? { ...requestView(d.advanceRequest), amount: d.advanceRequest.amount || 0, totalAmount: d.advanceRequest.totalAmount || 0 } : null, // ✅ + totalAmount
-    balanceRequest: d.balanceRequest
-      ? {
-          ...requestView(d.balanceRequest),
-          items: d.balanceRequest.items || [],
-          payeePercent: d.balanceRequest.payeePercent || 0, // ✅ NEW — receiver's share
-          payeeAmount: d.balanceRequest.payeeAmount || 0,
-          payeeFixed: !!d.balanceRequest.payeeFixed, // ✅ NEW — receiver's share entered as ₹ (the app reloads it as ₹)
-          totalAmount: d.balanceRequest.totalAmount || 0,
-          advancePaid: d.balanceRequest.advancePaid || 0,
-          balanceAmount: d.balanceRequest.balanceAmount || 0,
-        }
-      : null,
+    balanceRequest: d.balanceRequest ? balanceView(d.balanceRequest) : null,
+    earlierBalances: (d.earlierBalances || []).map(balanceView),
     connection: d.connection || null,
+    landownerPlan: d.landownerPlan || null,
     overall: E.overallOf(d),
     createdBy: d.createdBy || "",
     createdAt: d.createdAt || null,
@@ -279,16 +288,18 @@ const requireNewDocuments = (docs, entryType) => {
   if (missing.length) throw badRequest(`Upload the mandatory documents: ${missing.map((k) => E.EB_DOCUMENTS[k]).join(", ")}`);
 };
 
-/** Existing: optional advance (+ optional totalAmount) / balance records (status Existing) */
-const existingRequests = (body, user, now, currentAdvance) => {
+/** Existing: optional advance / balance records (status Existing); saved = the line being edited */
+const existingRequests = (req, user, now, saved) => {
+  const body = req.body || {};
+  const record = (values) => ({ ...values, remark: "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, status: "Existing", approvalSteps: [], approvalHistory: [] });
   const adv = E.readAdvance(body);
-  const advance = adv ? { ...adv, remark: "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, status: "Existing", approvalSteps: [], approvalHistory: [] } : undefined;
-  const advancePaid = Number((advance || currentAdvance)?.amount) || 0;
-  // ✅ NEW — advance with a Total Amount → balance = percentage split of (total − advance), same as the New flow
-  const advanceTotal = Number((advance || currentAdvance)?.totalAmount) || 0;
-  const bal = E.readBalance(body, advancePaid, advanceTotal);
-  const balance = bal ? { ...bal, remark: "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, status: "Existing", approvalSteps: [], approvalHistory: [] } : undefined;
-  return { advance, balance };
+  const old = saved?.balanceRequest;
+  const deduct = E.balanceDeduction(old) > 0 ? Number((adv || saved.advanceRequest)?.amount) || 0 : 0;
+  const hasBalance = isSent(body.payee) || isSent(body.items);
+  return {
+    advance: adv ? record(adv) : undefined,
+    balance: hasBalance ? record(E.readBalanceRequest(req, old?.meterInvoicePDF, deduct)) : undefined,
+  };
 };
 
 const saveEbApplication = async (req, res) => {
@@ -329,7 +340,7 @@ const saveEbApplication = async (req, res) => {
         });
         if (!conn.accountHolderName) conn.accountHolderName = app.applicantName || "";
         E.checkConnection(conn);
-        const { advance, balance } = existingRequests(body, user, now, doc.advanceRequest);
+        const { advance, balance } = existingRequests(req, user, now, doc);
         if (advance) {
           setBlock(doc, "advanceRequest", advance);
           changedFields.push("advance");
@@ -337,9 +348,6 @@ const saveEbApplication = async (req, res) => {
         if (balance) {
           setBlock(doc, "balanceRequest", balance);
           changedFields.push("balance");
-        } else if (advance && doc.balanceRequest) {
-          const b = plain(doc.balanceRequest);
-          setBlock(doc, "balanceRequest", { ...b, ...E.balanceTotals(b.items, advance.amount) });
         }
         if (!changedFields.length) return successResponse(res, "No changes to update", { ...toEbResponse(doc), changedFields: [] }, 200);
         conn.updatedAt = now;
@@ -527,21 +535,6 @@ const saveEbReceipt = async (req, res) => {
     const old = plain(doc.receipt);
     const receiptPDF = E.fileFromReq(req, "receiptPDF") || old?.receiptPDF || null;
     if (!H.plainFile(receiptPDF)) throw badRequest("receiptPDF is required");
-    // ✅ NEW — Payment Type (Online / DD); not sent → the saved one. DD → DD PDF + URN Number + Beneficiary Name required
-    const sentType = H.readText(body, "paymentType");
-    if (sentType && !["Online", "DD"].includes(sentType)) throw badRequest("paymentType must be Online or DD");
-    const paymentType = sentType || old?.paymentType || "";
-    let dd = { ddPDF: null, urnNumber: "", beneficiaryName: "" };
-    if (paymentType === "DD") {
-      dd = {
-        ddPDF: E.fileFromReq(req, "ddPDF") || old?.ddPDF || null,
-        urnNumber: H.readText(body, "urnNumber") ?? old?.urnNumber ?? "",
-        beneficiaryName: H.readText(body, "beneficiaryName") ?? old?.beneficiaryName ?? "",
-      };
-      if (!H.plainFile(dd.ddPDF)) throw badRequest("ddPDF is required for DD");
-      if (!dd.urnNumber) throw badRequest("urnNumber is required for DD");
-      if (!dd.beneficiaryName) throw badRequest("beneficiaryName is required for DD");
-    }
     const sentReceiptDate = H.readDate(body, "receiptDate");
     // ✅ NEW — receipt date cannot be in the future (today = IST date)
     if (sentReceiptDate) {
@@ -552,13 +545,12 @@ const saveEbReceipt = async (req, res) => {
     if (!receiptDate) throw badRequest("receiptDate is required");
     const now = nowIST();
     setBlock(doc, "receipt", {
+      ...(old || {}), // older lines keep their saved payment type / DD details (not asked any more)
       receiptNo: H.readText(body, "receiptNo") ?? old?.receiptNo ?? "",
       receiptDate,
       // ✅ CHANGED — not sent → the approved application fee
       receiptAmount: H.readAmount(body, "receiptAmount") ?? (Number(old?.receiptAmount) || Number(doc.application?.applicationFee) || 0),
       receiptPDF,
-      paymentType, // ✅ NEW
-      ...dd, // ✅ NEW — DD details (empty for Online)
       remark: H.readText(body, "remark") ?? old?.remark ?? "",
       uploadedBy: req.user?.userName || "",
       uploadedByUserId: userIdOf(req.user),
@@ -582,13 +574,17 @@ const saveRequest = async (req, res, { key, label, ready, readValues }) => {
   const doc = await findLine(body);
   if (doc.entryType === 2) throw badRequest("Existing EB line — no request needed");
   ready(doc);
-  const values = readValues(body, doc);
+  // newRequest 1: another balance request after an approved one; the approved one is kept in earlierBalances
+  const addNew = key === "balanceRequest" && Number(body.newRequest) === 1;
+  if (addNew && doc.balanceRequest?.status !== "Approved") throw badRequest("The last balance request is not approved yet");
+  const values = readValues(req, doc, addNew);
   const remark = H.readText(body, "remark");
   const user = req.user;
   const now = nowIST();
   const current = plain(doc[key]);
 
-  if (!current) {
+  if (addNew) setBlock(doc, "earlierBalances", [...(plain(doc).earlierBalances || []), current]);
+  if (!current || addNew) {
     setBlock(doc, key, { ...values, remark: remark || "", requestedBy: user?.userName || "", requestedByUserId: userIdOf(user), requestedAt: now, ...E.newBlock(user, now, E.CMD_ROLE, E.STAGE_FLOW) }); // ✅ + Rental Manager step
     stamp(doc, user, now);
     await doc.save();
@@ -622,10 +618,9 @@ const saveEbAdvanceRequest = async (req, res) => {
       ready: (doc) => {
         if (!doc.receipt?.uploadedAt) throw badRequest("Receipt not uploaded yet");
       },
-      readValues: (body) => {
-        const adv = E.readAdvance(body);
+      readValues: (r) => {
+        const adv = E.readAdvance(r.body);
         if (!adv) throw badRequest("advance is required");
-        if (!adv.totalAmount) throw badRequest("totalAmount is required"); // ✅ NEW — total EB amount with the advance request
         return adv;
       },
     });
@@ -642,12 +637,7 @@ const saveEbBalanceRequest = async (req, res) => {
       ready: (doc) => {
         if (doc.advanceRequest?.status !== "Approved") throw badRequest("Other Amount not approved yet");
       },
-      readValues: (body, doc) => {
-        // ✅ CHANGED — advance with a total amount → the balance (total − advance) is split by percentage
-        const bal = E.readBalance(body, Number(doc.advanceRequest?.amount) || 0, Number(doc.advanceRequest?.totalAmount) || 0);
-        if (!bal) throw badRequest("Add at least one item");
-        return bal;
-      },
+      readValues: (r, doc, addNew) => E.readBalanceRequest(r, addNew ? null : doc.balanceRequest?.meterInvoicePDF),
     });
   } catch (error) {
     return fail(res, error);
@@ -663,31 +653,14 @@ const saveEbConnection = async (req, res) => {
     const body = req.body || {};
     const doc = await findLine(body);
     if (doc.entryType === 2) throw badRequest("Existing EB line — update it with eb-application");
-    if (doc.balanceRequest?.status !== "Approved") throw badRequest("Balance not approved yet");
+    if (doc.lineStatus !== "Active" && doc.balanceRequest?.status !== "Approved") throw badRequest("Balance not approved yet");
     const old = plain(doc.connection);
     const now = nowIST();
     const conn = { ...(old || {}), ...E.readConnection(body) };
     if (!conn.accountHolderName) conn.accountHolderName = doc.application?.applicantName || "";
     E.checkConnection(conn);
-    // ✅ NEW — payment type: "Online" (no file) / "DD" (DD PDF required). Required on the first save;
-    // an update that does not send it keeps the saved one (old lines without it stay as they are).
-    const sentType = H.readText(body, "paymentType");
-    let paymentType = old?.paymentType || "";
-    if (sentType !== undefined) {
-      const t = { online: "Online", dd: "DD" }[String(sentType).trim().toLowerCase()];
-      if (!t) throw badRequest("paymentType must be Online or DD");
-      paymentType = t;
-    }
-    if (!old && !paymentType) throw badRequest("paymentType is required (Online / DD)");
-    let ddPDF = null;
-    if (paymentType === "DD") {
-      ddPDF = E.fileFromReq(req, "ddPDF") || H.plainFile(old?.ddPDF) || null;
-      if (!H.plainFile(ddPDF)) throw badRequest("ddPDF is required for payment type DD");
-    }
     setBlock(doc, "connection", {
       ...conn,
-      paymentType,
-      ddPDF, // Online → none
       savedBy: req.user?.userName || "",
       savedByUserId: userIdOf(req.user),
       activatedAt: old?.activatedAt || now,
@@ -709,7 +682,7 @@ const saveEbConnection = async (req, res) => {
 const overlapOf = (bills, from, to, exceptId) =>
   (bills || []).find(
     (b) =>
-      b.status !== "Rejected" &&
+      !["Rejected", E.SKIPPED].includes(b.status) &&
       String(b._id) !== String(exceptId || "") &&
       new Date(b.billFromDate) <= to &&
       new Date(b.billToDate) >= from,
@@ -761,6 +734,7 @@ const saveEbBill = async (req, res) => {
     if (editId) {
       const i = bills.findIndex((b) => String(b._id) === editId);
       const bill = bills[i];
+      if (E.isLandownerBill(bill)) throw badRequest("Landowner bill — approve or skip it instead of editing");
       if (bill.status === "Approved") throw badRequest("Bill already approved — cannot edit");
       const next = {
         billFromDate: from || bill.billFromDate,
@@ -771,7 +745,7 @@ const saveEbBill = async (req, res) => {
       };
       if (new Date(next.billToDate) < new Date(next.billFromDate)) throw badRequest("billToDate must be on or after billFromDate");
       noFutureBillDate(next.billToDate); // ✅ NEW
-      const clash = overlapOf(bills, new Date(next.billFromDate), new Date(next.billToDate), editId);
+      const clash = overlapOf(bills.filter((b) => !E.isLandownerBill(b)), new Date(next.billFromDate), new Date(next.billToDate), editId);
       if (clash) throw badRequest(`Bill period overlaps an existing bill (${fmtIso(clash.billFromDate)} to ${fmtIso(clash.billToDate)})`);
       const changedFields = [];
       Object.entries(next).forEach(([k, v]) => {
@@ -806,6 +780,8 @@ const saveEbBill = async (req, res) => {
     }
 
     // ── create ──
+    // also while it is stopped: such a line only gets landowner bills
+    if (doc.landownerPlan) throw badRequest("Bills cannot be added by hand: this line is paid through Landowner EB Payment");
     if (!from) throw badRequest("billFromDate is required");
     if (!to) throw badRequest("billToDate is required");
     if (to < from) throw badRequest("billToDate must be on or after billFromDate");
@@ -873,7 +849,7 @@ const approveEbBill = async (req, res) => {
     const mail = action === 1 ? await sendEbBillMail({ line: doc, bill }) : null;
     return successResponse(
       res,
-      action === 1 ? "EB bill approved" : "EB bill rejected",
+      `${E.isLandownerBill(bill) ? "Landowner EB payment" : "EB bill"} ${action === 1 ? "approved" : "rejected"}`,
       { ...toBillResponse(bill, doc), mailSent: !!mail?.sent, ...(mail ? { mail } : {}) },
       200,
     );

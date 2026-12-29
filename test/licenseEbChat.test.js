@@ -45,15 +45,19 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
 
   const adv = ebChatText("advance", { line });
   assert.match(adv, /Paid To: Ramesh\nOther Amount: ₹10,000/);
-  // ✅ NEW — with the total EB amount: Total + Balance after Advance
-  const advT = ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, totalAmount: 50000 } } });
-  assert.match(advT, /Paid To: Ramesh\nTotal Amount: ₹50,000\nOther Amount: ₹10,000\nBalance after Other Amount: ₹40,000/);
+  // a total saved with an older request is not shown
+  assert.doesNotMatch(ebChatText("advance", { line: { ...line, advanceRequest: { ...line.advanceRequest, totalAmount: 50000 } } }), /Total Amount|Balance after/);
+  // meter amount; a request added after an approval has no Overall line
+  const added = { ...line, earlierBalances: [line.balanceRequest], balanceRequest: { payeeName: "Mani", items: [], meterAmount: 2500, balanceAmount: 2500, status: "Approved" } };
+  const addedText = ebChatText("balanceDecision", { line: added, action: 1 });
+  assert.match(addedText, /Paid To: Mani\nMeter: ₹2,500\nBalance Amount: ₹2,500/);
+  assert.doesNotMatch(addedText, /Overall|Wireman|Distribution/);
   const bal = ebChatText("balance", { line });
-  assert.match(bal, /Items:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000/);
+  assert.match(bal, /Items:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000/);
   const balOk = ebChatText("balanceDecision", { line, action: 1 });
   assert.match(balOk, /Overall: Application Fee ₹1,500 \| Other Amount ₹10,000 \| Balance ₹40,000 \| Grand Total ₹51,500/);
   // ✅ NEW — approved message carries the receiver + distribution (balance items) + totals
-  assert.match(balOk, /\(ADINCOIM056\)\nPaid To: Ramesh\nDistribution:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nTotal Amount: ₹50,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000\nOverall:/);
+  assert.match(balOk, /\(ADINCOIM056\)\nPaid To: Ramesh\nDistribution:\n  AD - ₹2,000\n  Wireman - ₹3,000\n  Line Shifting - ₹45,000\nLess Other Amount Paid: ₹10,000\nBalance Amount: ₹40,000\nOverall:/);
   const balSplit = ebChatText("balanceDecision", { line: { ...line, balanceRequest: { ...line.balanceRequest, payeePercent: 20, payeeAmount: 8000, items: [{ name: "AD", amount: 20000, percent: 50 }] } }, action: 1 });
   assert.match(balSplit, /Paid To: Ramesh - 20%\nDistribution:\n  AD - 50%/); // ✅ CHANGED — % split shows the % only
   // ✅ NEW — fixed ₹ split shows the amount only

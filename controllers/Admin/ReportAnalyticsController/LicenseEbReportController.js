@@ -27,7 +27,7 @@ const SELECT = {
   license: `mediaId mediaDetailId mediaCode mediaName city licenseStatus renewalCount ${LICENSE_VERSION} ${LICENSE_VERSION.split(" ").map((k) => `licenseHistory.${k}`).join(" ")}`,
   application: "mediaId mediaDetailId mediaCode mediaName city applicationNumber applicationAmount applicationType status cmdApprovedAt receipt.uploadedAt createdAt updatedAt",
   request: "requestType licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city totalAmount status cmdApprovedAt requestedAt updatedAt",
-  eb: "entryType mediaId mediaName city mediaDetailIds faces.mediaDetailId faces.mediaCode faces.mediaName faces.city lineStatus createdAt application.status application.applicationFee application.approvedAt application.createdAt application.updatedAt receipt.uploadedAt advanceRequest.status advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt advanceRequest.updatedAt balanceRequest.status balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt balanceRequest.updatedAt connection.serviceConnectionNumber connection.activatedAt bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole",
+  eb: "entryType mediaId mediaName city mediaDetailIds faces.mediaDetailId faces.mediaCode faces.mediaName faces.city lineStatus createdAt application.status application.applicationFee application.approvedAt application.createdAt application.updatedAt receipt.uploadedAt advanceRequest.status advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt advanceRequest.updatedAt balanceRequest.status balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt balanceRequest.updatedAt earlierBalances.status earlierBalances.balanceAmount connection.serviceConnectionNumber connection.activatedAt bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole",
 };
 
 /** DB access (tests replace these) */
@@ -62,7 +62,8 @@ const db = {
           "application.status application.approvalSteps application.applicationFee application.supplyType application.categoryOfSupply application.phase application.applicationDate application.createdAt application.approvedAt " +
           "receipt.uploadedAt " +
           "advanceRequest.status advanceRequest.approvalSteps advanceRequest.payeeName advanceRequest.updatedAt advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt " +
-          "balanceRequest.status balanceRequest.approvalSteps balanceRequest.items balanceRequest.payeeName balanceRequest.payeeAmount balanceRequest.updatedAt balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt " +
+          "balanceRequest.status balanceRequest.approvalSteps balanceRequest.items balanceRequest.payeeName balanceRequest.payeeAmount balanceRequest.meterAmount balanceRequest.updatedAt balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt " +
+          "earlierBalances.status earlierBalances.items earlierBalances.payeeName earlierBalances.payeeAmount earlierBalances.meterAmount earlierBalances.updatedAt earlierBalances.balanceAmount earlierBalances.approvedAt earlierBalances.requestedAt " +
           "connection.serviceConnectionNumber connection.meterNumber connection.activatedAt " +
           "bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole bills.createdAt",
       )

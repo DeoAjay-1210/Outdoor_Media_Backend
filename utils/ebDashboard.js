@@ -22,7 +22,7 @@
 //                or that has no bill and was activated more than BILL_DUE_DAYS ago.
 // Pending days = New lines: application date → connection activated (ongoing: up to today).
 // ─────────────────────────────────────────────────────────────
-const { EB_STATUS_TYPES, ebStatusTypeOf, nextActionOf, managerStatusOf } = require("../controllers/Admin/EbMasterController/ebHelpers");
+const { EB_STATUS_TYPES, ebStatusTypeOf, nextActionOf, managerStatusOf, balancesOf } = require("../controllers/Admin/EbMasterController/ebHelpers");
 
 const BILL_DUE_DAYS = 60;
 const COUNTED_BILL = ["Pending", "Approved", "Existing"]; // rejected bills are left out
@@ -187,7 +187,8 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
   // monthly = the last 12 months to the period end / today
   const RECEIVER = "Payment Receiver";
   const OTHER_AMOUNT = "Other Amount";
-  const LAST = [RECEIVER, OTHER_AMOUNT]; // shown after the distribution persons
+  const METER = "Meter";
+  const LAST = [RECEIVER, METER, OTHER_AMOUNT]; // shown after the distribution persons
   const persons = new Map();
   const personRows = [];
   let payoutTotal = 0;
@@ -232,7 +233,7 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     const paid = (block, v) => (block && (block.status === "Approved" || block.status === "Existing") ? num(v) : 0);
     const fee = rejected ? 0 : num(d.application?.applicationFee);
     const adv = rejected ? 0 : paid(d.advanceRequest, d.advanceRequest?.amount);
-    const bal = rejected ? 0 : paid(d.balanceRequest, d.balanceRequest?.balanceAmount);
+    const bal = rejected ? 0 : balancesOf(d).reduce((s, b) => s + paid(b, b.balanceAmount), 0);
     if (count) {
       const c = cost[type === 2 ? "existing" : "new"];
       c.lines += 1;
@@ -369,13 +370,14 @@ const computeEbDashboard = ({ media, lines }, f = {}, today = new Date()) => {
     // ✅ NEW — person-wise payout of this line: Other Amount (advance) + balance (distribution + receiver share)
     const paidBlocks = [
       { block: d.advanceRequest, shares: (b) => [{ name: OTHER_AMOUNT, amount: num(b.amount) }] },
-      {
-        block: d.balanceRequest,
+      ...balancesOf(d).map((block) => ({
+        block,
         shares: (b) => [
           ...(Array.isArray(b.items) ? b.items : []).map((it) => ({ name: text(it.name), amount: num(it.amount) })),
           { name: RECEIVER, amount: num(b.payeeAmount) },
+          { name: METER, amount: num(b.meterAmount) },
         ],
-      },
+      })),
     ];
     for (const { block: br, shares: sharesOf } of paidBlocks) {
       if (!br || (br.status !== "Approved" && br.status !== "Existing")) continue;

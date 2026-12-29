@@ -114,146 +114,20 @@ const readPhase = (body) => {
   return p;
 };
 
-/** advance { payeeName, payeePhone, amount, totalAmount? } (object / JSON string); not sent → undefined
- *  ✅ NEW — totalAmount: the full EB amount known at advance time (e.g. 50000 total, 10000 advance); ≥ amount */
+/** advance { payeeName, payeePhone, amount } (object / JSON string); not sent → undefined */
 const readAdvance = (body) => {
   const raw = H.readJson(body, "advance");
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw badRequest("advance must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\",\"amount\":10000}");
   const payeeName = String(raw.payeeName ?? "").trim();
   if (!payeeName) throw badRequest("payeeName is required");
-  const out = { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
-  if (isSent(raw.totalAmount) && String(raw.totalAmount).trim() !== "") {
-    out.totalAmount = readPositive(raw.totalAmount, "totalAmount");
-    if (out.totalAmount < out.amount) throw badRequest("totalAmount must be greater than or equal to the other amount");
-  }
-  return out;
+  return { payeeName, payeePhone: readPhone(raw.payeePhone, "payeePhone"), amount: readPositive(raw.amount, "amount") };
 };
 
-/**
- * ✅ NEW — percentage split of the balance (advance sent with a totalAmount):
- * balance due = totalAmount − advance; items [{ name, percent }] must add up to exactly 100 %.
- * amount of each item = due × percent / 100 (2 decimals); the last item takes the rounding difference,
- * so Σ amounts = due exactly (never more).
- * ✅ NEW — reservedPercent: the Payment Receiver's own share; receiver + items must add up to 100 %,
- * the receiver's amount (due × reservedPercent / 100) is kept out of the items.
- */
-const splitByPercent = (items, due, reservedPercent = 0) => {
+/** [{ name, amount }] checked: name, amount > 0, no name twice */
+const readAmountItems = (items) => {
   const seen = new Set();
-  const rows = items.map((it, i) => {
-    const name = String(it?.name ?? "").trim();
-    if (!name) throw badRequest(`Item ${i + 1}: name is required`);
-    const percent = Number(it?.percent);
-    if (!isSent(it?.percent) || !Number.isFinite(percent) || percent <= 0 || percent > 100) {
-      throw badRequest(`Item ${i + 1}: percent must be greater than 0 and at most 100`);
-    }
-    const key = name.toLowerCase();
-    if (seen.has(key)) throw badRequest(`Duplicate item name: ${name}`);
-    seen.add(key);
-    return { name, percent: round2(percent) };
-  });
-  const reserved = round2(Number(reservedPercent) || 0);
-  const sum = round2(rows.reduce((s, r) => s + r.percent, 0) + reserved);
-  if (sum !== 100) throw badRequest(`Percentages must add up to 100% (now ${sum}%)`);
-  const reservedAmount = round2((due * reserved) / 100);
-  let used = 0;
-  return rows.map((r, i) => {
-    const amount = i === rows.length - 1 ? round2(due - reservedAmount - used) : round2((due * r.percent) / 100);
-    used = round2(used + amount);
-    return { ...r, amount };
-  });
-};
-
-/**
- * ✅ NEW — split of the balance where some shares are fixed amounts (₹) and the others percentages.
- * items: [{ name, percent }] (percentage) or [{ name, amount }] (fixed — no percent sent);
- * payee: { amount } (fixed) or { percent } (0 = no share). Receiver + items must tally exactly with the balance:
- * % share = due × % / 100; the last % share takes a rounding difference of at most 1 paisa per % share.
- * Returns { items: [{ name, amount, percent (0 when fixed), fixed }], payeeAmount }.
- */
-const splitMixed = (items, due, payee = {}) => {
-  const seen = new Set();
-  const rows = items.map((it, i) => {
-    const name = String(it?.name ?? "").trim();
-    if (!name) throw badRequest(`Item ${i + 1}: name is required`);
-    const key = name.toLowerCase();
-    if (seen.has(key)) throw badRequest(`Duplicate item name: ${name}`);
-    seen.add(key);
-    if (isFixedShare(it)) {
-      const amount = Number(it.amount);
-      if (!Number.isFinite(amount) || amount <= 0) throw badRequest(`Item ${i + 1}: amount must be greater than 0`);
-      return { name, amount: round2(amount), percent: 0, fixed: true };
-    }
-    const percent = Number(it?.percent);
-    if (!isSent(it?.percent) || !Number.isFinite(percent) || percent <= 0 || percent > 100) {
-      throw badRequest(`Item ${i + 1}: percent must be greater than 0 and at most 100`);
-    }
-    return { name, amount: round2((due * percent) / 100), percent: round2(percent), fixed: false };
-  });
-  const payeeAmount = payee.fixed ? round2(payee.amount) : round2((due * (payee.percent || 0)) / 100);
-  const pctRows = rows.filter((r) => !r.fixed);
-  if (!payee.fixed && payee.percent > 0) pctRows.unshift(null); // the receiver's % share counts as a % share
-  const sum = () => round2(payeeAmount + rows.reduce((s, r) => s + r.amount, 0));
-  const diff = round2(due - sum());
-  const last = rows.filter((r) => !r.fixed).pop();
-  if (diff !== 0 && last && Math.abs(diff) <= 0.01 * pctRows.length + 1e-9) last.amount = round2(last.amount + diff);
-  if (sum() !== due) throw badRequest(`Receiver + distribution must add up to the Balance Amount ${due} (now ${sum()})`);
-  return { items: rows, payeeAmount };
-};
-/** an item / payee entered as a fixed amount: amount sent and no percent */
-const isFixedShare = (it) => (!isSent(it?.percent) || String(it.percent).trim() === "") && isSent(it?.amount) && String(it.amount).trim() !== "";
-
-/**
- * balance: payee { payeeName, payeePhone } + items [{ name, amount }] (objects / JSON strings).
- * Not sent (neither payee nor items) → undefined. total = Σ items, balance = total − advancePaid.
- * ✅ NEW — advanceTotal > 0 (advance sent with a totalAmount): items [{ name, percent }] split
- * balance = advanceTotal − advancePaid (see splitByPercent); total = advanceTotal.
- */
-const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
-  const payee = H.readJson(body, "payee");
-  const items = H.readJson(body, "items");
-  if (payee === undefined && items === undefined) return undefined;
-  if (!Array.isArray(items) || !items.length) throw badRequest("Add at least one item");
-  if (advanceTotal > 0) {
-    const due = round2(advanceTotal - advancePaid);
-    if (!(due > 0)) throw badRequest("Nothing left to pay — the other amount covers the total amount");
-    if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
-    // ✅ NEW — payee.payeePercent: the receiver's own share (optional, 0 – below 100); receiver + items = 100 %
-    let payeePercent = 0;
-    if (isSent(payee.payeePercent) && String(payee.payeePercent).trim() !== "") {
-      payeePercent = Number(payee.payeePercent);
-      if (!Number.isFinite(payeePercent) || payeePercent < 0 || payeePercent >= 100) {
-        throw badRequest("payeePercent must be 0 or more and below 100");
-      }
-      payeePercent = round2(payeePercent);
-    }
-    // ✅ NEW — payee.payeeAmount (no payeePercent): the receiver's share as a fixed amount (₹), below the balance
-    const payeeFixed = !(payeePercent > 0) && isSent(payee.payeeAmount) && String(payee.payeeAmount).trim() !== "" && Number(payee.payeeAmount) !== 0;
-    let payeeFixedAmount = 0;
-    if (payeeFixed) {
-      payeeFixedAmount = Number(payee.payeeAmount);
-      if (!Number.isFinite(payeeFixedAmount) || payeeFixedAmount < 0 || payeeFixedAmount >= due) throw badRequest("payeeAmount must be 0 or more and below the balance amount");
-      payeeFixedAmount = round2(payeeFixedAmount);
-    }
-    const anyFixed = payeeFixed || items.some(isFixedShare);
-    // ✅ NEW — one way for the whole split: every share a percentage, or every share a fixed amount (₹)
-    if (anyFixed && (!items.every(isFixedShare) || payeePercent > 0)) {
-      throw badRequest("Enter every share as a percentage or every share as a fixed amount — not both");
-    }
-    // only percentages → unchanged; any fixed amount (₹) → mixed split (receiver + items = the balance)
-    const mixed = anyFixed ? splitMixed(items, due, { fixed: payeeFixed, amount: payeeFixedAmount, percent: payeePercent }) : null;
-    const split = mixed ? mixed.items : splitByPercent(items, due, payeePercent);
-    const payeeName = String(payee.payeeName ?? "").trim();
-    if (!payeeName) throw badRequest("payeeName is required");
-    const payeePhone = readPhone(payee.payeePhone, "payeePhone");
-    return {
-      payeeName, payeePhone, items: split, totalAmount: round2(advanceTotal), advancePaid: round2(advancePaid), balanceAmount: due,
-      payeePercent: payeeFixed ? 0 : payeePercent, payeeAmount: mixed ? mixed.payeeAmount : round2((due * payeePercent) / 100), // ✅ NEW
-      payeeFixed, // ✅ NEW
-    };
-  }
-  const seen = new Set();
-  const clean = items.map((it, i) => {
+  return items.map((it, i) => {
     const name = String(it?.name ?? "").trim();
     if (!name) throw badRequest(`Item ${i + 1}: name is required`);
     const amount = Number(it?.amount);
@@ -263,17 +137,44 @@ const readBalance = (body, advancePaid = 0, advanceTotal = 0) => {
     seen.add(key);
     return { name, amount: round2(amount) };
   });
+};
+const readPayee = (payee) => {
   if (!payee || typeof payee !== "object" || Array.isArray(payee)) throw badRequest("payee must be an object like {\"payeeName\":\"Ramesh\",\"payeePhone\":\"9876543210\"}");
   const payeeName = String(payee.payeeName ?? "").trim();
   if (!payeeName) throw badRequest("payeeName is required");
-  const payeePhone = readPhone(payee.payeePhone, "payeePhone");
-  return { payeeName, payeePhone, items: clean, ...balanceTotals(clean, advancePaid) };
+  return { payeeName, payeePhone: readPhone(payee.payeePhone, "payeePhone") };
 };
-const balanceTotals = (items, advancePaid = 0) => {
-  const totalAmount = round2((items || []).reduce((s, it) => s + (Number(it.amount) || 0), 0));
-  const paid = round2(advancePaid);
-  if (totalAmount < paid) throw badRequest(`Total (${totalAmount}) cannot be less than other amount paid (${paid})`);
-  return { totalAmount, advancePaid: paid, balanceAmount: round2(totalAmount - paid) };
+
+/**
+ * Balance (New: the request, Existing: the paid record; the total EB amount is not asked): who gets how much, in ₹.
+ * payee { payeeName, payeePhone } + items [{ name, amount }] + meterAmount with meterInvoicePDF.
+ * balanceAmount = the sum of them. savedInvoice: invoice of the request being edited.
+ * deduct: only for an older Existing line saved with the other amount taken off the items.
+ */
+const readBalanceRequest = (req, savedInvoice = null, deduct = 0) => {
+  const body = req.body || {};
+  const payee = H.readJson(body, "payee");
+  const items = H.readJson(body, "items") ?? [];
+  if (!Array.isArray(items)) throw badRequest("items must be an array");
+  const clean = readAmountItems(items).map((it) => ({ ...it, percent: 0, fixed: true }));
+  const who = readPayee(payee);
+  const meterAmount = round2(H.readAmount(body, "meterAmount"));
+  const total = round2(clean.reduce((s, it) => s + it.amount, meterAmount));
+  if (!(total > 0)) throw badRequest("Add at least one item or the meter amount");
+  if (total < deduct) throw badRequest(`Total (${total}) cannot be less than other amount paid (${deduct})`);
+  const meterInvoicePDF = meterAmount > 0 ? H.plainFile(fileFromReq(req, "meterInvoicePDF") || savedInvoice) : null;
+  if (meterAmount > 0 && !meterInvoicePDF) throw badRequest("meterInvoicePDF is required with the meter amount");
+  return {
+    ...who, items: clean, payeePercent: 0, payeeAmount: 0, payeeFixed: false, meterAmount, meterInvoicePDF,
+    totalAmount: total, advancePaid: deduct, balanceAmount: round2(total - deduct),
+  };
+};
+/** every balance request of a line, oldest first: the approved earlier ones, then the current one */
+const balancesOf = (d) => [...(d?.earlierBalances || []), d?.balanceRequest].filter(Boolean);
+/** older requests entered with a total: the other amount taken off the sum of the items; 0 otherwise */
+const balanceDeduction = (b) => {
+  const sum = (b?.items || []).reduce((s, it) => s + (Number(it.amount) || 0), (Number(b?.payeeAmount) || 0) + (Number(b?.meterAmount) || 0));
+  return Math.max(0, round2(sum - (Number(b?.balanceAmount) || 0)));
 };
 
 const CONNECTION_KEYS = ["serviceConnectionNumber", "meterNumber", "registeredMobileNumber", "accountHolderName", "bankName", "accountNumber", "ifsc"];
@@ -431,7 +332,8 @@ const receiptAmountOf = (d) => Number(d?.receipt?.receiptAmount) || Number(d?.ap
 /** EB line → ebStatusType 1–8 */
 const ebStatusTypeOf = (d) => {
   if (!d) return null;
-  if (d.lineStatus === "Active") return 8;
+  // a balance request added after the line became Active: back to 6 until it is approved
+  if (d.lineStatus === "Active" && !(d.earlierBalances?.length && d.balanceRequest?.status !== "Approved")) return 8;
   if (d.balanceRequest?.status) return d.balanceRequest.status === "Approved" ? 7 : 6;
   if (d.advanceRequest?.status) return d.advanceRequest.status === "Approved" ? 5 : 4;
   if (d.receipt?.uploadedAt) return 3;
@@ -463,6 +365,7 @@ const nextActionOf = (d) => {
   if (t === 1) return d.application?.status === "Rejected" ? "Edit & resubmit application" : `Waiting for ${waitingFor(d.application)} approval (application)`;
   if (t === 4) return d.advanceRequest?.status === "Rejected" ? "Edit & resubmit other amount" : `Waiting for ${waitingFor(d.advanceRequest)} approval (other amount)`;
   if (t === 6) return d.balanceRequest?.status === "Rejected" ? "Edit & resubmit balance" : `Waiting for ${waitingFor(d.balanceRequest)} approval (balance)`;
+  if (t === 8 && d.landownerPlan) return d.landownerPlan.active ? "EB bills are created automatically" : "Landowner EB Payment is stopped";
   return NEXT_ACTION[t] || "";
 };
 
@@ -470,28 +373,35 @@ const nextActionOf = (d) => {
 const overallOf = (d) => {
   const fee = Number(d?.application?.applicationFee) || 0;
   const advance = Number(d?.advanceRequest?.amount) || 0;
-  const total = Number(d?.balanceRequest?.totalAmount) || 0;
-  const balance = Number(d?.balanceRequest?.balanceAmount) || 0;
+  const balance = balancesOf(d).reduce((s, b) => s + (Number(b.balanceAmount) || 0), 0);
   return {
     applicationFee: round2(fee),
     advanceAmount: round2(advance),
     balanceAmount: round2(balance),
-    totalAmount: round2(total || advance),
-    grandTotal: round2(fee + (total || advance)),
+    totalAmount: round2(advance + balance),
+    grandTotal: round2(fee + advance + balance),
   };
 };
 
 // ── bill ─────────────────────────────────────────────────────
 const billApprovalRole = (amount) => (Number(amount) >= EB_BILL_CMD_LIMIT ? CMD_ROLE : RENTAL_MANAGER_ROLE);
+// landowner bill (EbLandownerController): waits for the Rental Executive first, or was skipped by them
+const LANDOWNER_BILL = "landowner";
+const EXECUTIVE_PENDING = "Executive Pending";
+const SKIPPED = "Skipped";
+const isLandownerBill = (b) => b?.billType === LANDOWNER_BILL;
+/** date that decides the bill month: month of billToDate; landowner bills are made on their first day → month of billFromDate */
+const billMonthDate = (b) => (isLandownerBill(b) ? b.billFromDate : b.billToDate);
 const DAY_MS = 86400000;
 const billDaysOf = (from, to) => Math.round((new Date(to) - new Date(from)) / DAY_MS) + 1;
 
 module.exports = {
   SUPPLY_TYPES, readSupplyType, OPTIONAL_EB_DOCUMENTS, NEW_ONLY_EB_DOCUMENTS, // ✅ NEW
   EB_ROLE, RENTAL_EXECUTIVE_ROLE, EB_EDITOR_ROLES, CMD_ROLE, RENTAL_MANAGER_ROLE, EB_BILL_CMD_LIMIT, ENTRY_TYPES, EB_DOCUMENTS, EB_STATUS_TYPES, ROLE_NAMES, ACTION_LABELS,
-  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalance, splitByPercent, splitMixed, balanceTotals,
+  fileFromReq, imageFromReq, readPhone, readPositive, readEntryType, readFaceIds, readPhase, readAdvance, readBalanceRequest, balancesOf, balanceDeduction,
   CONNECTION_KEYS, readConnection, checkConnection,
   submitSteps, decide, resubmit, newBlock,
   STAGE_FLOW, stageSteps, withManagerStep, managerStatusOf, presentStageSteps, managerDecide, // ✅ NEW — Rental Manager step
   ebStatusTypeOf, ebStatusNameOf, nextActionOf, overallOf, billApprovalRole, billDaysOf, receiptAmountOf,
+  LANDOWNER_BILL, EXECUTIVE_PENDING, SKIPPED, isLandownerBill, billMonthDate,
 };

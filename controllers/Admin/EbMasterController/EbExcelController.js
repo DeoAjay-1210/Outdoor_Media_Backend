@@ -70,6 +70,7 @@ const distributionOf = (r) => {
   return [
     r.payeeName ? `Paid To: ${r.payeeName}${Number(r.payeeAmount) > 0 ? ` - ${inr(r.payeeAmount)}${pct(r.payeePercent)}` : ""}` : null, // ✅ CHANGED — % or fixed share
     ...(r.items || []).filter((it) => it.name || it.amount).map((it) => `${it.name || "-"} - ${inr(it.amount)}${pct(it.percent)}`),
+    Number(r.meterAmount) > 0 ? `Meter - ${inr(r.meterAmount)}` : null,
   ].filter(Boolean).join("\n");
 };
 // ✅ NEW — advance details: who it was paid to, one per line — "Paid To: Arun\nPhone: 98…"
@@ -77,6 +78,9 @@ const advanceDetailsOf = (r) => {
   if (!r || (!r.payeeName && !r.payeePhone)) return "";
   return [`Paid To: ${r.payeeName || "-"}`, r.payeePhone ? `Phone: ${r.payeePhone}` : null].filter(Boolean).join("\n");
 };
+
+/** landowner bill: who is paid, one detail per line */
+const paidToOf = (o) => (o ? [o.name, o.phone, o.bankName, o.accountNumber && `A/C: ${o.accountNumber}`, o.ifsc && `IFSC: ${o.ifsc}`].filter(Boolean).join("\n") : "");
 
 const DETAIL_HEAD = [
   "S.No", "Site Name", "Media Codes", "City", "Entry Type", "EB Status", "Applicant Name", "Address",
@@ -88,6 +92,7 @@ const DETAIL_HEAD = [
 const BILL_HEAD = [
   "S.No", "Bill Month", "Site Name", "Media Codes", "SC No.", "Meter No.", "Bill From", "Bill To", "Days", "Units",
   "Amount", "Approver", "Status", "Approved At", "Entered By", "Entered At", "Remark",
+  "Bill Type", "Paid To (Landowner)",
 ];
 
 /** pure: lines → { details: rows[][], bills: rows[][] } — used by the download and the tests */
@@ -99,8 +104,8 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
   [...lines].sort(bySite).forEach((l) => {
     const a = l.application || {};
     const c = l.connection || {};
-    const bills = (l.bills || []).filter((b) => inRange(monthKeyOf(b.billToDate)));
-    bills.forEach((b) => billRows.push({ l, b, key: monthKeyOf(b.billToDate) }));
+    const bills = (l.bills || []).filter((b) => b.status !== E.SKIPPED && inRange(monthKeyOf(E.billMonthDate(b)))); // skipped: nothing is paid
+    bills.forEach((b) => billRows.push({ l, b, key: monthKeyOf(E.billMonthDate(b)) }));
     details.push([
       0,
       siteNamesOf(l),
@@ -118,9 +123,9 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
       round2(a.applicationFee),
       round2(l.advanceRequest?.amount),
       advanceDetailsOf(l.advanceRequest), // ✅ NEW
-      round2(l.advanceRequest?.totalAmount),
-      round2(l.balanceRequest?.balanceAmount),
-      distributionOf(l.balanceRequest), // ✅ NEW
+      round2(E.overallOf(l).totalAmount), // other amount + balance
+      E.overallOf(l).balanceAmount,
+      E.balancesOf(l).map(distributionOf).filter(Boolean).join("\n\n"), // every balance request
       c.serviceConnectionNumber || "",
       c.meterNumber || "",
       c.accountHolderName || "",
@@ -146,11 +151,13 @@ function buildEbExcelRows(lines, { fromMonth = "", toMonth = "" } = {}) {
     Number(b.units) || 0,
     round2(b.amount),
     E.ROLE_NAMES[b.approvalRole] || "",
-    b.status || "",
+    b.status === E.EXECUTIVE_PENDING ? "Waiting for Rental Executive" : b.status || "",
     b.status === "Approved" ? dayTime(b.approvedAt) : "",
     b.createdBy || "",
     dayTime(b.createdAt),
     b.remark || "",
+    E.isLandownerBill(b) ? "Landowner" : "TNPDCL",
+    paidToOf(b.landowner),
   ]);
   return { details, bills };
 }
@@ -268,9 +275,9 @@ function ebWorkbook({ details, bills, period }) {
   const ws2 = styledSheet(XLSX, {
     title: "EB REPORT - BILLS MONTH-WISE",
     period: `Bill Month: ${period}`,
-    note: "Note: bill month = month of the Bill To date. Approved = approved by Rental Manager / CMD; Pending = waiting for approval; Rejected = sent back.",
+    note: "Note: bill month = month of the Bill To date (landowner bills: month of the Bill From date). Approved = approved by Rental Manager / CMD; Pending = waiting for approval; Rejected = sent back.",
     head: BILL_HEAD,
-    widths: [7, 17, 34, 24, 15, 14, 14, 14, 8, 10, 14, 16, 12, 22, 16, 22, 26],
+    widths: [7, 17, 34, 24, 15, 14, 14, 14, 8, 10, 14, 16, 28, 22, 16, 22, 26, 13, 30],
     rows: billRows,
     amountCols: [AMT],
     centerCols: [0, 1, 6, 7, DAYS, UNITS, BILL_HEAD.indexOf("Status"), BILL_HEAD.indexOf("Approved At")],

@@ -184,6 +184,9 @@ test("EB8 personAmounts: distribution persons + Payment Receiver, approved balan
   assert.deepStrictEqual(p.months.at(-2), { key: "2026-11", total: 2000, persons: { AE: 2000 } });
   assert.strictEqual(p.rows[0].paidOn, "2026-12-10");
   assert.strictEqual(p.rows.find((x) => x.person === "Payment Receiver").payeeName, "Kumar");
+  // an approved balance before the current one + the meter amount count too
+  const more = computeEbDashboard({ media, lines: [{ ...data[0], earlierBalances: [data[0].balanceRequest], balanceRequest: { status: "Approved", approvedAt: D("2026-12-15"), payeeName: "Kumar", items: [], meterAmount: 250, balanceAmount: 250 } }] }, {}, today);
+  assert.deepStrictEqual(more.personAmounts.persons.map((x) => [x.name, x.total]), [["AE", 1000], ["WireMan", 500], ["Payment Receiver", 300], ["Meter", 250], ["Other Amount", 700]]);
   // period = December only → November payout left out
   const dec = computeEbDashboard({ media, lines: data }, { start: D("2026-12-01"), end: D("2026-12-31") }, today);
   assert.strictEqual(dec.personAmounts.grandTotal, 2500);

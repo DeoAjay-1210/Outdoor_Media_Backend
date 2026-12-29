@@ -84,27 +84,14 @@ const newBody = {
 test("EB1 helpers: faces / balance items / advance / ifsc / bill role / status type", () => {
   assert.deepStrictEqual(E.readFaceIds({ mediaDetailIds: `${F1},${F2},${F1}` }), [String(F1), String(F2)]);
   assert.throws(() => E.readFaceIds({ mediaDetailIds: "[]" }), /Select at least one face/);
-  const bal = E.readBalance({ payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: '[{"name":"AD","amount":2000},{"name":"Wireman","amount":3000}]' }, 0);
+  const read = (items, more, ...rest) => E.readBalanceRequest({ body: { payee: { payeeName: "R", payeePhone: "9876543210" }, items, ...more } }, ...rest);
+  const bal = read('[{"name":"AD","amount":2000},{"name":"Wireman","amount":3000}]');
   assert.deepStrictEqual([bal.totalAmount, bal.balanceAmount], [5000, 5000]);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 1 }, { name: "ad", amount: 2 }] }), /Duplicate item name: ad/);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "", amount: 1 }] }), /Item 1: name is required/);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 0 }] }), /Item 1: amount must be greater than 0/);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "R", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 8000 }] }, 10000), /Total \(8000\) cannot be less than other amount paid \(10000\)/);
+  assert.throws(() => read([{ name: "AD", amount: 1 }, { name: "ad", amount: 2 }]), /Duplicate item name: ad/);
+  assert.throws(() => read([{ name: "", amount: 1 }]), /Item 1: name is required/);
+  assert.throws(() => read([{ name: "AD", amount: 0 }]), /Item 1: amount must be greater than 0/);
+  assert.throws(() => read([{ name: "AD", amount: 8000 }], {}, null, 10000), /Total \(8000\) cannot be less than other amount paid \(10000\)/);
   assert.throws(() => E.readAdvance({ advance: { payeeName: "R", payeePhone: "123", amount: 1 } }), /payeePhone must be 10 digits/);
-  // ✅ NEW — percentage split: rounding goes to the last row, so the amounts always tally with the balance
-  const sp = E.splitByPercent([{ name: "A", percent: 33.33 }, { name: "B", percent: 33.33 }, { name: "C", percent: 33.34 }], 1000.01);
-  assert.deepStrictEqual(sp.map((r) => r.amount), [333.3, 333.3, 333.41]);
-  assert.strictEqual(Math.round(sp.reduce((t, r) => t + r.amount, 0) * 100) / 100, 1000.01);
-  assert.throws(() => E.splitByPercent([{ name: "A", percent: 80 }, { name: "a", percent: 20 }], 100), /Duplicate item name: a/);
-  // ✅ NEW — Payment Receiver share: receiver + items = 100 %, receiver amount kept out of the items
-  const rb = E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 20 }, items: [{ name: "New WireMan", percent: 30 }, { name: "New AE", percent: 50 }] }, 10000, 50000);
-  assert.strictEqual(rb.payeePercent, 20);
-  assert.strictEqual(rb.payeeAmount, 8000);
-  assert.deepStrictEqual(rb.items.map((r) => r.amount), [12000, 20000]);
-  assert.strictEqual(rb.balanceAmount, 40000);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 20 }, items: [{ name: "A", percent: 20 }, { name: "B", percent: 80 }] }, 10000, 50000), /Percentages must add up to 100% \(now 120%\)/);
-  assert.throws(() => E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210", payeePercent: 100 }, items: [{ name: "A", percent: 1 }] }, 10000, 50000), /payeePercent must be 0 or more and below 100/);
-  assert.strictEqual(E.readBalance({ payee: { payeeName: "deo", payeePhone: "9876543210" }, items: [{ name: "A", percent: 100 }] }, 10000, 50000).payeeAmount, 0);
   assert.throws(() => E.readConnection({ ifsc: "sbin123" }), /ifsc is invalid/);
   assert.strictEqual(E.readConnection({ ifsc: "sbin0001234" }).ifsc, "SBIN0001234");
   assert.strictEqual(E.billApprovalRole(4999), 2);
@@ -180,15 +167,14 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   assert.strictEqual(res.body.data.receipt.receiptAmount, 1800);
   const det = (await call(V.getEbConnectionDetail, { ebConnectionId: id })).body.data;
   assert.ok(det.timeline.some((t) => /Receipt uploaded \(R-55021, ₹1,800\)/.test(t.title || t.action || "")), JSON.stringify(det.timeline));
-  // ✅ NEW — Payment Type DD: DD PDF + URN Number + Beneficiary Name required; Online clears them
-  err(await call(C.saveEbReceipt, { ebConnectionId: id, paymentType: "Cash" }), 400, /paymentType must be Online or DD/);
-  err(await call(C.saveEbReceipt, { ebConnectionId: id, paymentType: "DD", urnNumber: "DD-1", beneficiaryName: "X" }), 400, /ddPDF is required for DD/);
-  err(await call(C.saveEbReceipt, { ebConnectionId: id, paymentType: "DD", beneficiaryName: "X" }, { files: [file("ddPDF", "dd.pdf")] }), 400, /urnNumber is required for DD/);
-  res = await call(C.saveEbReceipt, { ebConnectionId: id, paymentType: "DD", urnNumber: "DD-753785497", beneficiaryName: "The Commissioner" }, { files: [file("ddPDF", "dd.pdf")] });
-  ok(res);
-  assert.deepStrictEqual([res.body.data.receipt.paymentType, res.body.data.receipt.urnNumber, res.body.data.receipt.beneficiaryName, res.body.data.receipt.ddPDF.originalName, res.body.data.receipt.receiptNo], ["DD", "DD-753785497", "The Commissioner", "dd.pdf", "R-55021"]);
-  res = await call(C.saveEbReceipt, { ebConnectionId: id, paymentType: "Online" });
-  assert.deepStrictEqual([res.body.data.receipt.paymentType, res.body.data.receipt.urnNumber, res.body.data.receipt.ddPDF], ["Online", "", null]);
+  // payment type is not asked any more; what an older line has saved stays when the receipt is updated
+  {
+    const line = store.find((d) => String(d._id) === id);
+    line.receipt = { ...line.receipt, paymentType: "DD", urnNumber: "DD-1" };
+    res = await call(C.saveEbReceipt, { ebConnectionId: id, receiptNo: "R-1", paymentType: "Online" });
+    ok(res);
+    assert.deepStrictEqual([res.body.data.receipt.receiptNo, res.body.data.receipt.paymentType, res.body.data.receipt.urnNumber], ["R-1", "DD", "DD-1"]);
+  }
   res = await call(C.saveEbReceipt, { ebConnectionId: id, receiptNo: "R-55021", receiptDate: "2026-12-06", receiptAmount: "1800" }, { files: [file("receiptPDF", "r.pdf")] });
   ok(res);
   assert.strictEqual(res.body.data.ebStatusType, 3);
@@ -204,48 +190,32 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   assert.deepStrictEqual([f2.width, f2.frontView], [0, ""]);
 
   // Step 4 / 5
-  // ✅ NEW — total EB amount required with the advance, and ≥ the advance
-  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } }), 400, /totalAmount is required/);
-  err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000, totalAmount: 8000 } }), 400,
-    /totalAmount must be greater than or equal to the other amount/);
-  res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000, totalAmount: 50000 } });
+  // the total EB amount is not known at this step: only the other amount
+  res = await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 10000 } });
   ok(res);
   assert.strictEqual(res.body.data.ebStatusType, 4);
-  assert.deepStrictEqual([res.body.data.advanceRequest.amount, res.body.data.advanceRequest.totalAmount], [10000, 50000]); // ✅ NEW
+  assert.deepStrictEqual([res.body.data.advanceRequest.amount, res.body.data.advanceRequest.totalAmount], [10000, 0]);
   err(await call(C.saveEbReceipt, { ebConnectionId: id, receiptDate: "2026-12-07" }), 400, /Other Amount already requested/);
   err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: {}, items: [] }), 400, /Other Amount not approved yet/);
   ok(await call(C.approveEbAdvance, { ebConnectionId: id, action: 1 }, { user: CMD }));
   err(await call(C.saveEbAdvanceRequest, { ebConnectionId: id, advance: { payeeName: "Ramesh", payeePhone: "9876543210", amount: 12000, totalAmount: 50000 } }), 400, /Other Amount already approved — cannot edit/);
 
-  // Step 6 / 7 — ✅ CHANGED: the advance has a total (50000) → the balance 40000 is split by percentage (must be 100 %)
+  // Step 6 / 7 — who gets how much (₹) + the meter amount with its invoice; nothing is deducted
   const payee = { payeeName: "Ramesh", payeePhone: "9876543210" };
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", percent: 50 }, { name: "Wireman", percent: 40 }] }), 400,
-    /Percentages must add up to 100% \(now 90%\)/);
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", percent: 60 }, { name: "Wireman", percent: 50 }] }), 400,
-    /Percentages must add up to 100% \(now 110%\)/);
-  // ✅ CHANGED — a share can be a fixed amount (₹); receiver + items must then tally with the balance (40000)
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", amount: 30000 }] }), 400, /must add up to the Balance Amount 40000 \(now 30000\)/);
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { ...payee, payeeAmount: 40000 }, items: [{ name: "AD", amount: 10 }] }), 400, /payeeAmount must be 0 or more and below the balance amount/);
-  // ✅ NEW — % and ₹ cannot be mixed
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { ...payee, payeeAmount: 7600 }, items: [{ name: "AD", percent: 70 }] }), 400, /every share as a percentage or every share as a fixed amount/);
-  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { ...payee, payeePercent: 20 }, items: [{ name: "AD", amount: 30400 }] }), 400, /every share as a percentage or every share as a fixed amount/);
-  {
-    const mx = E.readBalance({ payee: { ...payee, payeeAmount: 7600 }, items: [{ name: "AE", amount: 26600 }, { name: "Wireman", amount: 3800 }] }, 12000, 50000);
-    assert.deepStrictEqual([mx.balanceAmount, mx.payeeAmount, mx.payeePercent, mx.payeeFixed], [38000, 7600, 0, true]);
-    assert.deepStrictEqual(mx.items.map((it) => [it.name, it.amount, it.percent, it.fixed]), [["AE", 26600, 0, true], ["Wireman", 3800, 0, true]]);
-    // all ₹, no receiver share: items alone must make the balance
-    const r2 = E.readBalance({ payee, items: [{ name: "A", amount: 30000 }, { name: "B", amount: 8000 }] }, 12000, 50000);
-    assert.deepStrictEqual([r2.payeeAmount, r2.payeeFixed, ...r2.items.map((it) => it.amount)], [0, false, 30000, 8000]);
-  }
-  res = await call(C.saveEbBalanceRequest, {
-    ebConnectionId: id,
-    payee,
-    items: [{ name: "AD", percent: 5 }, { name: "Wireman", percent: 7.5 }, { name: "Line Shifting", percent: 87.5 }],
-  });
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [] }), 400, /Add at least one item or the meter amount/);
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, items: [{ name: "AD", percent: 100 }] }), 400, /amount must be greater than 0/);
+  err(await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee, meterAmount: "5000" }), 400, /meterInvoicePDF is required/);
+  // form-data: payee / items as JSON strings
+  const items = [{ name: "AD", amount: 32000 }, { name: "Wireman", amount: 3000 }];
+  const form = { ebConnectionId: id, payee: JSON.stringify(payee), items: JSON.stringify(items), meterAmount: "5000" };
+  res = await call(C.saveEbBalanceRequest, form, { files: [file("meterInvoicePDF", "meter.pdf")] });
   ok(res);
   const b = res.body.data.balanceRequest;
-  assert.deepStrictEqual([b.totalAmount, b.advancePaid, b.balanceAmount], [50000, 10000, 40000]);
-  assert.deepStrictEqual(b.items.map((it) => [it.name, it.percent, it.amount]), [["AD", 5, 2000], ["Wireman", 7.5, 3000], ["Line Shifting", 87.5, 35000]]);
+  assert.deepStrictEqual([b.payeeAmount, b.meterAmount, b.meterInvoicePDF.originalName, b.balanceAmount, b.deduction], [0, 5000, "meter.pdf", 40000, 0]);
+  assert.deepStrictEqual(b.items.map((it) => [it.name, it.percent, it.amount]), [["AD", 0, 32000], ["Wireman", 0, 3000]]);
+  // edit without a new file keeps the invoice
+  assert.deepStrictEqual((await call(C.saveEbBalanceRequest, form)).body.data.changedFields, []);
+  err(await call(C.saveEbBalanceRequest, { ...form, newRequest: 1 }), 400, /last balance request is not approved yet/);
   assert.strictEqual(res.body.data.ebStatusType, 6);
   err(await call(C.saveEbConnection, { ebConnectionId: id }), 400, /Balance not approved yet/);
   res = await call(C.approveEbBalance, { ebConnectionId: id, action: 1 }, { user: CMD });
@@ -254,38 +224,48 @@ test("EB2 New line: application → CMD → receipt → advance → CMD → bala
   // advance / balance show in the list row (status + approver)
   const row = (await call(V.listEbConnections, { ebStatusType: 7 })).body.data.list.find((r) => String(r.ebConnectionId) === id);
   assert.deepStrictEqual([row.advanceRequest.payeeName, row.advanceRequest.amount, row.advanceRequest.status, row.advanceRequest.approvedBy], ["Ramesh", 10000, "Approved", "CMD"]);
-  assert.deepStrictEqual([row.balanceRequest.items.length, row.balanceRequest.balanceAmount, row.balanceRequest.status], [3, 40000, "Approved"]);
+  assert.deepStrictEqual([row.balanceRequest.items.length, row.balanceRequest.balanceAmount, row.balanceRequest.status], [2, 40000, "Approved"]);
+
+  // another balance request after the approval: only the new amounts go for approval, the approved ones stay
+  const getLine = () => store.find((d) => String(d._id) === id);
+  err(await call(C.saveEbBalanceRequest, form), 400, /already approved — cannot edit/);
+  const more = { ebConnectionId: id, newRequest: 1, payee, meterAmount: "1500" };
+  err(await call(C.saveEbBalanceRequest, more), 400, /meterInvoicePDF is required/); // the approved request's invoice is not reused
+  assert.strictEqual(getLine().balanceRequest.status, "Approved");
+  res = await call(C.saveEbBalanceRequest, more, { files: [file("meterInvoicePDF", "meter2.pdf")] });
+  ok(res);
+  assert.deepStrictEqual([res.body.data.ebStatusType, res.body.data.balanceRequest.balanceAmount, res.body.data.balanceRequest.items.length, res.body.data.balanceRequest.status], [6, 1500, 0, "Pending"]);
+  assert.deepStrictEqual(res.body.data.earlierBalances.map((x) => [x.balanceAmount, x.status]), [[40000, "Approved"]]);
+  assert.strictEqual(res.body.data.overall.balanceAmount, 41500);
+  err(await call(C.saveEbBalanceRequest, more, { files: [file("meterInvoicePDF", "m.pdf")] }), 400, /last balance request is not approved yet/);
+  err(await call(C.saveEbConnection, { ebConnectionId: id }), 400, /Balance not approved yet/);
+  ok(await call(C.approveEbBalance, { ebConnectionId: id, action: 1 }, { user: CMD }));
+  {
+    const m = buildEbCmdMailPayload({ stage: "balance", line: getLine() }).data;
+    assert.deepStrictEqual([m.advance, m.overall, m.balance.balanceAmount, m.balance.items, m.balance.meterInvoiceUrl], [null, null, 1500, [{ name: "Meter", amount: 1500, percent: 0 }], "https://cdn/meter2.pdf"]);
+    const d = (await call(V.getEbConnectionDetail, { ebConnectionId: id })).body.data;
+    assert.strictEqual(d.timeline.filter((t) => /^Balance requested/.test(t.title)).length, 2);
+    // Active line: waits as a balance request, stays Active for the bills
+    const active = { ...getLine(), lineStatus: "Active" };
+    assert.deepStrictEqual([E.ebStatusTypeOf(active), E.ebStatusTypeOf({ ...active, balanceRequest: { status: "Pending" } }), E.ebStatusTypeOf({ ...active, earlierBalances: [] })], [8, 6, 8]);
+  }
 
   // Step 8
   err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123", meterNumber: "M1", bankName: "SBI", accountNumber: "1", ifsc: "X" }), 400, /ifsc is invalid/);
-  // ✅ NEW — payment type: required; DD needs the DD PDF; Online needs no file
-  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234" }), 400, /paymentType is required/);
-  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "Cash" }), 400, /paymentType must be Online or DD/);
-  err(await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "DD" }), 400, /ddPDF is required/);
-  res = await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234", paymentType: "dd" }, { files: [file("ddPDF", "dd.pdf")] });
+  res = await call(C.saveEbConnection, { ebConnectionId: id, serviceConnectionNumber: "04-123-456", meterNumber: "MTR998", accountHolderName: "", bankName: "SBI", accountNumber: "1234567890", ifsc: "SBIN0001234" });
   ok(res);
   assert.strictEqual(res.body.message, "EB connection saved — line is Active");
-  assert.strictEqual(res.body.data.connection.paymentType, "DD");
-  assert.strictEqual(res.body.data.connection.ddPDF.originalName, "dd.pdf");
-  {
-    // update without a file keeps the DD PDF; switching to Online drops it
-    let upd = await call(C.saveEbConnection, { ebConnectionId: id, meterNumber: "MTR998" });
-    ok(upd);
-    assert.strictEqual(upd.body.message, "EB connection updated");
-    assert.strictEqual(upd.body.data.connection.ddPDF.originalName, "dd.pdf");
-    upd = await call(C.saveEbConnection, { ebConnectionId: id, paymentType: "Online" });
-    ok(upd);
-    assert.strictEqual(upd.body.data.connection.paymentType, "Online");
-    assert.strictEqual(upd.body.data.connection.ddPDF, null);
-  }
+  assert.strictEqual((await call(C.saveEbConnection, { ebConnectionId: id, meterNumber: "MTR998" })).body.message, "EB connection updated");
   assert.strictEqual(res.body.data.lineStatus, "Active");
   assert.strictEqual(res.body.data.ebStatusType, 8);
   assert.strictEqual(res.body.data.connection.accountHolderName, "Adinn Advertising");
 
   // mail payload (balance stage → overall + items)
-  const p = buildEbCmdMailPayload({ stage: "balance", line: store.find((d) => String(d._id) === id) });
+  const saved = store.find((d) => String(d._id) === id).toObject();
+  const p = buildEbCmdMailPayload({ stage: "balance", line: { ...saved, balanceRequest: saved.earlierBalances[0], earlierBalances: [] } });
   assert.strictEqual(p.mailtype, "ebcmdapproval");
-  assert.strictEqual(p.data.balance.items.length, 3);
+  assert.deepStrictEqual(p.data.balance.items.map((i) => i.name), ["AD", "Wireman", "Meter"]);
+  assert.ok(!("totalAmount" in p.data.balance) && !("totalAmount" in p.data.advance)); // no Total Amount in the mail
   assert.strictEqual(p.data.overall.grandTotal, 51800);
   assert.strictEqual(p.data.application.documents.length, 0); // attachments only at application stage
   const pa = buildEbCmdMailPayload({ stage: "application", line: store.find((d) => String(d._id) === id) });
@@ -478,16 +458,21 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   } finally {
     V.clock.now = realNow;
   }
-  // ✅ NEW — Existing: advance with a Total Amount → balance split by percentage of (total − advance), like the New flow
-  const adv = { payeeName: "Ravi", payeePhone: "9876543210", amount: 10000, totalAmount: 50000 };
+  // Existing: other amount and balance in ₹, no total; the balance is the sum of its items
+  const adv = { payeeName: "Ravi", payeePhone: "9876543210", amount: 10000 };
   const payee = { payeeName: "Kumar", payeePhone: "9876543211" };
-  err(await call(C.saveEbApplication, { ebConnectionId: id, advance: adv, payee, items: [{ name: "AE", percent: 80 }, { name: "Wireman", percent: 10 }] }), 400,
-    /Percentages must add up to 100% \(now 90%\)/);
-  res = await call(C.saveEbApplication, { ebConnectionId: id, advance: adv, payee, items: [{ name: "AE", percent: 80 }, { name: "Wireman", percent: 20 }] });
+  const items = [{ name: "AE", amount: 32000 }, { name: "Wireman", amount: 8000 }];
+  res = await call(C.saveEbApplication, { ebConnectionId: id, advance: { ...adv, totalAmount: 50000 }, payee, items });
   ok(res);
-  assert.strictEqual(res.body.data.advanceRequest.totalAmount, 50000);
-  assert.deepStrictEqual(res.body.data.balanceRequest.items.map((i) => [i.name, i.percent, i.amount]), [["AE", 80, 32000], ["Wireman", 20, 8000]]);
-  assert.deepStrictEqual([res.body.data.balanceRequest.totalAmount, res.body.data.balanceRequest.advancePaid, res.body.data.balanceRequest.balanceAmount], [50000, 10000, 40000]);
+  assert.strictEqual(res.body.data.advanceRequest.totalAmount, 0);
+  assert.deepStrictEqual(res.body.data.balanceRequest.items.map((i) => [i.name, i.percent, i.amount]), [["AE", 0, 32000], ["Wireman", 0, 8000]]);
+  assert.deepStrictEqual([res.body.data.balanceRequest.balanceAmount, res.body.data.balanceRequest.deduction, res.body.data.overall.totalAmount], [40000, 0, 50000]);
+  // an older line saved with the other amount taken off the items keeps its amounts when it is edited
+  const line = store.find((d) => String(d._id) === id);
+  line.balanceRequest = { ...line.balanceRequest, items, balanceAmount: 30000, advancePaid: 10000 };
+  res = await call(C.saveEbApplication, { ebConnectionId: id, advance: adv, payee, items });
+  ok(res);
+  assert.deepStrictEqual([res.body.data.balanceRequest.balanceAmount, res.body.data.balanceRequest.deduction, res.body.data.overall.totalAmount], [30000, 10000, 40000]);
 });
 
 test("EB4 bill approved mail: payload (no CMD for Rental Manager), summary PDF only, License & EB to / cc", async () => {
@@ -591,14 +576,14 @@ test("EB8 Rental Manager step: Manager approve → CMD; CMD direct → Skipped; 
   err(await call(C.approveEbAdvance, { ebConnectionId: id, action: 1 }, { user: RM }), 400, /no longer pending/);
 
   // balance: Manager rejects → Rejected; resubmit → Manager Pending again
-  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", percent: 100 }] });
+  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 40000 }] });
   ok(res);
   res = await call(C.approveEbBalance, { ebConnectionId: id, action: 2, remark: "Split wrong" }, { user: RM });
   ok(res);
   assert.strictEqual(res.body.message, "Balance rejected by Rental Manager");
   assert.deepStrictEqual([res.body.data.balanceRequest.status, res.body.data.balanceRequest.rejectReason, res.body.data.balanceRequest.managerApprovalStatus], ["Rejected", "Split wrong", "Rejected"]);
   assert.strictEqual(res.body.data.nextAction, "Edit & resubmit balance");
-  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", percent: 60 }, { name: "Wireman", percent: 40 }] });
+  res = await call(C.saveEbBalanceRequest, { ebConnectionId: id, payee: { payeeName: "Ramesh", payeePhone: "9876543210" }, items: [{ name: "AD", amount: 24000 }, { name: "Wireman", amount: 16000 }] });
   ok(res);
   assert.strictEqual(res.body.message, "Balance request resubmitted for Rental Manager approval");
   assert.deepStrictEqual([res.body.data.balanceRequest.status, res.body.data.balanceRequest.managerApprovalStatus, res.body.data.balanceRequest.resubmitCount], ["Pending", "Pending", 1]);

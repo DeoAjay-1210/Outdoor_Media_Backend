@@ -29,6 +29,7 @@ function buildEbCmdMailPayload({ stage, line }) {
   const first = (d.faces || [])[0] || {};
   const adv = d.advanceRequest;
   const bal = d.balanceRequest;
+  const added = stage === "balance" && (d.earlierBalances || []).length > 0; // added after an approval: the mail has only the new request
 
   const data = {
     stage,
@@ -58,7 +59,7 @@ function buildEbCmdMailPayload({ stage, line }) {
           : [],
     },
     receipt: d.receipt ? { receiptNo: d.receipt.receiptNo || "", receiptDate: fmtDate(d.receipt.receiptDate), receiptAmount: E.receiptAmountOf(d) } : null,
-    advance: ["advance", "balance"].includes(stage) && adv ? { payeeName: adv.payeeName || "", payeePhone: adv.payeePhone || "", amount: Number(adv.amount || 0), totalAmount: Number(adv.totalAmount || 0) /* ✅ NEW */ } : null,
+    advance: ["advance", "balance"].includes(stage) && adv && !added ? { payeeName: adv.payeeName || "", payeePhone: adv.payeePhone || "", amount: Number(adv.amount || 0) } : null,
     balance:
       stage === "balance" && bal
         ? {
@@ -70,15 +71,16 @@ function buildEbCmdMailPayload({ stage, line }) {
                 ? [{ name: `${bal.payeeName || "Payment Receiver"} (Payment Receiver)`, amount: Number(bal.payeeAmount || 0), percent: Number(bal.payeePercent || 0) }]
                 : []),
               ...(bal.items || []).map((it) => ({ name: it.name, amount: Number(it.amount || 0), percent: Number(it.percent || 0) })), // ✅ + percent
+              ...(Number(bal.meterAmount || 0) > 0 ? [{ name: "Meter", amount: Number(bal.meterAmount), percent: 0 }] : []),
             ],
             payeePercent: Number(bal.payeePercent || 0), // ✅ NEW
             payeeAmount: Number(bal.payeeAmount || 0),
-            totalAmount: Number(bal.totalAmount || 0),
-            advancePaid: Number(bal.advancePaid || 0),
+            meterInvoiceUrl: bal.meterInvoicePDF?.filePath || "", // attached
+            advancePaid: E.balanceDeduction(bal),
             balanceAmount: Number(bal.balanceAmount || 0),
           }
         : null,
-    overall: stage === "balance" ? E.overallOf(d) : null,
+    overall: stage === "balance" && !added ? E.overallOf(d) : null,
     remark: block.remark || "",
     cmdRemark: cmdStep.remark || "",
     requestedBy: (stage === "application" ? a.createdBy : block.requestedBy) || "",

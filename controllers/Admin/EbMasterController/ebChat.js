@@ -65,17 +65,18 @@ const applicationDetail = (a) => [
 ];
 const advanceDetail = (r) => [
   `Paid To: ${val(r.payeeName)}`,
-  r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null,
   `Other Amount: ${inr(r.amount)}`,
-  r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null,
   r.remark ? `Remark: ${r.remark}` : null,
 ];
-const balanceDetail = (r) => [
+const balanceItems = (r, title) => [
   `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
-  "Items:",
+  (r.items || []).length ? title : null,
   ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
-  `Total Amount: ${inr(r.totalAmount)}`,
-  `Less Other Amount Paid: ${inr(r.advancePaid)}`,
+  Number(r.meterAmount) > 0 ? `Meter: ${inr(r.meterAmount)}` : null,
+  E.balanceDeduction(r) > 0 ? `Less Other Amount Paid: ${inr(E.balanceDeduction(r))}` : null,
+];
+const balanceDetail = (r) => [
+  ...balanceItems(r, "Items:"),
   `Balance Amount: ${inr(r.balanceAmount)}`,
   r.remark ? `Remark: ${r.remark}` : null,
 ];
@@ -101,6 +102,7 @@ const managerDecision = (stage) => ({ line: d, action }) => {
   );
 };
 
+const billName = (b) => (E.isLandownerBill(b) ? "Landowner EB Payment" : "EB Bill");
 const BUILDERS = {
   // E1 / E2 — application submitted / resubmitted (to CMD)
   application: ({ line: d, resubmitted, changedFields }) => {
@@ -143,9 +145,7 @@ const BUILDERS = {
       decisionTitle("EB Other Amount", action, "CMD"),
       siteLine(d),
       `Paid To: ${val(r.payeeName)}`,
-      r.totalAmount ? `Total Amount: ${inr(r.totalAmount)}` : null, // ✅ NEW
       `Other Amount: ${inr(r.amount)}`,
-      r.totalAmount ? `Balance after Other Amount: ${inr(Math.max(0, r.totalAmount - r.amount))}` : null, // ✅ NEW
       managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
       `Next: ${action === 1 ? "Send balance request" : "Edit and resubmit"}`,
@@ -170,20 +170,12 @@ const BUILDERS = {
       decisionTitle("EB Balance", action, "CMD"),
       siteLine(d),
       // ✅ NEW — approved: receiver's share + distribution (balance items) + totals
-      action === 1
-        ? [
-            `Paid To: ${val(r.payeeName)}${receiverShare(r)}`, // ✅ CHANGED — % or fixed (₹) share
-            (r.items || []).length ? "Distribution:" : null,
-            ...(r.items || []).map(itemShare), // ✅ CHANGED — % or ₹ as entered
-            `Total Amount: ${inr(r.totalAmount)}`,
-            `Less Other Amount Paid: ${inr(r.advancePaid)}`,
-          ]
-        : null,
+      action === 1 ? balanceItems(r, "Distribution:") : null,
       `Balance Amount: ${inr(r.balanceAmount)}`,
-      action === 1 ? `Overall: Application Fee ${inr(o.applicationFee)} | Other Amount ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
+      action === 1 && !d.earlierBalances?.length ? `Overall: Application Fee ${inr(o.applicationFee)} | Other Amount ${inr(o.advanceAmount)} | Balance ${inr(o.balanceAmount)} | Grand Total ${inr(o.grandTotal)}` : null,
       managerLine(r), // ✅ NEW
       decisionLines(r, action, E.CMD_ROLE),
-      `Next: ${action === 1 ? "Save connection details" : "Edit and resubmit"}`,
+      `Next: ${action === 1 ? E.nextActionOf(d) : "Edit and resubmit"}`,
     );
   },
   // ✅ NEW — Rental Manager decisions
@@ -219,22 +211,23 @@ const BUILDERS = {
   bill: ({ line: d, bill: b, resubmitted, changedFields }) => {
     const roleName = E.ROLE_NAMES[b.approvalRole] || "";
     return lines(
-      waitingTitle("EB Bill", resubmitted, roleName),
+      waitingTitle(billName(b), resubmitted, roleName),
       siteLine(d),
       `Service Connection No: ${val(d.connection?.serviceConnectionNumber)}`,
       `Bill Period: ${fmtDate(b.billFromDate)} to ${fmtDate(b.billToDate)} (${Number(b.billDays) || 0} days)`,
-      `Units: ${Number(b.units) || 0}`,
+      E.isLandownerBill(b) ? `Paid To: ${val(b.landowner?.name)}` : `Units: ${Number(b.units) || 0}`,
       `Bill Amount: ${inr(b.amount)}`,
       b.remark ? `Remark: ${b.remark}` : null,
       resubmitted ? [changedLine(changedFields), ...resubmitLines(b)] : null,
-      byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted ? b.updatedBy : b.createdBy, resubmitted ? b.updatedAt : b.createdAt),
+      // a landowner bill is created by the daily job; the Rental Executive's approval is the submit
+      byLine(resubmitted ? "Resubmitted By" : "Submitted By", resubmitted || E.isLandownerBill(b) ? b.updatedBy : b.createdBy, resubmitted || E.isLandownerBill(b) ? b.updatedAt : b.createdAt),
     );
   },
   // E15
   billDecision: ({ line: d, bill: b, action }) => {
     const roleName = E.ROLE_NAMES[b.approvalRole] || "";
     return lines(
-      decisionTitle("EB Bill", action, roleName),
+      decisionTitle(billName(b), action, roleName),
       siteLine(d),
       `Bill Period: ${fmtDate(b.billFromDate)} to ${fmtDate(b.billToDate)}`,
       `Bill Amount: ${inr(b.amount)}`,

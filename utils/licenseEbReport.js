@@ -5,6 +5,7 @@
 // Rejected records are left out everywhere (no reject flow in these reports).
 // ─────────────────────────────────────────────────────────────
 const { licenseStatusOf, LICENSE_STATUS_NAMES } = require("./licenseStatusSync");
+const { balancesOf } = require("../controllers/Admin/EbMasterController/ebHelpers");
 
 const MS_DAY = 86400000;
 const pad = (n) => String(n).padStart(2, "0");
@@ -443,7 +444,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
       const st = stages.get(stage.type);
       const fee = num(d.application?.applicationFee);
       const adv = num(d.advanceRequest?.amount);
-      const bal = num(d.balanceRequest?.balanceAmount);
+      const bal = balancesOf(d).reduce((s, b) => s + num(b.balanceAmount), 0);
       const amount = fee + adv + bal;
       st.lines += 1;
       st.amount = r2(st.amount + amount);
@@ -454,7 +455,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
     if (d.application?.status === "Rejected") continue;
     const fee = approvedAmt(d.application, d.application?.applicationFee);
     const adv = approvedAmt(d.advanceRequest, d.advanceRequest?.amount);
-    const bal = approvedAmt(d.balanceRequest, d.balanceRequest?.balanceAmount);
+    const bal = balancesOf(d).reduce((s, b) => s + approvedAmt(b, b.balanceAmount), 0);
     newCost.lines += 1;
     newCost.applicationFee += fee;
     newCost.advanceAmount += adv;
@@ -476,7 +477,7 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
 
   // ── ✅ NEW — existing connections: lines entered in the period (by entry date) — cost + advance / balance groups ──
   const exGroups = new Map(Object.entries(EB_EXISTING_GROUPS).map(([key, label]) => [key, { key, label, lines: 0, amount: 0 }]));
-  const exCost = { lines: 0, applicationFee: 0, advanceAmount: 0, advanceTotal: 0, balanceAmount: 0, grandTotal: 0 };
+  const exCost = { lines: 0, applicationFee: 0, advanceAmount: 0, balanceAmount: 0, grandTotal: 0 };
   const exRows = [];
   for (const { d, faces } of picked) {
     if (Number(d.entryType) !== 2) continue;
@@ -484,7 +485,6 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
     if (!inRange(entered, f)) continue;
     const fee = num(d.application?.applicationFee);
     const adv = approvedAmt(d.advanceRequest, d.advanceRequest?.amount);
-    const advTotal = approvedAmt(d.advanceRequest, d.advanceRequest?.totalAmount);
     const bal = approvedAmt(d.balanceRequest, d.balanceRequest?.balanceAmount);
     const hasAdv = !!d.advanceRequest && d.advanceRequest.status !== "Rejected";
     const hasBal = !!d.balanceRequest && d.balanceRequest.status !== "Rejected";
@@ -496,7 +496,6 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
     exCost.lines += 1;
     exCost.applicationFee += fee;
     exCost.advanceAmount += adv;
-    exCost.advanceTotal += advTotal;
     exCost.balanceAmount += bal;
     exRows.push({
       ...lineRow(d, faces),
@@ -505,13 +504,12 @@ const computeEbReport = ({ media, lines }, f, today = new Date()) => {
       groupLabel: EB_EXISTING_GROUPS[key],
       applicationFee: r2(fee),
       advanceAmount: r2(adv),
-      advanceTotal: r2(advTotal),
       balanceAmount: r2(bal),
       grandTotal: r2(total),
     });
   }
   exCost.grandTotal = exCost.applicationFee + exCost.advanceAmount + exCost.balanceAmount;
-  for (const k of ["applicationFee", "advanceAmount", "advanceTotal", "balanceAmount", "grandTotal"]) exCost[k] = r2(exCost[k]);
+  for (const k of ["applicationFee", "advanceAmount", "balanceAmount", "grandTotal"]) exCost[k] = r2(exCost[k]);
   exRows.sort((a, b) => String(b.enteredOn).localeCompare(String(a.enteredOn)) || a.mediaName.localeCompare(b.mediaName));
 
   // ✅ NEW — one "EB connections" panel: new (applied in the period) + existing (entered in the period) together

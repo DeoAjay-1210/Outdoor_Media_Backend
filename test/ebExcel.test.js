@@ -44,7 +44,7 @@ test("X1 rows: EB Details per line (+ bills / amount in the months), Bills Month
   assert.deepStrictEqual(details.map((r) => r[0]), [1, 2]);
   assert.deepStrictEqual(bills.map((r) => [r[1], r[10], r[12]]), [["October 2026", 2500, "Approved"], ["November 2026", 3600, "Pending"]]);
   assert.strictEqual(bills[0][6], "01 Oct 2026");
-  assert.strictEqual(bills[0].length, 17); // ends with Remark, no meter photo URL
+  assert.deepStrictEqual(bills[0].slice(16), ["", "TNPDCL", ""]); // Remark, Bill Type, Paid To (Landowner); no meter photo URL
   assert.strictEqual(bills[0][13], "02 Nov 2026, 02:00 PM");
   // no months → all bills
   assert.strictEqual(X.buildEbExcelRows(LINES).bills.length, 3);
@@ -72,7 +72,7 @@ test("X2 download: xlsx with 2 sheets, total row, no meter photo; bad month → 
     assert.strictEqual(rows[8][0], "🗓️ NOVEMBER 2026");
     assert.strictEqual(rows[12][0], "🗓️ DECEMBER 2026");
     assert.deepStrictEqual([rows[16][0], rows[16][9], rows[16][10]], ["GRAND TOTAL (3 bills)", 305, 7000]);
-    assert.strictEqual(rows[3].at(-1), "Remark");
+    assert.deepStrictEqual(rows[3].slice(-3), ["Remark", "Bill Type", "Paid To (Landowner)"]);
     assert.ok(!/meter photo|files\.example/i.test(JSON.stringify(rows)));
     assert.strictEqual(ws["K6"].z, "₹ #,##,##0");
     const d = XLSX.utils.sheet_to_json(wb.Sheets["EB Details"], { header: 1, defval: "" });

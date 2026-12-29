@@ -17,6 +17,7 @@ const { billSummaryPdf, summaryFileName } = require("../../../utils/tnpdcl/summa
 const E = require("./ebHelpers");
 
 const EB_BILL_MAIL_TYPE = "ebbillapproval";
+const EB_LANDOWNER_MAIL_TYPE = "eblandownerpayment"; // same PHP file; an old copy of it refuses this type instead of sending a wrong mail
 const DEFAULT_EB_BILL_MAIL_URL = "https://adinndigital.com/api/outdoormedia/ebBillManager.php";
 const plain = (d) => (d && d.toObject ? d.toObject() : d ? { ...d } : null);
 
@@ -34,6 +35,19 @@ async function loadBillPdf(bill) {
   }
 }
 
+const monthText = (d) => new Date(d).toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+
+/** landowner bill: its month ("Oct 2026", 2 months "Oct 2026 - Nov 2026") and the month of the bill before it ("Sep 2026") */
+function landownerMonths(line, bill) {
+  const from = new Date(bill.billFromDate);
+  const [first, last] = [monthText(from), monthText(bill.billToDate)];
+  // the bill before this one on the line (a skipped one was not paid), or the last bill date of the setup
+  const before = (line.bills || []).filter((x) => x.status !== E.SKIPPED).map((x) => new Date(x.billToDate));
+  if (line.landownerPlan?.lastBillDate) before.push(new Date(line.landownerPlan.lastBillDate));
+  const previous = before.filter((x) => x < from).sort((x, y) => y - x)[0];
+  return { currentBillMonth: first === last ? first : `${first} - ${last}`, lastBillMonth: previous ? monthText(previous) : "" };
+}
+
 /** mail payload of an approved bill of a line */
 function buildEbBillMailPayload({ line, bill, billPdf = null }) {
   const d = plain(line);
@@ -41,8 +55,10 @@ function buildEbBillMailPayload({ line, bill, billPdf = null }) {
   const faces = (d.faces || []).map((f) => ({ mediaCode: f.mediaCode || "", mediaName: f.mediaName || "", mediaType: f.mediaType || "", location: f.location || "" }));
   const first = (d.faces || [])[0] || {};
   const approverStep = (b.approvalSteps || []).find((s) => Number(s.role) === Number(b.approvalRole)) || {};
+  const landowner = E.isLandownerBill(b);
+  const reviewStep = (b.approvalSteps || []).find((s) => Number(s.role) === E.RENTAL_EXECUTIVE_ROLE) || {};
   return {
-    mailtype: EB_BILL_MAIL_TYPE,
+    mailtype: landowner ? EB_LANDOWNER_MAIL_TYPE : EB_BILL_MAIL_TYPE,
     ...recipientFields("eb"),
     data: {
       site: {
@@ -73,13 +89,20 @@ function buildEbBillMailPayload({ line, bill, billPdf = null }) {
       },
       approvedByRole: E.ROLE_NAMES[b.approvalRole] || "", // "Rental Manager" / "CMD"
       approvalRemark: approverStep.remark || "",
+      ...(landowner && {
+        landowner: { name: b.landowner?.name || "", phone: b.landowner?.phone || "", bankName: b.landowner?.bankName || "", accountNumber: b.landowner?.accountNumber || "", ifsc: b.landowner?.ifsc || "" },
+        ...landownerMonths(d, b),
+        approvedByName: approverStep.by || "",
+        approvedOn: fmtDate(b.approvedAt),
+        executiveName: reviewStep.by || "",
+      }),
     },
   };
 }
 
 /** send the bill approved mail; never throws. pdfAttached: the summary PDF was in the sent mail's payload */
 async function sendEbBillMail(input) {
-  const base = { mailtype: EB_BILL_MAIL_TYPE, sent: false };
+  const base = { mailtype: E.isLandownerBill(input.bill) ? EB_LANDOWNER_MAIL_TYPE : EB_BILL_MAIL_TYPE, sent: false };
   if (!isCmdApprovalMailOn()) return { ...base, message: CMD_APPROVAL_MAIL_OFF_MESSAGE };
   const mailMode = process.env.MAIL_MODE || "development";
   if (mailMode !== "production") return { ...base, message: `Mail skipped (MAIL_MODE=${mailMode}) — not sent` };
@@ -97,4 +120,4 @@ async function sendEbBillMail(input) {
   }
 }
 
-module.exports = { sendEbBillMail, buildEbBillMailPayload, loadBillPdf, EB_BILL_MAIL_TYPE };
+module.exports = { sendEbBillMail, buildEbBillMailPayload, loadBillPdf, EB_BILL_MAIL_TYPE, EB_LANDOWNER_MAIL_TYPE };

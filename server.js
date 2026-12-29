@@ -170,6 +170,8 @@ require("./utils/gmailUtrCron").startGmailUtrCron(cron, { skipMaintenance: SKIP_
 require("./utils/ledgerMonthlyReportMail").startLedgerMonthlyReportCron(cron);
 // ✅ NEW — CMD Approved – UTR Pending Report mail: 5th of every month 09:00 IST (CMD_UNPAID_REPORT_CRON_ENABLED=false to disable)
 require("./utils/cmdApprovedUnpaidReportMail").startCmdApprovedUnpaidReportCron(cron);
+// Landowner EB payment bills: daily 00:25 IST (EB_LANDOWNER_CRON_ENABLED=false to disable)
+require("./utils/ebLandownerBillCron").startEbLandownerBillCron(cron, { skipMaintenance: SKIP_STARTUP_MAINTENANCE });
 // Auto-publish a new release/apk/app-release.apk for the in-app updater (APP_UPDATE_AUTO_PUBLISH=0 to disable)
 if (process.env.APP_UPDATE_AUTO_PUBLISH !== "0") require("./utils/apkAutoPublish").startApkAutoPublish();
 app.use('/gstdetails', gstDetailRoutes);

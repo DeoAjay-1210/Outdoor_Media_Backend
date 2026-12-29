@@ -45,6 +45,7 @@ const bootServer = async (flag, purgeCron) => {
     "config/firebase": { initFirebase: noop },
     "utils/overdueScheduler": { startOverdueScheduler: noop },
     "utils/gmailUtrCron": { startGmailUtrCron: noop },
+    "utils/ebLandownerBillCron": { startEbLandownerBillCron: noop }, // own cron, tested in ebLandowner.test.js
     "utils/ledgerMonthlyReportMail": { startLedgerMonthlyReportCron: noop }, // ✅ NEW — own cron, tested in ledgerMonthlyReport.test.js
     "utils/cmdApprovedUnpaidReportMail": { startCmdApprovedUnpaidReportCron: noop }, // ✅ NEW — own cron, tested in cmdApprovedUnpaidReport.test.js
   };

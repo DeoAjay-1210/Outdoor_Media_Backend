@@ -183,7 +183,7 @@ const listEbConnections = async (req, res) => {
       });
       if (paid(l.application)) split.applicationFee += Number(l.application.applicationFee) || 0;
       if (paid(l.advanceRequest)) split.advance += Number(l.advanceRequest.amount) || 0;
-      if (paid(l.balanceRequest)) split.balance += Number(l.balanceRequest.balanceAmount) || 0;
+      E.balancesOf(l).filter(paid).forEach((b) => (split.balance += Number(b.balanceAmount) || 0));
     });
     Object.keys(split).forEach((k) => (split[k] = round2(split[k])));
     dashboard.totalSpend = round2(Object.values(split).reduce((a, b) => a + b, 0));
@@ -197,7 +197,7 @@ const listEbConnections = async (req, res) => {
     const facesById = await facesOfLines(pageRows); // ✅ NEW
     const list = pageRows.map((l) => {
       const st = E.ebStatusTypeOf(l);
-      const last = [...(l.bills || [])].sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate))[0];
+      const last = (l.bills || []).filter((b) => ![E.EXECUTIVE_PENDING, E.SKIPPED].includes(b.status)).sort((a, b) => new Date(b.billToDate) - new Date(a.billToDate))[0];
       const row = {
         ebConnectionId: l._id,
         entryType: l.entryType,
@@ -211,7 +211,6 @@ const listEbConnections = async (req, res) => {
         applicationManagerApprovalStatus: E.managerStatusOf(l.application), // ✅ NEW — Rental Manager step of the application
         serviceConnectionNumber: l.connection?.serviceConnectionNumber || "",
         meterNumber: l.connection?.meterNumber || "",
-        paymentType: l.connection?.paymentType || "", // ✅ NEW — balance paid by Online / DD (Step 8)
         // ✅ NEW — receipt (Step 3) in the list row; null when not uploaded / Existing line
         receipt: l.receipt
           ? {
@@ -277,7 +276,8 @@ const STAGE_KEYS = { application: "application", advance: "advanceRequest", bala
 function buildApprovalHistory(l) {
   const out = [];
   Object.entries(STAGE_KEYS).forEach(([stage, key]) => {
-    (l[key]?.approvalHistory || []).forEach((h) => out.push({ stage, ...h, actionName: h.actionLabel || E.ACTION_LABELS[h.action] || "" }));
+    const blocks = stage === "balance" ? E.balancesOf(l) : [l[key]];
+    blocks.flatMap((b) => b?.approvalHistory || []).forEach((h) => out.push({ stage, ...h, actionName: h.actionLabel || E.ACTION_LABELS[h.action] || "" }));
   });
   return out.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));
 }
@@ -305,9 +305,8 @@ function buildEbTimeline(l) {
     ev(`Other Amount requested — ${adv.payeeName}, ${rupee(adv.amount)}`, adv.requestedAt, adv.requestedBy, adv.remark);
     (adv.approvalHistory || []).forEach((h) => ev(historyText("advance", h), h.at, h.by, h.remark));
   }
-  const bal = l.balanceRequest;
-  if (bal) {
-    ev(`Balance requested — ${rupee(bal.balanceAmount)} (Total ${rupee(bal.totalAmount)})`, bal.requestedAt, bal.requestedBy, bal.remark);
+  for (const bal of E.balancesOf(l)) {
+    ev(`Balance requested — ${rupee(bal.balanceAmount)}`, bal.requestedAt, bal.requestedBy, bal.remark);
     (bal.approvalHistory || []).forEach((h) => ev(historyText("balance", h), h.at, h.by, h.remark));
   }
   if (l.connection?.activatedAt) ev(`Connection saved — SC No ${l.connection.serviceConnectionNumber}, line Active`, l.connection.activatedAt, l.connection.savedBy);
@@ -350,11 +349,11 @@ const getEbConnectionDetail = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
-// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, fromMonth, toMonth, period, groupBy
-//      fromMonth / toMonth "YYYY-MM" (either or both) → bills whose bill month (month of billToDate, as in the EB Excel) is in them; the summary too
+// 13 — bill list   body: pageNumber, count, search, ebConnectionId, mediaId, status, approvalRole, fromDate, toDate, fromMonth, toMonth, period, groupBy, billType (tnpdcl / landowner)
+//      fromMonth / toMonth "YYYY-MM" (either or both) → bills whose bill month (E.billMonthDate, as in the EB Excel) is in them; the summary too
 //      groupBy "line" → one row per EB line (its latest bill) + history[] of all its bills; pagination is over lines
 // ─────────────────────────────────────────────────────────────
-const BILL_STATUSES = ["Pending", "Approved", "Rejected"];
+const BILL_STATUSES = ["Pending", "Approved", "Rejected", E.EXECUTIVE_PENDING, E.SKIPPED];
 // ✅ NEW — bill month = month of billToDate; "current" = this month (IST) or later, "past" = earlier months
 const BILL_PERIODS = ["all", "current", "past"];
 const clock = { now: () => new Date() }; // replaceable in tests
@@ -370,7 +369,7 @@ const billMonthSummary = (rows) => {
   const byMonth = new Map();
   rows.forEach((b) => {
     if (b.status !== "Pending" && b.status !== "Approved") return;
-    const t = new Date(b.billToDate).getTime();
+    const t = new Date(E.billMonthDate(b)).getTime();
     if (!Number.isFinite(t)) return;
     const ist = new Date(t + 330 * 60 * 1000);
     const month = `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -465,13 +464,17 @@ const listEbBills = async (req, res) => {
     const lines = await EbMaster.find(filter).lean();
     let rows = [];
     lines.forEach((l) => (l.bills || []).forEach((b) => rows.push(toBillResponse(b, l))));
+    // the approvers get a landowner bill only after the Rental Executive has approved it
+    if ([E.RENTAL_MANAGER_ROLE, E.CMD_ROLE].includes(Number(req.user?.userType))) rows = rows.filter((b) => ![E.EXECUTIVE_PENDING, E.SKIPPED].includes(b.status));
+    const billType = String(body.billType ?? "").trim();
+    if (billType) rows = rows.filter((b) => b.billType === billType);
     if (status) rows = rows.filter((b) => b.status === status);
     if (approvalRole) rows = rows.filter((b) => Number(b.approvalRole) === approvalRole);
     // date range → bills whose period overlaps it
     if (fromDate) rows = rows.filter((b) => new Date(b.billToDate) >= fromDate);
     if (toDate) rows = rows.filter((b) => new Date(b.billFromDate) <= toDate);
-    if (fromMonth) rows = rows.filter((b) => monthKeyOf(b.billToDate) >= fromMonth);
-    if (toMonth) rows = rows.filter((b) => monthKeyOf(b.billToDate) <= toMonth);
+    if (fromMonth) rows = rows.filter((b) => monthKeyOf(E.billMonthDate(b)) >= fromMonth);
+    if (toMonth) rows = rows.filter((b) => monthKeyOf(E.billMonthDate(b)) <= toMonth);
 
     // ✅ NEW — current / past split of the pending + approved bills (before the period filter, so the cards get both)
     const monthStart = currentMonthStart();
@@ -494,9 +497,10 @@ const listEbBills = async (req, res) => {
     if (period !== "all") rows = rows.filter((b) => periodOfBill(b, monthStart) === period);
 
     // ✅ CHANGED — + pendingAmount / approvedAmount (with approvalRole 2 / 3 = that approver's pending + approved bills)
-    const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0, pendingAmount: 0, approvedAmount: 0 };
+    const summary = { totalBills: rows.length, totalAmount: 0, pending: 0, approved: 0, rejected: 0, executivePending: 0, skipped: 0, pendingAmount: 0, approvedAmount: 0 };
     rows.forEach((b) => {
-      summary.totalAmount += Number(b.amount) || 0;
+      if (b.status === E.SKIPPED) summary.skipped += 1; // nothing is paid
+      else summary.totalAmount += Number(b.amount) || 0;
       if (b.status === "Pending") {
         summary.pending += 1;
         summary.pendingAmount += Number(b.amount) || 0;
@@ -506,6 +510,7 @@ const listEbBills = async (req, res) => {
         summary.approvedAmount += Number(b.amount) || 0;
       }
       if (b.status === "Rejected") summary.rejected += 1;
+      if (b.status === E.EXECUTIVE_PENDING) summary.executivePending += 1;
     });
     summary.totalAmount = round2(summary.totalAmount);
     summary.pendingAmount = round2(summary.pendingAmount);
