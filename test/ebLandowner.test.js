@@ -187,25 +187,37 @@ test("L9 mail: last bill month and current bill month", async () => {
   assert.deepStrictEqual(months(1), ["Nov 2026", "Dec 2026 - Jan 2027"]);
 });
 
-test("L10 amount change in the setup: only bills not approved by the executive yet; who / when is kept", async () => {
+test("L10 amount change in the setup: every bill without the final approval; who / when is kept", async () => {
   newLine();
   at("2026-12-29T06:00:00Z");
-  const s = (o) => setup({ lastBillDate: "2026-08-12", ...o }); // Sep, Oct, Nov, Dec
+  const s = (o) => setup({ lastBillDate: "2026-07-12", ...o }); // Aug (approved), Sep, Oct, Nov, Dec
   ok(await call(L.saveLandownerPlan, s()));
+  const august = line.bills[0];
   const review = (i, body) => call(L.reviewLandownerBill, { ebBillId: String(line.bills[i]._id), ...body });
+  ok(await review(0, { action: 1 }));
+  ok(await call(C.approveEbBill, { ebBillId: String(august._id), action: 1 }, RM));
+  line.bills.push(line.bills.shift()); // approved: last, the others keep their places
   ok(await review(0, { action: 1 }));
   ok(await review(1, { action: 2, remark: "vacant" }));
   ok(await review(2, { action: 1 }));
   ok(await call(C.approveEbBill, { ebBillId: String(line.bills[2]._id), action: 2, remark: "wrong amount" }, RM));
   const r = await call(L.saveLandownerPlan, s({ amount: 6000 }));
-  assert.strictEqual(ok(r).billsChanged, 2);
-  assert.match(r.body.message, /amount changed in 2 bills/);
-  assert.deepStrictEqual(line.bills.map((b) => [b.status, b.amount, b.approvalRole]), [["Pending", 3000, 2], ["Skipped", 3000, 2], ["Rejected", 6000, 2], ["Executive Pending", 6000, 3]]);
+  assert.strictEqual(ok(r).billsChanged, 3);
+  assert.match(r.body.message, /amount changed in 3 bills/);
+  assert.deepStrictEqual(line.bills.map((b) => [b.status, b.amount, b.approvalRole]), [["Pending", 6000, 3], ["Skipped", 3000, 2], ["Rejected", 6000, 2], ["Executive Pending", 6000, 3], ["Approved", 3000, 2]]);
+  // already sent: the executive's approval stays, the CMD (5000 or more) decides now
+  assert.deepStrictEqual(line.bills[0].approvalSteps.map((x) => [x.role, x.status]), [[1, "Approved"], [3, "Pending"]]);
+  assert.deepStrictEqual(line.bills[0].amountChanges.map((c) => [c.from, c.to]), [[3000, 6000]]);
   // changed again on the bill itself
   const d = ok(await review(3, { action: 1, amount: 5500, remark: "Extra light" }));
   assert.deepStrictEqual(d.amountChanges.map((c) => [c.from, c.to, c.by, c.remark, !!c.at]), [[3000, 6000, "Ramesh", "Changed in the setup", true], [6000, 5500, "Ramesh", "Extra light", true]]);
   assert.deepStrictEqual(ok(await review(2, { action: 1 })).approvalRole, 3);
-  assert.strictEqual(line.bills[0].amountChanges.length, 0);
+  // a bill left on an older setup amount gets it on the next save; an amount changed by hand (5500) stays
+  Object.assign(line.bills[0], { amount: 3000, planAmount: 3000, approvalRole: 2 });
+  assert.strictEqual(ok(await call(L.saveLandownerPlan, s({ amount: 6000 }))).billsChanged, 1);
+  assert.deepStrictEqual([line.bills[0].amount, line.bills[0].approvalRole, line.bills[3].amount], [6000, 3, 5500]);
+  assert.match((await call(L.saveLandownerPlan, s({ amount: 6000 }))).body.message, /No changes/);
+  bad(await call(C.approveEbBill, { ebBillId: String(line.bills[0]._id), action: 1 }, RM), 403, /approved by CMD/);
   // the amount for 2 months does not go into a waiting bill of 1 month
   newLine();
   ok(await call(L.saveLandownerPlan, setup()));

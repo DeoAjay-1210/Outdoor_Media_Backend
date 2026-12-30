@@ -81,7 +81,7 @@ test("CH1 EB messages: no For line, no icons, no phone, Rental Manager bill has 
   assert.match(re, /\*EB Other Amount - Resubmitted, Waiting for Rental Manager Approval\*[\s\S]*Changed: amount\nResubmit Count: 1\nLast Reject Reason: Wrong amount\nResubmitted By: license/);
 
   assert.ok(!/^For:/m.test(app + ok + rm + cmd + rej), "no For line");
-  const all = ["application", "advance", "balance", "active", "existing"].map((e) => ebChatText(e, { line })).join("\n") + rm + cmd;
+  const all = ["application", "advance", "balance", "active"].map((e) => ebChatText(e, { line })).join("\n") + rm + cmd;
   assert.ok(!all.includes("9876543210"), "no phone numbers");
   assert.ok(!EMOJI.test(all), "no icons");
 });
@@ -146,7 +146,7 @@ test("CH4 spaces: requests → CMD / Rental Manager space, approve / reject and 
   for (const e of ["application", "advance", "balance"]) assert.strictEqual(ebSpaceOf(e, {}), "cmd", e);
   assert.strictEqual(ebSpaceOf("bill", { bill: { approvalRole: 3 } }), "cmd");
   assert.strictEqual(ebSpaceOf("bill", { bill: { approvalRole: 2 } }), "manager");
-  for (const e of ["applicationDecision", "advanceDecision", "balanceDecision", "active", "existing", "billDecision"]) assert.strictEqual(ebSpaceOf(e, {}), "eb", e);
+  for (const e of ["applicationDecision", "advanceDecision", "balanceDecision", "active", "billDecision"]) assert.strictEqual(ebSpaceOf(e, {}), "eb", e);
   for (const e of ["application", "amount"]) assert.strictEqual(licenseSpaceOf(e), "cmd", e);
   for (const e of ["applicationDecision", "renewalSaved", "existing", "amountDecision", "issued"]) assert.strictEqual(licenseSpaceOf(e), "license", e);
 });

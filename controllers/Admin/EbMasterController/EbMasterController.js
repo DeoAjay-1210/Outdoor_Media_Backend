@@ -443,7 +443,6 @@ const saveEbApplication = async (req, res) => {
       lineStatus: "Active",
       ebStatusType: 8,
     });
-    notifyEbChat("existing", { line: doc });
     return successResponse(res, "Existing EB line saved", toEbResponse(doc), 200);
   } catch (error) {
     return fail(res, error);
