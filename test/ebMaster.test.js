@@ -467,6 +467,17 @@ test("EB3 Existing line + bills (overlap, < 5000 Rental Manager, ≥ 5000 CMD) +
   assert.strictEqual(res.body.data.advanceRequest.totalAmount, 0);
   assert.deepStrictEqual(res.body.data.balanceRequest.items.map((i) => [i.name, i.percent, i.amount]), [["AE", 0, 32000], ["Wireman", 0, 8000]]);
   assert.deepStrictEqual([res.body.data.balanceRequest.balanceAmount, res.body.data.balanceRequest.deduction, res.body.data.overall.totalAmount], [40000, 0, 50000]);
+  // meter bought: amount + invoice, on edit and on create; kept on the next edit without a new file
+  const invoice = file("meterInvoicePDF", "meter.pdf");
+  err(await call(C.saveEbApplication, { ebConnectionId: id, payee, items, meterAmount: "5000" }), 400, /meterInvoicePDF is required/);
+  ok(await call(C.saveEbApplication, { ebConnectionId: id, payee, items, meterAmount: "5000" }, { files: [invoice] }));
+  res = await call(C.saveEbApplication, { ebConnectionId: id, payee, items, meterAmount: "5000" });
+  ok(res);
+  assert.deepStrictEqual([res.body.data.balanceRequest.meterAmount, res.body.data.balanceRequest.meterInvoicePDF.originalName, res.body.data.balanceRequest.balanceAmount], [5000, "meter.pdf", 45000]);
+  const made = await call(C.saveEbApplication, { ...exBody, serviceConnectionNumber: "04-998", advance: adv, payee, items, meterAmount: "5000" }, { files: [...DOCS, invoice] });
+  ok(made);
+  assert.deepStrictEqual([made.body.data.advanceRequest.amount, made.body.data.balanceRequest.balanceAmount, made.body.data.balanceRequest.meterInvoicePDF.originalName], [10000, 45000, "meter.pdf"]);
+  store.pop();
   // an older line saved with the other amount taken off the items keeps its amounts when it is edited
   const line = store.find((d) => String(d._id) === id);
   line.balanceRequest = { ...line.balanceRequest, items, balanceAmount: 30000, advancePaid: 10000 };

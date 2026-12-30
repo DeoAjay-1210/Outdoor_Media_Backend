@@ -397,7 +397,7 @@ const saveEbApplication = async (req, res) => {
       conn = E.readConnection(body);
       if (!conn.accountHolderName) conn.accountHolderName = fields.applicantName;
       E.checkConnection(conn);
-      existing = existingRequests(body, user, now, null);
+      existing = existingRequests(req, user, now, null);
     }
 
     const site = await loadFaces(body.mediaId, faceIds);

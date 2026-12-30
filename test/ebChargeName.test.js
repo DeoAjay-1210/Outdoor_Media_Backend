@@ -33,7 +33,7 @@ const run = async (fn, body, user = EXEC) => {
 };
 
 test("charge names: saved + already-used names, no duplicates (case / spaces), A → Z, search", async () => {
-  saved = [{ name: "Wireman", nameKey: "wireman" }];
+  saved = [{ name: "Wireman", nameKey: "old name" }]; // name changed in the DB, key left old
   lines = [
     { balanceRequest: { items: [{ name: "wireman " }, { name: "AE" }, { name: "Line  Shifting" }] } },
     { balanceRequest: { items: [{ name: "ae" }] } },
