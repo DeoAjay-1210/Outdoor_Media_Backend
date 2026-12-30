@@ -87,24 +87,63 @@ const updateApplicationStatus = async (req, res) => {
     AS.assertNotCancelled(app);
     if (await amountRequestSentFor(app)) throw badRequest("License amount request is already sent — the application status cannot be changed");
 
-    const status = AS.matchApplicationStatus(body.status);
-    if (!status || status === AS.LICENSED_STATUS) throw badRequest(`status must be one of: ${AS.USER_APPLICATION_STATUSES.join(", ")}`);
     const previous = AS.applicationStatusOf(app);
     if (previous === AS.LICENSED_STATUS) throw badRequest("The application is already Licensed — the status cannot be changed");
-    if (status === previous) throw badRequest(`Application status is already ${status}`);
     const statusAt = AS.readStatusDateTime(body);
     const remark = H.readText(body, "remark") || "";
-    if (status === AS.CANCELLED_STATUS && !remark) throw badRequest("Enter the reason for cancelling the application");
+    const otherCity = AS.isOtherCity(app);
+
+    // ✅ CHANGED — two kinds of change:
+    //   decision: Approved / Cancelled on the current stage (Chennai) or the application (other cities)
+    //   status:   Chennai only — pick the next stage (Zone → Police → Committee) after the previous was approved
+    // (legacy: status "Cancelled" = decision Cancelled)
+    let decision = AS.matchDecision(body.decision);
+    if (!decision && AS.matchApplicationStatus(body.status) === AS.CANCELLED_STATUS) decision = AS.CANCELLED_STATUS;
+    if (!decision && otherCity && AS.matchApplicationStatus(body.status) === AS.APPROVED_STATUS) decision = AS.APPROVED_DECISION;
+    let status;
+    let letter = null;
+    let newDecision = "";
+    if (decision) {
+      if (!otherCity && !AS.CHENNAI_STAGES.includes(previous)) throw badRequest("Select Zone first — Approved / Cancelled applies to the current stage");
+      if (!otherCity && AS.isStageApproved(app) && decision === AS.APPROVED_DECISION) throw badRequest(`${previous} is already approved`);
+      if (otherCity && previous === AS.APPROVED_STATUS) throw badRequest("Application is already approved");
+      if (decision === AS.CANCELLED_STATUS) {
+        letter = H.pdfFromReq(req, "cancelLetterPDF") || null;
+        if (!remark && !letter) throw badRequest("Enter the cancel remarks or upload the cancel letter");
+        status = AS.CANCELLED_STATUS;
+      } else {
+        status = otherCity ? AS.APPROVED_STATUS : previous;
+        newDecision = otherCity ? "" : AS.APPROVED_DECISION;
+      }
+    } else {
+      if (otherCity) throw badRequest("decision must be Approved or Cancelled");
+      status = AS.matchApplicationStatus(body.status);
+      if (!status || !AS.CHENNAI_STAGES.includes(status)) throw badRequest(`status must be one of: ${AS.CHENNAI_STAGES.join(", ")}`);
+      if (status === previous) throw badRequest(`Application status is already ${status}`);
+      const allowed = AS.nextChennaiStage(app);
+      if (status !== allowed) {
+        throw badRequest(allowed
+          ? `Next status must be ${allowed}`
+          : `Approve ${previous} before changing to the next status`);
+      }
+    }
 
     const now = nowIST();
     const user = req.user;
     app.applicationStatus = status;
+    app.applicationStatusDecision = newDecision;
     app.applicationStatusAt = statusAt;
     app.applicationStatusBy = user?.userName || "";
     app.applicationStatusHistory = [
       ...(app.applicationStatusHistory || []),
-      AS.statusHistoryEntry({ status, previousStatus: previous, statusAt, remark, user, at: now }),
+      AS.statusHistoryEntry({
+        status, previousStatus: decision ? previous : previous, statusAt, remark, user, at: now,
+        decision: decision || "", letter,
+      }),
     ];
+    if (otherCity) {
+      app.cityDecision = { status: decision, remark, letter, by: user?.userName || "", at: now };
+    }
     app.updatedBy = user?.userName || "";
     app.updatedAt = now;
     if (typeof app.markModified === "function") app.markModified("applicationStatusHistory");
@@ -123,9 +162,11 @@ const updateApplicationStatus = async (req, res) => {
 
     const message = status === AS.CANCELLED_STATUS
       ? "Application cancelled — a new application can be created for this site"
-      : status === AS.COMMITTEE_STATUS
-        ? "Application status updated to Committee — the license amount request can be sent"
-        : `Application status updated to ${status}`;
+      : AS.readyForAmountRequest(app)
+        ? `${otherCity ? "Application" : status} approved — the license amount request can be sent`
+        : decision === AS.APPROVED_DECISION
+          ? `${status} approved — you can now change to the next status`
+          : `Application status updated to ${status} — mark it Approved or Cancelled`;
     return successResponse(res, message, {
       ...AS.toApplicationStatusResponse(app, { amountRequestSent: false }),
       withdrawnOtherAmounts,

@@ -151,6 +151,10 @@ function faceStage(app, req, lic, renewalOpen = false) {
     return { stage: "application", status: "Pending", nextAction: mgrPending ? "Waiting for Rental Manager / CMD approval (application)" : "Waiting for CMD approval (application)" };
   }
   if (app.status === "Rejected") return { stage: "application", status: "Rejected", nextAction: "Edit & resubmit" };
+  // ✅ NEW — other cities: no approval / receipt — a saved application goes to Other Amounts / amount request
+  if (app.cityFlow === "Other" && ["Approved", "Saved"].includes(app.status)) {
+    return { stage: "amount", status: "Saved", nextAction: "Send amount request" };
+  }
   if (app.status === "Approved") return { stage: "receipt", status: "Approved", nextAction: "Upload receipt" };
   if (app.status === "Saved") return { stage: "amount", status: "Saved", nextAction: "Send amount request" }; // type 2 Renewal
   return { stage: "amount", status: "Receipt Uploaded", nextAction: "Send amount request" };

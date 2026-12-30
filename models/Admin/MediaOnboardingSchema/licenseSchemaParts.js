@@ -93,6 +93,7 @@ const hoardingBoundarySchema = new mongoose.Schema(
     street: { type: String, trim: true, default: "" },
     roadId: { type: String, trim: true, default: "" },
     streetLocation: { type: String, trim: true, default: "" },
+    panchayat: { type: String, trim: true, default: "" }, // ✅ NEW — non-Chennai cities (free text)
   },
   { _id: false },
 );

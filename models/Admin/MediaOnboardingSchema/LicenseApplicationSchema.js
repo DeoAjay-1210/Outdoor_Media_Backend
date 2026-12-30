@@ -16,6 +16,13 @@ const LicenseApplicationSchema = new mongoose.Schema(
     mediaCode: { type: String, trim: true, default: "" },
     mediaName: { type: String, trim: true, default: "" },
     city: { type: String, trim: true, default: "" },
+    // ✅ NEW — "Chennai" keeps the GCC flow with RM/CMD approvals; "Other" = every other city
+    // (no application approval, acknowledgement instead of application no./property id, demand-based amounts)
+    cityFlow: { type: String, enum: ["Chennai", "Other"], default: "Chennai", index: true },
+    hasElectrical: { type: Boolean, default: false }, // ✅ NEW — site has electrical connection
+    // ✅ NEW — Chennai: how the application fee will be paid (DD → beneficiary name in the CMD mail)
+    applicationPaymentType: { type: String, enum: ["Online", "DD", ""], default: "" },
+    applicationDdBeneficiaryName: { type: String, trim: true, default: "" },
 
     applicationNumber: { type: String, trim: true, default: "" },
     applicationAmount: { type: Number, default: 0 },
@@ -37,6 +44,21 @@ const LicenseApplicationSchema = new mongoose.Schema(
       hoardingPlanPDF: { type: licenseFileSchema, default: null },
       settledDuesPropertyTaxPDF: { type: licenseFileSchema, default: null },
       pattaPDF: { type: licenseFileSchema, default: null },
+      applicationAckPDF: { type: licenseFileSchema, default: null }, // ✅ NEW — non-Chennai: application acknowledgement (image / PDF)
+    },
+    // ✅ NEW — non-Chennai: Approved / Cancelled decision of the local body (cancel → remark or letter)
+    cityDecision: {
+      type: new mongoose.Schema(
+        {
+          status: { type: String, enum: ["", "Approved", "Cancelled"], default: "" },
+          remark: { type: String, trim: true, default: "" },
+          letter: { type: licenseFileSchema, default: null },
+          by: { type: String, default: "" },
+          at: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
     },
 
     status: { type: String, enum: ["Pending", "Approved", "Rejected", "Receipt Uploaded", "Saved", "Existing"], default: "Pending", index: true }, // Saved = type 2, Existing = type 3
@@ -73,7 +95,10 @@ const LicenseApplicationSchema = new mongoose.Schema(
     // ✅ NEW — Application Status (Not Uploaded → Zone / Police / Committee / Cancelled): set to
     // "Not Uploaded" when the receipt is saved (type 1 / 4) or the renewal is saved (type 2);
     // "" = not reached yet. Every change (with the user-entered date & time) is in the history.
-    applicationStatus: { type: String, enum: ["", "Not Uploaded", "Zone", "Police", "Committee", "Cancelled", "Licensed"] /* ✅ + Licensed (system) */, default: "", index: true },
+    applicationStatus: { type: String, enum: ["", "Not Uploaded", "Zone", "Police", "Committee", "Cancelled", "Licensed", "Approved"] /* ✅ + Licensed (system); ✅ + Approved (other cities) */, default: "", index: true },
+    // ✅ NEW — Chennai: decision on the current stage (Zone / Police / Committee); the next stage
+    // can be picked only after "Approved". Cancelled → applicationStatus "Cancelled".
+    applicationStatusDecision: { type: String, enum: ["", "Approved"], default: "" },
     applicationStatusAt: { type: Date, default: null }, // date & time entered for the current status
     applicationStatusBy: { type: String, default: "" },
     applicationStatusHistory: {
@@ -84,6 +109,8 @@ const LicenseApplicationSchema = new mongoose.Schema(
             previousStatus: { type: String, default: "" },
             statusAt: { type: Date, default: null }, // date & time entered by the user
             remark: { type: String, trim: true, default: "" },
+            decision: { type: String, default: "" }, // ✅ NEW — "" (stage changed) / Approved / Cancelled
+            letter: { type: licenseFileSchema, default: null }, // ✅ NEW — cancel letter (image / PDF)
             by: { type: String, default: "" },
             byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
             at: { type: Date, default: null }, // saved at

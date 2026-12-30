@@ -25,7 +25,7 @@ const FACES = "mediaDetails._id mediaDetails.mediaCode mediaDetails.mediaName me
 const LICENSE_VERSION = "requestType licenseNumber paymentType validFrom licenseValidTill licenseAmount otherAmount flagAmountEnabled flagAmount totalAmount issuedAt";
 const SELECT = {
   license: `mediaId mediaDetailId mediaCode mediaName city licenseStatus renewalCount ${LICENSE_VERSION} ${LICENSE_VERSION.split(" ").map((k) => `licenseHistory.${k}`).join(" ")}`,
-  application: "mediaId mediaDetailId mediaCode mediaName city applicationNumber applicationAmount applicationType status cmdApprovedAt receipt.uploadedAt createdAt updatedAt",
+  application: "mediaId mediaDetailId mediaCode mediaName city cityFlow applicationNumber applicationAmount applicationType status cmdApprovedAt receipt.uploadedAt createdAt updatedAt",
   request: "requestType licenseApplicationId licenseId mediaId mediaDetailId mediaCode mediaName city totalAmount status cmdApprovedAt requestedAt updatedAt",
   eb: "entryType mediaId mediaName city mediaDetailIds faces.mediaDetailId faces.mediaCode faces.mediaName faces.city lineStatus createdAt application.status application.applicationFee application.approvedAt application.createdAt application.updatedAt receipt.uploadedAt advanceRequest.status advanceRequest.amount advanceRequest.approvedAt advanceRequest.requestedAt advanceRequest.updatedAt balanceRequest.status balanceRequest.balanceAmount balanceRequest.totalAmount balanceRequest.approvedAt balanceRequest.requestedAt balanceRequest.updatedAt earlierBalances.status earlierBalances.balanceAmount connection.serviceConnectionNumber connection.activatedAt bills._id bills.billFromDate bills.billToDate bills.units bills.amount bills.status bills.approvalRole",
 };

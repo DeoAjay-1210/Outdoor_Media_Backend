@@ -34,7 +34,26 @@ const APPLICATION_DOCUMENTS = {
   hoardingPlanPDF: "Plan Showing the Hoarding",
   settledDuesPropertyTaxPDF: "Settled Dues/Property Tax PDF",
   pattaPDF: "Patta PDF",
+  applicationAckPDF: "Application Acknowledgement", // ✅ NEW — non-Chennai only (image / PDF, 1 MB)
 };
+
+// ✅ NEW — Chennai keeps the GCC flow; every other city uses the simplified flow
+const isChennaiCity = (city) => /chennai|madras/i.test(String(city || ""));
+const cityFlowOf = (city) => (isChennaiCity(city) ? "Chennai" : "Other");
+/** documents mandatory on a New application: Chennai → all (+ electrical only if the site has electrical);
+ *  other cities → NOC, Topo, Site Stability, Hoarding Plan + acknowledgement. Existing (type 3) → none. */
+// ✅ CHANGED — Electrical Stability only when the lighting type is not "Normal" (no electrical question)
+const requiredApplicationDocuments = ({ type, cityFlow, lightingType }) => {
+  if (type !== 1) return [];
+  if (cityFlow === "Other") return ["noObjectionPDF", "topoSketchPDF", "siteStabilityPDF", "hoardingPlanPDF", "applicationAckPDF"];
+  const lit = !!String(lightingType || "").trim() && String(lightingType).trim().toLowerCase() !== "normal";
+  return Object.keys(APPLICATION_DOCUMENTS).filter(
+    (k) => k !== "applicationAckPDF" && (k !== "electricalStabilityPDF" || lit),
+  );
+};
+// ✅ NEW — scanned uploads (acknowledgement / demand / cancel letter / DD ack): PDF or image, max 1 MB
+const SCAN_MAX_BYTES = 1024 * 1024;
+const SCAN_KEYS = new Set(["applicationAckPDF", "demandPDF", "cancelLetterPDF", "ddAcknowledgementPDF"]);
 
 // ── body readers ─────────────────────────────────────────────
 /** number ≥ 0; not sent → undefined; "" / null → 0 */
@@ -91,7 +110,11 @@ const isPdfFile = (f) => f && (f.mimetype === "application/pdf" || /\.pdf$/i.tes
 const pdfFromReq = (req, key) => {
   const f = (req.files || []).find((x) => x.fieldname === key);
   if (!f) return undefined;
-  if (!isPdfFile(f)) throw badRequest(`${key} must be a PDF file`);
+  if (SCAN_KEYS.has(key)) {
+    const isImage = /^image\/(jpe?g|png)$/i.test(f.mimetype || "") || /\.(jpe?g|png)$/i.test(f.originalname || "");
+    if (!isPdfFile(f) && !isImage) throw badRequest(`${key} must be a PDF or image file`);
+    if ((f.size || 0) > SCAN_MAX_BYTES) throw badRequest(`${key} must be 1 MB or less`);
+  } else if (!isPdfFile(f)) throw badRequest(`${key} must be a PDF file`);
   return typeof req.processFile === "function" ? req.processFile(f) : null;
 };
 const plainFile = (f) => {
@@ -116,7 +139,7 @@ const readPropertyOwners = (body) => {
 };
 
 // ── ✅ NEW — hoarding boundary details ───────────────────────
-const HOARDING_BOUNDARY_KEYS = ["zone", "zoneCode", "ward", "wardCode", "area", "areaCode", "location", "localityId", "street", "roadId", "streetLocation"];
+const HOARDING_BOUNDARY_KEYS = ["zone", "zoneCode", "ward", "wardCode", "area", "areaCode", "location", "localityId", "street", "roadId", "streetLocation", "panchayat"];
 const emptyHoardingBoundary = () => ({
   zone: "",
   ward: "",
@@ -151,6 +174,9 @@ const plainHoardingBoundary = (v) => {
 
   const sLoc = String(o?.streetLocation ?? o?.street_location ?? "").trim();
   if (sLoc) out.streetLocation = sLoc;
+
+  const panchayat = String(o?.panchayat ?? "").trim(); // ✅ NEW — non-Chennai cities
+  if (panchayat) out.panchayat = panchayat;
 
   return out;
 };
@@ -344,12 +370,65 @@ const readFlag = (body, current = { flagAmountEnabled: 0, flagAmount: 0 }) => {
   return { flagAmountEnabled: 1, flagAmount: round2(amount) };
 };
 
+// ✅ NEW — GST (CGST 9% + SGST 9%) on the financial-year (license) amount
+const GST_RATE = 0.18;
+
+/**
+ * ✅ NEW — GST switch, LWF, application fee (demand), payment option + DD beneficiaries of an
+ * amount request. Not sent → current values. cityFlow "Other": GST is always on.
+ */
+const readAmountExtras = (body, current = {}, { cityFlow = "Chennai", isNew = true } = {}) => {
+  const out = {};
+  let gst = Number(current.gstEnabled ?? 1) ? 1 : 0;
+  if (isSent(body?.gstEnabled)) gst = ["1", "true"].includes(String(body.gstEnabled).toLowerCase()) ? 1 : 0;
+  out.gstEnabled = cityFlow === "Other" ? 1 : gst;
+  // gstManualAmount: GST typed / corrected by the user (0 = auto 18% of the license amount)
+  ["lwfAmount", "applicationFeeAmount", "gstManualAmount"].forEach((k) => {
+    const v = readAmount(body, k);
+    out[k] = v !== undefined ? round2(v) : Number(current[k]) || 0;
+  });
+  if (cityFlow !== "Other") out.applicationFeeAmount = 0; // Chennai: the application fee is paid at the receipt step
+  if (body?.paymentType !== undefined) {
+    const p = String(body.paymentType ?? "").trim();
+    if (p && !["Online", "DD"].includes(p)) throw badRequest("paymentType must be Online or DD");
+    out.paymentType = p;
+  } else out.paymentType = current.paymentType || "";
+  // ✅ NEW — flag amount payment option (Chennai default Online, other cities default DD)
+  if (body?.flagPaymentType !== undefined) {
+    const f = String(body.flagPaymentType ?? "").trim();
+    if (f && !["Online", "DD"].includes(f)) throw badRequest("flagPaymentType must be Online or DD");
+    out.flagPaymentType = f;
+  } else out.flagPaymentType = current.flagPaymentType || "";
+  const names = readJson(body, "ddBeneficiaries") ?? current.ddBeneficiaries ?? {};
+  const clean = (k) => String(names?.[k] ?? "").trim();
+  out.ddBeneficiaries = { applicationFee: clean("applicationFee"), licenseLwf: clean("licenseLwf"), gst: clean("gst"), flag: clean("flag") };
+  // ✅ NEW — flag amount by DD → beneficiary name required
+  const flagOn = isSent(body?.flagAmountEnabled) ? Number(body.flagAmountEnabled) === 1 : Number(current.flagAmountEnabled) === 1;
+  if (flagOn && out.flagPaymentType === "DD" && !out.ddBeneficiaries.flag) throw badRequest("DD beneficiary name is required for: flag");
+  if (!(flagOn && out.flagPaymentType === "DD")) out.ddBeneficiaries.flag = "";
+  if (out.paymentType === "DD") {
+    // Chennai: 2 DDs (license + LWF, GST); other cities, new license: + application fee DD
+    const needed = ["licenseLwf", ...(out.gstEnabled ? ["gst"] : []), ...(cityFlow === "Other" && isNew ? ["applicationFee"] : [])];
+    const missing = needed.filter((k) => !out.ddBeneficiaries[k]);
+    if (missing.length) throw badRequest(`DD beneficiary name is required for: ${missing.join(", ")}`);
+  }
+  return out;
+};
+
 /** totals of an amount request */
-const amountTotals = ({ financialYearAmounts = [], otherAmounts = [], flagAmountEnabled = 0, flagAmount = 0 }) => {
+// ✅ CHANGED — + LWF, GST 18% (on the license amount, when enabled) and the demand's application fee
+const amountTotals = ({
+  financialYearAmounts = [], otherAmounts = [], flagAmountEnabled = 0, flagAmount = 0,
+  gstEnabled = 0, lwfAmount = 0, applicationFeeAmount = 0, gstManualAmount = 0,
+}) => {
   const licenseAmount = round2(financialYearAmounts.reduce((s, r) => s + (Number(r.amount) || 0), 0));
   const otherAmount = round2(otherAmounts.reduce((s, p) => s + (Number(p.amount) || 0), 0));
   const flag = Number(flagAmountEnabled) === 1 ? round2(flagAmount) : 0;
-  return { licenseAmount, otherAmount, totalAmount: round2(licenseAmount + otherAmount + flag) };
+  const manualGst = Number(gstManualAmount) || 0;
+  const gstAmount = Number(gstEnabled) ? (manualGst > 0 ? round2(manualGst) : round2(licenseAmount * GST_RATE)) : 0;
+  const lwf = round2(Number(lwfAmount) || 0);
+  const appFee = round2(Number(applicationFeeAmount) || 0);
+  return { licenseAmount, otherAmount, gstAmount, totalAmount: round2(licenseAmount + otherAmount + flag + gstAmount + lwf + appFee) };
 };
 
 // ── approval ─────────────────────────────────────────────────
@@ -535,5 +614,7 @@ module.exports = {
   readPropertyOwners, HOARDING_BOUNDARY_KEYS, plainHoardingBoundary, readHoardingBoundary, readFinancialYearAmounts, toYearObject, readOtherAmounts, otherAmountMode, readFlag, amountTotals,
   submittedSteps, presentSteps, historyEntry, applyCmdDecision, applyResubmit, fmtDate, fmtDateTime,
   submittedApplicationSteps, hasManagerApproval, withManagerStep, managerApprovalStatusOf, presentApplicationSteps, applyManagerDecision, assertManagerPending, // ✅ NEW
+  isChennaiCity, cityFlowOf, requiredApplicationDocuments, SCAN_KEYS, // ✅ NEW — Chennai / other-city flows
+  GST_RATE, readAmountExtras, // ✅ NEW — GST / LWF / DD beneficiaries of an amount request
 
 };
