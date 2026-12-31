@@ -1,6 +1,139 @@
 const mongoose = require("mongoose");
 const { nowIST } = require("../../../utils/updatedAt");
-const recceSiteSchema = require("./RecceSiteSchema");
+
+// ── step 1: Site Capture ─────────────────────────────────────
+const gpsSchema = new mongoose.Schema(
+  {
+    latitude: { type: Number, default: 0 },
+    longitude: { type: Number, default: 0 },
+    accuracy: { type: Number, default: 0 },
+    capturedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const overlaySchema = new mongoose.Schema(
+  {
+    x: { type: Number, default: 20 },
+    y: { type: Number, default: 20 },
+    width: { type: Number, default: 200 },
+    height: { type: Number, default: 300 },
+  },
+  { _id: false }
+);
+
+const recceSiteSchema = new mongoose.Schema(
+  {
+    siteName: { type: String, required: true },
+    state: { type: String, required: true },
+    city: { type: String, required: true },
+    taluk: { type: String, default: "" },
+    address: { type: String, required: true },
+    landmark: { type: String, default: "" },
+    gps: { type: gpsSchema, default: () => ({}) },
+    boardType: {
+      type: String,
+      enum: ["Unipole", "Hoarding", "Wall Hoarding", "Wall Graphic", "Digital Hoarding", "Pole Kiosk"],
+      required: true,
+    },
+    light: {
+      type: String,
+      enum: ["Front Light", "Non Light", "Back Light"],
+      required: true,
+    },
+    widthFt: { type: Number, required: true, min: 0 },
+    heightFt: { type: Number, required: true, min: 0 },
+    areaSqFt: { type: Number, required: true, min: 0 },
+    frontViewUrl: { type: String, required: true },
+    additionalImageUrls: [{ type: String }],
+    overlayConfig: { type: overlaySchema, default: () => ({}) },
+    remarks: { type: String, default: "" },
+  },
+  { _id: true }
+);
+
+// ── steps 2–5: Landlord, Negotiation, Agreement, Advance ─────
+const text = { type: String, trim: true, default: "" };
+const amount = { type: Number, default: 0, min: 0 };
+const sub = (shape) => new mongoose.Schema(shape, { _id: false });
+const file = { type: sub({ originalName: String, fileName: String, filePath: String, mimeType: String, size: Number, uploadedAt: Date }), default: null };
+
+const LANDLORD_STATUSES = ["Interested", "Not Available", "Future", "Not Interested"];
+const RENT_PERIODS = ["Monthly", "Quarterly", "Half-yearly", "Yearly"];
+
+// one meeting / call with a landlord; never changed later
+const contactSchema = new mongoose.Schema({
+  type: { type: String, enum: ["Meeting", "Call"], default: "Meeting" },
+  date: { type: Date, required: true },
+  status: text, // what the landlord said
+  remark: text,
+  by: text,
+  byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
+});
+
+const landlordSchema = new mongoose.Schema({
+  // step 2
+  name: text,
+  phone: text,
+  email: text,
+  address: text,
+  status: { type: String, enum: ["", ...LANDLORD_STATUSES], default: "" },
+  followUpDate: text, // "YYYY-MM-DD"
+  followUpRemark: text,
+  otherContact: { type: sub({ name: text, phone: text, relation: text }), default: () => ({}) },
+  history: { type: [contactSchema], default: [] },
+  // step 4
+  sharePercent: { type: Number, default: 0, min: 0, max: 100 },
+  shareAmount: amount, // of the rent
+  aadhaarNumber: text,
+  panNumber: text,
+  bank: { type: sub({ accountName: text, bankName: text, accountNumber: text, ifsc: text }), default: () => ({}) },
+  documents: { type: sub({ aadhaar: file, pan: file, bank: file }), default: () => ({}) }, // bank = passbook or cancelled cheque
+});
+
+const offerSchema = new mongoose.Schema({
+  date: text, // "YYYY-MM-DD"
+  landlordAsked: amount,
+  weOffered: amount,
+  remark: text,
+  by: text,
+});
+
+const negotiationSchema = sub({
+  offers: { type: [offerSchema], default: [] },
+  rentPeriod: { type: String, enum: RENT_PERIODS, default: "Monthly" },
+  finalRent: amount, // of one rentPeriod, all landlords together
+  advanceAmount: amount,
+  depositAmount: amount,
+  tenureValue: { type: Number, default: 0, min: 0 },
+  tenureUnit: { type: String, enum: ["Years", "Months"], default: "Years" },
+  escalationPercent: { type: Number, default: 0, min: 0, max: 100 }, // every year
+  remark: text,
+});
+
+const agreementTextSchema = sub({ title: text, dateLine: text, parties: text, subject: text, clauses: { type: [String], default: [] }, closing: text });
+
+const agreementSchema = sub({
+  language: { type: String, enum: ["ta", "en"], default: "ta" },
+  startDate: text, // "YYYY-MM-DD"
+  endDate: text,
+  shareMode: { type: String, enum: ["percentage", "amount"], default: "percentage" },
+  stampSpace: { type: Boolean, default: true }, // page 1 starts low, for stamp paper
+  // the saved agreement
+  source: { type: String, enum: ["", "generated", "uploaded"], default: "" },
+  file,
+  text: { type: agreementTextSchema, default: null },
+  dataKey: text, // details the PDF was made from; another key now = generate again
+  savedBy: text,
+  savedAt: { type: Date, default: null },
+});
+
+const advanceSchema = sub({
+  items: { type: [sub({ landlordId: mongoose.Schema.Types.ObjectId, amount })], default: [] },
+  remark: text,
+  submittedBy: text,
+  submittedAt: { type: Date, default: null },
+});
 
 const recceSchema = new mongoose.Schema(
   {
@@ -25,6 +158,10 @@ const recceSchema = new mongoose.Schema(
     },
     isDraft: { type: Boolean, default: true },
     sites: [recceSiteSchema],
+    landlords: { type: [landlordSchema], default: [] }, // step 2 (+ KYC and share of step 4)
+    negotiation: { type: negotiationSchema, default: () => ({}) }, // step 3
+    agreement: { type: agreementSchema, default: () => ({}) }, // step 4
+    advance: { type: advanceSchema, default: () => ({}) }, // step 5
     lastUpdated: { type: Date, default: nowIST },
     createdUser: {
       type: mongoose.Schema.Types.ObjectId,
@@ -51,5 +188,7 @@ recceSchema.pre("save", function () {
     this.location = this.sites[0].city || this.sites[0].state || this.location;
   }
 });
+
+Object.assign(recceSchema.statics, { LANDLORD_STATUSES, RENT_PERIODS });
 
 module.exports = mongoose.model("Recce", recceSchema);

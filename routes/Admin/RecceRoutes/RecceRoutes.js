@@ -2,7 +2,9 @@ const express = require("express");
 const router = express.Router();
 const protect = require("../../../middleware/authMiddleware");
 const { getRecceList } = require("../../../controllers/Admin/RecceController/RecceController");
-const { saveStep1, getRecceDetails } = require("../../../controllers/Admin/RecceController/RecceCaptureController");
+const {
+  saveStep1, getRecceDetails, getFlow, saveStep2, saveStep3, saveStep4, previewAgreement, saveAgreement, uploadAgreement, saveStep5,
+} = require("../../../controllers/Admin/RecceController/RecceCaptureController");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 
 const { upload, processFile } = createUploader("recceImages", {
@@ -26,5 +28,17 @@ router.post(
 );
 
 router.get("/details", protect, getRecceDetails);
+
+// Steps 2–5: Landlord, Negotiation, Agreement, Advance
+const docs = createUploader("recceDocuments", {}, { maxFileSizeMB: 5 });
+const withFiles = [docs.upload.any(), (req, res, next) => { req.fileOf = docs.processFile; next(); }];
+router.get("/flow", protect, getFlow);
+router.post("/save-step2", protect, saveStep2);
+router.post("/save-step3", protect, saveStep3);
+router.post("/save-step4", protect, withFiles, saveStep4);
+router.post("/agreement/preview", protect, previewAgreement);
+router.post("/agreement/save", protect, saveAgreement);
+router.post("/agreement/upload", protect, withFiles, uploadAgreement);
+router.post("/save-step5", protect, saveStep5);
 
 module.exports = router;
