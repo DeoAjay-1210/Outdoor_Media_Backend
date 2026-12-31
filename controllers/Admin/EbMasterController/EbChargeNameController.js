@@ -24,7 +24,7 @@ const allNames = async () => {
   const lines = await EbMaster.find({ balanceRequest: { $ne: null } }, "balanceRequest.items.name earlierBalances.items.name").lean();
   const byKey = new Map();
   (saved || []).forEach((s) => {
-    const k = s.nameKey || keyOf(s.name);
+    const k = keyOf(s.name); // not nameKey: it stays old when a name is changed in the DB (AE was listed twice)
     if (k && !byKey.has(k)) byKey.set(k, { name: cleanName(s.name), saved: true });
   });
   (lines || []).forEach((l) =>

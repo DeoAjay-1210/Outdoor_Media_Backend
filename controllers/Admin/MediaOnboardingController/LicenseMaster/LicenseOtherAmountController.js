@@ -114,7 +114,8 @@ const linkOtherAmountToAmountRequest = async (open, amountRequest, user) => {
 const assertApplicationReady = (app) => {
   AS.assertNotCancelled(app); // ✅ NEW
   const type = Number(app.applicationType) || 1;
-  if ([1, 4].includes(type) && app.status !== "Receipt Uploaded") throw badRequest("Upload the application payment receipt first");
+  // other cities have no receipt step
+  if ([1, 4].includes(type) && app.cityFlow !== "Other" && app.status !== "Receipt Uploaded") throw badRequest("Upload the application payment receipt first");
   if (type === 2 && app.status !== "Saved") throw badRequest("Renewal application is not saved yet");
   if (type === 3 && app.status !== "Existing") throw badRequest("Existing license is not saved yet");
 };

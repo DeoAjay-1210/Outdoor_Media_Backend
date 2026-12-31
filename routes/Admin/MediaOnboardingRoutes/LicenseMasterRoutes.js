@@ -13,6 +13,7 @@ const {
   saveLicenseAmountRequest,
   approveLicenseAmountRequest,
   issueLicense,
+  saveLicenseIssueDocs,
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseFlowController");
 const {
   listLicenseApplications,
@@ -32,6 +33,7 @@ const { upload, processFile } = createUploader(
     receiptPDF: "licenseReceipt",
     ddPDF: "licenseDD",
     flagAmountPDF: "licenseFlag",
+    flagDdPDF: "licenseDD", // ✅ NEW — flag amount DD
     licensePDF: "licensePDF",
     onlineReceiptPDF: "licenseOnlineReceipt",
     receiptOnlineReceiptPDF: "licenseOnlineReceipt",
@@ -53,6 +55,7 @@ router.post("/license-application-receipt", protect, ...withFiles, saveLicenseAp
 router.post("/license-amount-request", protect, ...withFiles, saveLicenseAmountRequest);
 router.post("/license-amount-approval", protect, approveLicenseAmountRequest);
 router.post("/license-issue", protect, ...withFiles, issueLicense);
+router.post("/license-issue-docs", protect, ...withFiles, saveLicenseIssueDocs); // ✅ NEW — DDs + URNs, then DD acknowledgement
 router.post("/license-application-list", protect, listLicenseApplications);
 router.post("/license-application-detail", protect, getLicenseApplicationDetail);
 router.get("/license-application-detail/:id", protect, getLicenseApplicationDetailById); // ✅ NEW — full data of one face
@@ -86,6 +89,6 @@ const {
 } = require("../../../controllers/Admin/MediaOnboardingController/LicenseMaster/LicenseApplicationStatusController");
 router.get("/license-application-status-options", protect, getApplicationStatusOptions);
 router.get("/license-application-status/:id", protect, getApplicationStatus);
-router.post("/license-application-status", protect, updateApplicationStatus);
+router.post("/license-application-status", protect, ...withFiles, updateApplicationStatus); // ✅ + cancelLetterPDF
 
 module.exports = router;

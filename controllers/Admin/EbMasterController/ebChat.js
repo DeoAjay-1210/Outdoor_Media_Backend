@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — EB flow Google Chat messages (EB steps → Rental Executive space, .env RENTAL_EXECUTIVE_URL). No icons, no phone numbers.
 // No "For:" line. Requests → CMD space; EB bill < 5000 → Rental Manager space (no CMD wording),
-// ≥ 5000 → CMD space; approve / reject → EB space. No receipt message. Edits while Pending send nothing
+// ≥ 5000 → CMD space; approve / reject → EB space. No receipt message, none for an Existing line entered. Edits while Pending send nothing
 // (only a resubmit after a reject does).
 // ✅ NEW — Rental Manager step (application / advance / balance of a New line):
 //   request (Manager step Pending) → Rental Manager space "Waiting for Rental Manager Approval";
@@ -193,18 +193,6 @@ const BUILDERS = {
       `Account Holder: ${val(c.accountHolderName)}`,
       byLine("Saved By", c.savedBy, c.activatedAt),
       "Next: Add EB bills",
-    );
-  },
-  // E11 — Existing line entered (no approval)
-  existing: ({ line: d }) => {
-    const c = d.connection || {};
-    return lines(
-      "*Existing EB Line Entered*",
-      siteLine(d),
-      `Service Connection No: ${val(c.serviceConnectionNumber)}`,
-      `Meter No: ${val(c.meterNumber)}`,
-      `Applicant: ${val(d.application?.applicantName)}`,
-      byLine("Entered By", d.createdBy, d.createdAt),
     );
   },
   // E12 / E13 / E14 — bill submitted / resubmitted (< 5000 Rental Manager, ≥ 5000 CMD)

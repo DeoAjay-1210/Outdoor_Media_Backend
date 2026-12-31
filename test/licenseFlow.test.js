@@ -93,7 +93,9 @@ test("LF1 helpers: financialYearAmounts / otherAmounts / flag / totals / action"
   assert.deepStrictEqual(H.readFlag({ flagAmountEnabled: 0, flagAmount: 5000 }), { flagAmountEnabled: 0, flagAmount: 0 });
   assert.throws(() => H.readFlag({ flagAmountEnabled: 1 }), /flagAmount is required when flagAmountEnabled is 1/);
 
-  assert.deepStrictEqual(H.amountTotals({ financialYearAmounts: [{ amount: 20000 }, { amount: 40000 }], otherAmounts: [{ amount: 10000 }], flagAmountEnabled: 1, flagAmount: 5000 }), { licenseAmount: 60000, otherAmount: 10000, totalAmount: 75000 });
+  assert.deepStrictEqual(H.amountTotals({ financialYearAmounts: [{ amount: 20000 }, { amount: 40000 }], otherAmounts: [{ amount: 10000 }], flagAmountEnabled: 1, flagAmount: 5000 }), { licenseAmount: 60000, otherAmount: 10000, gstAmount: 0, totalAmount: 75000 });
+  // ✅ NEW — demand example: 67,500 + LWF 675 + GST 12,150 + application fee 2,000 = 82,325
+  assert.deepStrictEqual(H.amountTotals({ financialYearAmounts: [{ amount: 67500 }], gstEnabled: 1, lwfAmount: 675, applicationFeeAmount: 2000 }), { licenseAmount: 67500, otherAmount: 0, gstAmount: 12150, totalAmount: 82325 });
   assert.strictEqual(H.readAction({ action: "2" }), 2);
   for (const a of ["approve", 3, "", undefined]) assert.throws(() => H.readAction({ action: a }), /action must be 1 \(approve\) or 2 \(reject\)/);
 });

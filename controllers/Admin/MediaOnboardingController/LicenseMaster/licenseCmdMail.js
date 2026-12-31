@@ -38,6 +38,9 @@ const applicationBlock = (a) =>
         propertyOwners: (a.propertyOwners || []).map((o) => o.name).filter(Boolean),
         noOfYears: Number(a.noOfYears || 0),
         hoardingBoundary: plainHoardingBoundary(a.hoardingBoundary), // ✅ NEW — zone / ward / area / location / street
+        // ✅ NEW — Chennai application fee payment option (DD → beneficiary name)
+        paymentType: a.applicationPaymentType || "",
+        ddBeneficiaryName: a.applicationPaymentType === "DD" ? a.applicationDdBeneficiaryName || "" : "",
         documents: Object.keys(APPLICATION_DOCUMENTS)
           .map((k) => ({ label: APPLICATION_DOCUMENTS[k], url: a.documents?.[k]?.filePath || "" }))
           .filter((d) => d.url),
@@ -134,6 +137,20 @@ async function buildLicenseCmdMailPayload({ stage, application = null, request =
             otherAmount: Number(r.otherAmount || 0),
             flagAmountEnabled: Number(r.flagAmountEnabled || 0),
             flagAmount: Number(r.flagAmount || 0),
+            // ✅ NEW — GST / LWF / application fee + payment option and DD beneficiaries
+            gstEnabled: Number(r.gstEnabled || 0),
+            gstAmount: Number(r.gstAmount || 0),
+            lwfAmount: Number(r.lwfAmount || 0),
+            applicationFeeAmount: Number(r.applicationFeeAmount || 0),
+            paymentType: r.paymentType || "",
+            ddBeneficiaries: r.paymentType === "DD" ? {
+              applicationFee: r.ddBeneficiaries?.applicationFee || "",
+              licenseLwf: r.ddBeneficiaries?.licenseLwf || "",
+              gst: r.ddBeneficiaries?.gst || "",
+            } : null,
+            // ✅ NEW — flag amount payment option; DD → beneficiary name
+            flagPaymentType: Number(r.flagAmountEnabled || 0) === 1 ? r.flagPaymentType || "" : "",
+            flagDdBeneficiary: Number(r.flagAmountEnabled || 0) === 1 && r.flagPaymentType === "DD" ? r.ddBeneficiaries?.flag || "" : "",
             totalAmount: Number(r.totalAmount || 0),
           }
         : null,

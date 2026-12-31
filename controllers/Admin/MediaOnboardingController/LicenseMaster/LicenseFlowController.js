@@ -93,6 +93,11 @@ const toApplicationResponse = (doc, opts = {}) => {
     mediaCode: a.mediaCode,
     mediaName: a.mediaName,
     city: a.city,
+    cityFlow: a.cityFlow || H.cityFlowOf(a.city), // ✅ NEW
+    hasElectrical: !!a.hasElectrical, // ✅ NEW
+    applicationPaymentType: a.applicationPaymentType || "", // ✅ NEW
+    applicationDdBeneficiaryName: a.applicationDdBeneficiaryName || "", // ✅ NEW
+    cityDecision: a.cityDecision ? { ...a.cityDecision, letter: fileOrNull(a.cityDecision.letter) } : null, // ✅ NEW
     applicationNumber: a.applicationNumber,
     applicationAmount: a.applicationAmount,
     applicationType: a.applicationType,
@@ -163,6 +168,27 @@ const toAmountResponse = (doc) => {
     flagAmountEnabled: r.flagAmountEnabled,
     flagAmount: r.flagAmount,
     flagAmountPDF: fileOrNull(r.flagAmountPDF),
+    flagPaymentType: r.flagPaymentType || "", // ✅ NEW
+    flagDdPDF: fileOrNull(r.flagDdPDF), // ✅ NEW
+    gstEnabled: r.gstEnabled || 0, // ✅ NEW
+    gstAmount: r.gstAmount || 0,
+    lwfAmount: r.lwfAmount || 0,
+    applicationFeeAmount: r.applicationFeeAmount || 0,
+    demandPDF: fileOrNull(r.demandPDF),
+    demandExtracted: r.demandExtracted || null,
+    paymentType: r.paymentType || "",
+    ddBeneficiaries: r.ddBeneficiaries || {},
+    issueDocs: r.issueDocs
+      ? {
+          ddPDF: fileOrNull(r.issueDocs.ddPDF),
+          gstDdPDF: fileOrNull(r.issueDocs.gstDdPDF),
+          appFeeDdPDF: fileOrNull(r.issueDocs.appFeeDdPDF),
+          urns: r.issueDocs.urns || {},
+          ddSavedAt: r.issueDocs.ddSavedAt || null,
+          ddAcknowledgementPDF: fileOrNull(r.issueDocs.ddAcknowledgementPDF),
+          ackSavedAt: r.issueDocs.ackSavedAt || null,
+        }
+      : null,
     totalAmount: r.totalAmount,
     status: r.status,
     approvalSteps: r.requestType === "Existing" ? H.presentSteps(r.approvalSteps) : H.presentApplicationSteps(r), // ✅ CHANGED — + Rental Manager step
@@ -190,9 +216,9 @@ const toAmountResponse = (doc) => {
 
 const LICENSE_KEYS = [
   "licenseApplicationId", "amountRequestId", "requestType", "applicationNumber", "propertyId", "lightingType",
-  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "onlineReceiptPDF", "urnNumber", "beneficiaryName", "licenseDate", "validFrom", "licenseValidTill",
+  "length", "breadth", "width", "totalSqFt", "hoardingBoundary", "licenseNumber", "paymentType", "ddPDF", "onlineReceiptPDF", "appFeeDdPDF", "gstDdPDF", "ddAcknowledgementPDF", "ddVerification", "gstEnabled", "gstAmount", "lwfAmount", "applicationFeeAmount", "urnNumber", "beneficiaryName", "licenseDate", "validFrom", "licenseValidTill",
   "financialYearAmounts", "licenseAmount", "otherAmounts", "otherAmount", "flagAmountEnabled", "flagAmount",
-  "flagAmountPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
+  "flagAmountPDF", "flagPaymentType", "flagDdPDF", "totalAmount", "licensePDF", "remark", "issuedBy", "issuedByUserId", "issuedAt",
 ];
 // face identity / bookkeeping of a License Master record — not part of a license snapshot
 const LICENSE_IDENTITY_KEYS = new Set([
@@ -216,6 +242,14 @@ const licenseView = (l) => ({
   paymentType: l.paymentType || "",
   ddPDF: fileOrNull(l.ddPDF),
   onlineReceiptPDF: fileOrNull(l.onlineReceiptPDF), // ✅ NEW
+  appFeeDdPDF: fileOrNull(l.appFeeDdPDF), // ✅ NEW — other cities
+  gstDdPDF: fileOrNull(l.gstDdPDF),
+  ddAcknowledgementPDF: fileOrNull(l.ddAcknowledgementPDF),
+  ddVerification: l.ddVerification || null,
+  gstEnabled: l.gstEnabled || 0,
+  gstAmount: l.gstAmount || 0,
+  lwfAmount: l.lwfAmount || 0,
+  applicationFeeAmount: l.applicationFeeAmount || 0,
   urnNumber: l.urnNumber || "", // ✅ NEW
   beneficiaryName: l.beneficiaryName || "", // ✅ NEW
   validFrom: l.validFrom || null,
@@ -229,6 +263,8 @@ const licenseView = (l) => ({
   flagAmountEnabled: l.flagAmountEnabled || 0,
   flagAmount: l.flagAmount || 0,
   flagAmountPDF: fileOrNull(l.flagAmountPDF),
+  flagPaymentType: l.flagPaymentType || "", // ✅ NEW
+  flagDdPDF: fileOrNull(l.flagDdPDF), // ✅ NEW
   totalAmount: l.totalAmount || 0,
   licensePDF: fileOrNull(l.licensePDF),
   remark: l.remark || "",
@@ -264,7 +300,7 @@ const toLicenseResponse = (doc) => {
 const readApplicationFields = (req) => {
   const body = req.body || {};
   const out = {};
-  ["applicationNumber", "propertyId", "lightingType", "remark"].forEach((k) => {
+  ["applicationNumber", "propertyId", "lightingType", "remark", "applicationDdBeneficiaryName"].forEach((k) => {
     const v = H.readText(body, k);
     if (v !== undefined) out[k] = v;
   });
@@ -281,6 +317,13 @@ const readApplicationFields = (req) => {
   if (owners !== undefined) out.propertyOwners = owners;
   const boundary = H.readHoardingBoundary(body); // ✅ NEW
   if (boundary !== undefined) out.hoardingBoundary = boundary;
+  // ✅ NEW — electrical yes / no; Chennai application payment option (Online / DD)
+  if (isSent(body.hasElectrical)) out.hasElectrical = ["1", "true", "yes"].includes(String(body.hasElectrical).toLowerCase());
+  if (body.applicationPaymentType !== undefined) {
+    const p = String(body.applicationPaymentType ?? "").trim();
+    if (p && !["Online", "DD"].includes(p)) throw badRequest("applicationPaymentType must be Online or DD");
+    out.applicationPaymentType = p;
+  }
   const documents = {};
   Object.keys(APPLICATION_DOCUMENTS).forEach((k) => {
     const f = H.pdfFromReq(req, k);
@@ -637,6 +680,24 @@ const saveLicenseApplication = async (req, res) => {
         return successResponse(res, "Renewal application updated", { ...toApplicationResponse(doc), changedFields }, 200);
       }
 
+      // ✅ NEW — other cities: no approval — editable (site locked) until the amount request is sent
+      if (doc.cityFlow === "Other") {
+        AS.assertNotCancelled(doc);
+        if (await LicenseAmountRequest.exists({ licenseApplicationId: doc._id })) {
+          throw badRequest("Application cannot be edited after the amount request is sent");
+        }
+        const changedFields = applyApplicationChanges(doc, fields, documents);
+        if (!changedFields.length) {
+          return successResponse(res, "No changes to update", { ...toApplicationResponse(doc), changedFields: [] }, 200);
+        }
+        doc.approvalHistory = [...(doc.approvalHistory || []), H.historyEntry(4, user, now, fields.remark ?? "", changedFields)];
+        doc.updatedBy = user?.userName || "";
+        doc.updatedAt = now;
+        if (typeof doc.markModified === "function") doc.markModified("approvalHistory");
+        await doc.save();
+        return successResponse(res, "License application updated", { ...toApplicationResponse(doc), changedFields }, 200);
+      }
+
       // type 1 — New: Pending / Rejected → (re)submit to CMD
       if (!["Pending", "Rejected"].includes(doc.status)) throw badRequest("Only Pending / Rejected application can be edited");
       const changedFields = applyApplicationChanges(doc, fields, documents);
@@ -664,24 +725,30 @@ const saveLicenseApplication = async (req, res) => {
     const { mediaId, mediaDetailId } = body;
     if (!isId(mediaId)) throw badRequest("mediaId is required");
     if (!isId(mediaDetailId)) throw badRequest("mediaDetailId is required");
-    if (!fields.applicationNumber) throw badRequest("applicationNumber is required");
-    if (!isSent(body.applicationAmount)) throw badRequest("applicationAmount is required");
-    if (!fields.propertyOwners) throw badRequest("propertyOwners: at least one name is required");
-    if (!fields.noOfYears) throw badRequest("noOfYears must be 1, 2 or 3");
-    // ✅ NEW — New (1) / Existing (3): dimensions and every application document are mandatory
-    if ([1, 3].includes(type)) {
-      ["length", "breadth", "width"].forEach((k) => {
-        if (!(Number(fields[k]) > 0)) throw badRequest(`${k} is required`);
-      });
-      Object.entries(APPLICATION_DOCUMENTS).forEach(([k, label]) => {
-        if (!documents[k]) throw badRequest(`${label} PDF (${k}) is required`);
-      });
-    }
 
     const media = await MediaOnboarding.findById(mediaId, "mediaDetails").lean();
     if (!media) throw notFound("Media not found");
     const face = (media.mediaDetails || []).find((d) => String(d._id) === String(mediaDetailId));
     if (!face) throw badRequest("mediaDetailId does not belong to this mediaId");
+    // ✅ NEW — Chennai keeps the GCC flow; other cities: acknowledgement instead of application no. / property id
+    const cityFlow = H.cityFlowOf(face.city);
+
+    if (cityFlow === "Chennai" && !fields.applicationNumber) throw badRequest("applicationNumber is required");
+    if (!isSent(body.applicationAmount)) throw badRequest("applicationAmount is required");
+    if (!fields.propertyOwners) throw badRequest("propertyOwners: at least one name is required");
+    if (!fields.noOfYears) throw badRequest("noOfYears must be 1, 2 or 3");
+    if (cityFlow === "Chennai" && type === 1 && fields.applicationPaymentType === "DD" && !fields.applicationDdBeneficiaryName) {
+      throw badRequest("applicationDdBeneficiaryName is required when the application fee is paid by DD");
+    }
+    // ✅ CHANGED — New (1) / Existing (3): dimensions mandatory; documents per city (Existing: all optional)
+    if ([1, 3].includes(type)) {
+      ["length", "breadth", "width"].forEach((k) => {
+        if (!(Number(fields[k]) > 0)) throw badRequest(`${k} is required`);
+      });
+      H.requiredApplicationDocuments({ type, cityFlow, lightingType: fields.lightingType }).forEach((k) => {
+        if (!documents[k]) throw badRequest(`${APPLICATION_DOCUMENTS[k]} (${k}) is required`);
+      });
+    }
     // ✅ CHANGED — a cancelled application does not count: the site can get a new application
     const [existingApp, existingLicense] = await Promise.all([
       LicenseApplication.findOne({ mediaDetailId, applicationStatus: { $ne: AS.CANCELLED_STATUS } }, "_id").lean(),
@@ -691,12 +758,14 @@ const saveLicenseApplication = async (req, res) => {
 
     const documentsFull = {};
     Object.keys(APPLICATION_DOCUMENTS).forEach((k) => (documentsFull[k] = documents[k] || null));
-    const base = { mediaId, mediaDetailId, mediaCode: face.mediaCode || "", mediaName: face.mediaName || "", city: face.city || "" };
+    const base = { mediaId, mediaDetailId, mediaCode: face.mediaCode || "", mediaName: face.mediaName || "", city: face.city || "", cityFlow };
+    const otherCityNew = cityFlow === "Other" && type === 1; // ✅ NEW — saved without RM / CMD approval
 
     if (type === 3) return await createExistingLicense(req, res, { base, fields, documentsFull, user, now });
 
     // ✅ NEW — type 2 (Renewal) has no receipt step: its Application Status starts at "Not Uploaded" now
-    const statusStart = type === 2
+    // ✅ CHANGED — other cities (no approval / receipt) also start their Application Status at once
+    const statusStart = type === 2 || otherCityNew
       ? {
           applicationStatus: AS.DEFAULT_APPLICATION_STATUS,
           applicationStatusAt: now,
@@ -714,8 +783,10 @@ const saveLicenseApplication = async (req, res) => {
         totalSqFt: sqFt(fields.length, fields.breadth),
         documents: documentsFull,
         // type 2 (Renewal): no application approval / receipt → straight to the amount request
-        status: type === 2 ? "Saved" : "Pending",
-        approvalSteps: type === 2 ? [] : H.submittedApplicationSteps(user, now), // ✅ CHANGED — + Rental Manager step
+        // ✅ CHANGED — other cities: no application approval → Approved at once (receipt step next)
+        // ✅ CHANGED — other cities: "Saved" (no RM / CMD approval, no payment receipt) → Other Amounts
+        status: type === 2 || otherCityNew ? "Saved" : "Pending",
+        approvalSteps: type === 2 || otherCityNew ? [] : H.submittedApplicationSteps(user, now), // ✅ CHANGED — + Rental Manager step
         approvalHistory: [],
         createdBy: user?.userName || "",
         createdByUserId: userIdOf(user),
@@ -733,10 +804,10 @@ const saveLicenseApplication = async (req, res) => {
       }
       throw e;
     }
-    notifyLicenseChat(type === 2 ? "renewalSaved" : "application", { application: doc });
+    if (!otherCityNew) notifyLicenseChat(type === 2 ? "renewalSaved" : "application", { application: doc });
     return successResponse(
       res,
-      type === 2 ? "Renewal application saved" : "License application sent for CMD approval",
+      type === 2 ? "Renewal application saved" : otherCityNew ? "License application saved" : "License application sent for CMD approval",
       toApplicationResponse(doc),
       200,
     );
@@ -953,6 +1024,16 @@ const saveLicenseApplicationReceipt = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 const OPEN_REQUEST_STATUSES = ["Pending", "Approved", "Rejected"];
 
+/** ✅ NEW — "Chennai" / "Other" of an amount request (its application's flow, else by city) */
+const requestCityFlow = async (r) => {
+  if (r?.licenseApplicationId) {
+    const app = await LicenseApplication.findById(r.licenseApplicationId, "cityFlow city").lean();
+    // applications saved before the city flows stay on the Chennai flow
+    if (app) return app.cityFlow === "Other" ? "Other" : "Chennai";
+  }
+  return H.cityFlowOf(r?.city);
+};
+
 const saveLicenseAmountRequest = async (req, res) => {
   try {
     requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can send an amount request");
@@ -971,6 +1052,20 @@ const saveLicenseAmountRequest = async (req, res) => {
       if (!["Pending", "Rejected"].includes(doc.status)) throw badRequest("Only Pending / Rejected amount request can be edited");
       const flag = H.readFlag(body, doc);
       const changedFields = [];
+      // ✅ NEW — GST / LWF / application fee / payment option / DD beneficiaries / demand
+      const cityFlow = await requestCityFlow(doc);
+      const extras = H.readAmountExtras(body, plain(doc), { cityFlow, isNew: doc.requestType === "First" });
+      Object.entries(extras).forEach(([k, v]) => {
+        if (JSON.stringify(plain({ v: doc[k] }).v ?? null) !== JSON.stringify(v)) changedFields.push(k);
+      });
+      Object.assign(doc, extras);
+      const demand = H.pdfFromReq(req, "demandPDF");
+      if (demand) {
+        doc.demandPDF = demand;
+        changedFields.push("demandPDF");
+      }
+      const demandExtracted = H.readJson(body, "demandExtracted");
+      if (demandExtracted !== undefined) doc.demandExtracted = demandExtracted;
       if (fya && JSON.stringify(fya) !== JSON.stringify((doc.financialYearAmounts || []).map((y) => ({ year: y.year, amount: y.amount })))) {
         doc.financialYearAmounts = fya;
         changedFields.push("financialYearAmounts");
@@ -1025,7 +1120,8 @@ const saveLicenseAmountRequest = async (req, res) => {
       if (!app) throw notFound("License application not found");
       const appType = Number(app.applicationType) || 1;
       if (appType === 3) throw badRequest("Existing license — use renewal (licenseId)");
-      if ([1, 4].includes(appType) && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet"); // ✅ CHANGED — + type 4
+      // ✅ CHANGED — + type 4; other cities have no receipt step
+      if ([1, 4].includes(appType) && app.cityFlow !== "Other" && app.status !== "Receipt Uploaded") throw badRequest("Application receipt not uploaded yet");
       AS.assertApplicationStatusReady(app); // ✅ NEW — Application Status must be Committee (never Cancelled)
       const license = await LicenseMaster.findOne({ mediaDetailId: app.mediaDetailId }, "_id").lean();
       if (appType === 4) {
@@ -1054,12 +1150,19 @@ const saveLicenseAmountRequest = async (req, res) => {
     // ✅ NEW — Other Amounts of this cycle must be CMD approved first (none sent = switched off)
     const openOtherAmount = await assertOtherAmountsReady(base.mediaDetailId);
     const flag = H.readFlag(body);
-    const parts = { financialYearAmounts: fya, otherAmounts: otherAmounts || [], ...flag };
+    // ✅ NEW — GST / LWF / application fee / payment option; other cities' new license needs the demand
+    const cityFlow = await requestCityFlow(base);
+    const extras = H.readAmountExtras(body, {}, { cityFlow, isNew: requestType === "First" });
+    const demandPDF = H.pdfFromReq(req, "demandPDF") || null;
+    if (cityFlow === "Other" && requestType === "First" && !demandPDF) throw badRequest("Demand (demandPDF) is required");
+    const parts = { financialYearAmounts: fya, otherAmounts: otherAmounts || [], ...flag, ...extras };
     const doc = await LicenseAmountRequest.create({
       requestType,
       ...base,
       ...parts,
       ...H.amountTotals(parts),
+      demandPDF,
+      demandExtracted: H.readJson(body, "demandExtracted") ?? null,
       flagAmountPDF: null,
       status: "Pending",
       approvalSteps: H.submittedSteps(user, now),
@@ -1131,6 +1234,62 @@ const approveLicenseAmountRequest = async (req, res) => {
 };
 
 // ─────────────────────────────────────────────────────────────
+// Step 6a — POST /admin/license-issue-docs (form-data), before the license PDF
+//   stage "dd":  ddPDF (financial year + LWF), gstDdPDF, appFeeDdPDF + urns JSON {licenseLwf, gst, applicationFee}
+//   stage "ack": ddAcknowledgementPDF (after the DDs are saved)
+// ─────────────────────────────────────────────────────────────
+const saveLicenseIssueDocs = async (req, res) => {
+  try {
+    requireRole(req, LICENSE_EB_ROLE, "Only Rental Executive can save the license documents");
+    const body = req.body || {};
+    if (!isId(body.amountRequestId)) throw badRequest("amountRequestId is required");
+    const request = await LicenseAmountRequest.findById(body.amountRequestId);
+    if (!request) throw notFound("Amount request not found");
+    if (request.status === "Licensed") throw badRequest("License already issued for this request");
+    if (request.status !== "Approved") throw badRequest("Amount request not approved by CMD yet");
+    if (request.paymentType !== "DD") throw badRequest("DD documents are only for payment option DD");
+    const docs = plain(request.issueDocs) || {};
+    const stage = String(body.stage || "").trim();
+    const now = nowIST();
+    if (stage === "dd") {
+      const cityFlow = await requestCityFlow(request);
+      const needFee = cityFlow === "Other" && request.requestType === "First";
+      const needGst = Number(request.gstEnabled) === 1;
+      const ddPDF = H.pdfFromReq(req, "ddPDF") || docs.ddPDF || null;
+      const gstDdPDF = needGst ? H.pdfFromReq(req, "gstDdPDF") || docs.gstDdPDF || null : null;
+      const appFeeDdPDF = needFee ? H.pdfFromReq(req, "appFeeDdPDF") || docs.appFeeDdPDF || null : null;
+      if (!ddPDF) throw badRequest("ddPDF (Financial Year + LWF DD) is required");
+      if (needGst && !gstDdPDF) throw badRequest("gstDdPDF (GST DD) is required");
+      if (needFee && !appFeeDdPDF) throw badRequest("appFeeDdPDF (Application fee DD) is required");
+      const u = H.readJson(body, "urns") || {};
+      const urns = {
+        licenseLwf: String(u.licenseLwf || "").trim(),
+        gst: needGst ? String(u.gst || "").trim() : "",
+        applicationFee: needFee ? String(u.applicationFee || "").trim() : "",
+      };
+      if (!urns.licenseLwf) throw badRequest("URN of the Financial Year + LWF DD is required");
+      if (needGst && !urns.gst) throw badRequest("URN of the GST DD is required");
+      if (needFee && !urns.applicationFee) throw badRequest("URN of the Application fee DD is required");
+      request.issueDocs = { ...docs, ddPDF, gstDdPDF, appFeeDdPDF, urns, ddSavedAt: now };
+    } else if (stage === "ack") {
+      if (!docs.ddSavedAt) throw badRequest("Save the DD PDFs first");
+      const ack = H.pdfFromReq(req, "ddAcknowledgementPDF");
+      if (!ack) throw badRequest("ddAcknowledgementPDF is required");
+      request.issueDocs = { ...docs, ddAcknowledgementPDF: ack, ackSavedAt: now };
+    } else {
+      throw badRequest("stage must be dd or ack");
+    }
+    request.markModified("issueDocs");
+    request.updatedBy = req.user?.userName || "";
+    request.updatedAt = now;
+    await request.save();
+    return successResponse(res, stage === "dd" ? "DD details saved" : "DD acknowledgement saved", toAmountResponse(request), 200);
+  } catch (error) {
+    return fail(res, error);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────
 // Step 6 — POST /admin/license-issue (form-data)
 // ─────────────────────────────────────────────────────────────
 const issueLicense = async (req, res) => {
@@ -1143,16 +1302,18 @@ const issueLicense = async (req, res) => {
     if (request.status === "Licensed") throw badRequest("License already issued for this request");
     if (request.status !== "Approved") throw badRequest("Amount request not approved by CMD yet");
 
-    const paymentType = String(body.paymentType || "").trim();
+    // ✅ CHANGED — payment option comes from the amount request; DD files / URNs from the saved issue docs
+    const paymentType = String(request.paymentType || body.paymentType || "").trim();
     if (!["Online", "DD"].includes(paymentType)) throw badRequest("paymentType must be Online or DD");
-    const ddPDF = H.pdfFromReq(req, "ddPDF");
+    const issueDocs = plain(request.issueDocs) || {};
+    const ddPDF = H.pdfFromReq(req, "ddPDF") || issueDocs.ddPDF || null;
     if (paymentType === "DD" && !ddPDF) throw badRequest("ddPDF is required for DD");
     const onlineReceiptPDF = H.pdfFromReq(req, "onlineReceiptPDF"); // ✅ NEW
     const licenseNumber = H.readText(body, "licenseNumber");
     if (!licenseNumber) throw badRequest("licenseNumber is required");
     const licenseDate = H.readDate(body, "licenseDate"); // ✅ NEW
-    const urnNumber = H.readText(body, "urnNumber") || ""; // ✅ NEW
-    const beneficiaryName = H.readText(body, "beneficiaryName") || ""; // ✅ NEW
+    const urnNumber = H.readText(body, "urnNumber") || issueDocs.urns?.licenseLwf || ""; // ✅ NEW
+    const beneficiaryName = H.readText(body, "beneficiaryName") || request.ddBeneficiaries?.licenseLwf || ""; // ✅ NEW
     // ✅ CHANGED — validFrom removed from license-issue (validTill only)
     const validTill = H.readDate(body, "validTill");
     if (!validTill) throw badRequest("validTill is required");
@@ -1160,6 +1321,28 @@ const issueLicense = async (req, res) => {
     if (!licensePDF) throw badRequest("licensePDF is required");
     const flagAmountPDF = H.pdfFromReq(req, "flagAmountPDF");
     if (Number(request.flagAmountEnabled) === 1 && !flagAmountPDF) throw badRequest("flagAmountPDF is required (flag amount approved)");
+    // ✅ NEW — flag paid by DD → flag DD PDF too
+    const flagIsDd = Number(request.flagAmountEnabled) === 1 && request.flagPaymentType === "DD";
+    const flagDdPDF = flagIsDd ? H.pdfFromReq(req, "flagDdPDF") : null;
+    if (flagIsDd && !flagDdPDF) throw badRequest("flagDdPDF (Flag amount DD) is required");
+    // ✅ NEW — other cities, DD: separate DDs (application fee for a new license, financial year + LWF = ddPDF,
+    // GST) + the DD acknowledgement. Amount checks are done on the app and stored as warnings only.
+    const cityFlow = await requestCityFlow(request);
+    const otherCityDd = cityFlow === "Other" && paymentType === "DD";
+    const isDd = paymentType === "DD";
+    const appFeeDdPDF = otherCityDd ? H.pdfFromReq(req, "appFeeDdPDF") || issueDocs.appFeeDdPDF || null : null;
+    const gstDdPDF = isDd ? H.pdfFromReq(req, "gstDdPDF") || issueDocs.gstDdPDF || null : null;
+    // ✅ CHANGED — DD acknowledgement for every city paid by DD
+    const ddAcknowledgementPDF = isDd ? H.pdfFromReq(req, "ddAcknowledgementPDF") || issueDocs.ddAcknowledgementPDF || null : null;
+    if (isDd) {
+      if (otherCityDd && request.requestType === "First" && !appFeeDdPDF) throw badRequest("appFeeDdPDF (Application fee DD) is required");
+      if (Number(request.gstEnabled) === 1 && !gstDdPDF) throw badRequest("gstDdPDF (GST DD) is required");
+      if (!ddAcknowledgementPDF) throw badRequest("ddAcknowledgementPDF (DD acknowledgement) is required");
+    }
+    const verification = H.readJson(body, "ddVerification");
+    const ddVerification = isDd
+      ? { ...(verification && typeof verification === "object" ? verification : {}), urns: issueDocs.urns || {}, beneficiaries: plain(request.ddBeneficiaries) || {} }
+      : verification ?? null;
 
     let license = await LicenseMaster.findOne({ mediaDetailId: request.mediaDetailId });
     // renewal of a license in the system (licenseId) needs it; first / type 2 renewal must not have one
@@ -1220,6 +1403,14 @@ const issueLicense = async (req, res) => {
       paymentType,
       ddPDF: paymentType === "DD" ? ddPDF : null,
       onlineReceiptPDF: paymentType === "Online" ? onlineReceiptPDF : null, // ✅ NEW
+      appFeeDdPDF, // ✅ NEW
+      gstDdPDF,
+      ddAcknowledgementPDF,
+      ddVerification,
+      gstEnabled: Number(request.gstEnabled) || 0,
+      gstAmount: Number(request.gstAmount) || 0,
+      lwfAmount: Number(request.lwfAmount) || 0,
+      applicationFeeAmount: Number(request.applicationFeeAmount) || 0,
       urnNumber,
       beneficiaryName,
       validFrom: null, // ✅ CHANGED — not taken at license issue any more
@@ -1233,6 +1424,8 @@ const issueLicense = async (req, res) => {
       flagAmountEnabled: request.flagAmountEnabled,
       flagAmount: request.flagAmount,
       flagAmountPDF: Number(request.flagAmountEnabled) === 1 ? flagAmountPDF : null,
+      flagPaymentType: Number(request.flagAmountEnabled) === 1 ? request.flagPaymentType || "" : "", // ✅ NEW
+      flagDdPDF, // ✅ NEW
       totalAmount: request.totalAmount,
       licensePDF,
       remark: H.readText(body, "remark") || "",
@@ -1248,6 +1441,7 @@ const issueLicense = async (req, res) => {
 
     request.status = "Licensed";
     request.flagAmountPDF = Number(request.flagAmountEnabled) === 1 ? flagAmountPDF : null;
+    request.flagDdPDF = flagDdPDF; // ✅ NEW
     request.issuedLicenseId = license._id;
     request.issuedLicenseNumber = licenseNumber;
     request.issuedBy = user?.userName || "";
@@ -1280,6 +1474,7 @@ module.exports = {
   saveLicenseAmountRequest,
   approveLicenseAmountRequest,
   issueLicense,
+  saveLicenseIssueDocs,
   toApplicationResponse,
   toAmountResponse,
   toLicenseResponse,

@@ -29,6 +29,12 @@ const licenseFields = {
   paymentType: { type: String, enum: ["Online", "DD", ""], default: "" },
   ddPDF: { type: licenseFileSchema, default: null },
   onlineReceiptPDF: { type: licenseFileSchema, default: null }, // ✅ NEW — paymentType Online
+  // ✅ NEW — other cities, DD: ddPDF = financial year + LWF DD; + application fee DD (new only), GST DD,
+  // DD acknowledgement; ddVerification = amount / DD-number checks (warnings only, never blocking)
+  appFeeDdPDF: { type: licenseFileSchema, default: null },
+  gstDdPDF: { type: licenseFileSchema, default: null },
+  ddAcknowledgementPDF: { type: licenseFileSchema, default: null },
+  ddVerification: { type: mongoose.Schema.Types.Mixed, default: null },
   urnNumber: { type: String, trim: true, default: "" }, // ✅ NEW
   beneficiaryName: { type: String, trim: true, default: "" }, // ✅ NEW
   validFrom: { type: Date, default: null },
@@ -41,6 +47,12 @@ const licenseFields = {
   flagAmountEnabled: { type: Number, enum: [0, 1], default: 0 },
   flagAmount: { type: Number, default: 0 },
   flagAmountPDF: { type: licenseFileSchema, default: null },
+  flagPaymentType: { type: String, default: "" }, // ✅ NEW — Online / DD
+  flagDdPDF: { type: licenseFileSchema, default: null }, // ✅ NEW
+  gstEnabled: { type: Number, default: 0 }, // ✅ NEW
+  gstAmount: { type: Number, default: 0 },
+  lwfAmount: { type: Number, default: 0 },
+  applicationFeeAmount: { type: Number, default: 0 },
   totalAmount: { type: Number, default: 0 },
 
   licensePDF: { type: licenseFileSchema, default: null },

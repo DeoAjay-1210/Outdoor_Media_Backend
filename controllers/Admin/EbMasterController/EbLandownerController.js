@@ -168,13 +168,20 @@ const changeAmount = (bill, to, by, at, remark) => {
   bill.amount = to;
 };
 
-/** new amount in the setup → the bills still with the Rental Executive get it too; sent / approved / skipped bills stay. Returns how many */
-const applyPlanAmount = (plan, bills, by, at) => {
+/**
+ * amount of the setup → every bill without the final (Rental Manager / CMD) approval gets it; approved / skipped bills stay.
+ * all false (the setup amount itself was not changed): only bills left on an older setup amount, not one the executive changed by hand.
+ * A bill already sent stays sent, to the approver of the new amount. Returns { count, moved: bills that now wait for another approver }
+ */
+const applyPlanAmount = (plan, bills, user, at, all) => {
+  const by = user?.userName || "";
+  const moved = [];
   const open = bills.filter(
     (b) =>
       E.isLandownerBill(b) &&
-      [E.EXECUTIVE_PENDING, "Rejected"].includes(b.status) &&
+      [E.EXECUTIVE_PENDING, "Rejected", "Pending"].includes(b.status) &&
       b.amount !== plan.amount &&
+      (all || (b.amount === b.planAmount && b.status !== "Rejected")) &&
       // the amount is of a whole period: not for a bill of the other cycle
       monthNoOfDate(b.billToDate) - monthNoOfDate(b.billFromDate) + 1 === plan.cycleMonths,
   );
@@ -185,9 +192,14 @@ const applyPlanAmount = (plan, bills, by, at) => {
     if (b.status === E.EXECUTIVE_PENDING) {
       b.approvalRole = E.billApprovalRole(plan.amount);
       b.approvalSteps = [step(E.RENTAL_EXECUTIVE_ROLE), step(b.approvalRole)];
+    } else if (b.status === "Pending") {
+      const role = E.billApprovalRole(plan.amount);
+      if (role !== Number(b.approvalRole)) moved.push(b);
+      b.approvalRole = role;
+      E.resubmit(b, user, at, "Changed in the setup", ["amount"], role);
     }
   });
-  return open.length;
+  return { count: open.length, moved };
 };
 
 const MAX_PAST_MONTHS = 24;
@@ -231,9 +243,12 @@ const saveLandownerPlan = async (req, res) => {
       updatedAt: now,
     };
     const changed = Object.keys(next).filter((k) => String(old?.[k] ?? "") !== String(next[k]));
-    if (old && !stop && old.active && !changed.length) return successResponse(res, "No changes to update", { landownerPlan: planView(old), billsCreated: 0 }, 200);
+    const { count: billsChanged, moved } = old && !stop
+      ? applyPlanAmount(next, bills, req.user, now, changed.includes("amount"))
+      : { count: 0, moved: [] };
+    if (old && !stop && old.active && !changed.length && !billsChanged) return successResponse(res, "No changes to update", { landownerPlan: planView(old), billsCreated: 0 }, 200);
     // the setup has no approval, so who changed what (old → new) is kept
-    plan.history = [
+    if (!old || stop || !old.active || changed.length) plan.history = [
       ...(old?.history || []),
       {
         action: stop ? "Stopped" : !old ? "Created" : old.active ? "Changed" : "Restarted",
@@ -245,7 +260,6 @@ const saveLandownerPlan = async (req, res) => {
     ];
     doc.landownerPlan = plan;
     if (typeof doc.markModified === "function") doc.markModified("landownerPlan");
-    const billsChanged = old && changed.includes("amount") ? applyPlanAmount(plan, bills, by, now) : 0;
     if (billsChanged) {
       doc.bills = bills;
       if (typeof doc.markModified === "function") doc.markModified("bills");
@@ -253,6 +267,7 @@ const saveLandownerPlan = async (req, res) => {
     doc.updatedBy = by;
     doc.updatedAt = now;
     await doc.save();
+    moved.forEach((bill) => notifyEbChat("bill", { line: doc, bill })); // its new approver
     // the bills of the periods that have already started are added now, not at night
     const billsCreated = stop ? 0 : await createDueBills({ _id: doc._id, landownerPlan: plan, bills });
     const count = (n) => `${n} bill${n > 1 ? "s" : ""}`;

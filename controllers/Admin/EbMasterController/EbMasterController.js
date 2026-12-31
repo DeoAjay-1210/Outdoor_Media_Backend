@@ -397,7 +397,7 @@ const saveEbApplication = async (req, res) => {
       conn = E.readConnection(body);
       if (!conn.accountHolderName) conn.accountHolderName = fields.applicantName;
       E.checkConnection(conn);
-      existing = existingRequests(body, user, now, null);
+      existing = existingRequests(req, user, now, null);
     }
 
     const site = await loadFaces(body.mediaId, faceIds);
@@ -443,7 +443,6 @@ const saveEbApplication = async (req, res) => {
       lineStatus: "Active",
       ebStatusType: 8,
     });
-    notifyEbChat("existing", { line: doc });
     return successResponse(res, "Existing EB line saved", toEbResponse(doc), 200);
   } catch (error) {
     return fail(res, error);

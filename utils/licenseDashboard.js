@@ -197,7 +197,13 @@ const computeLicenseDashboard = ({ media, licenses, applications, requests, othe
   // ── application filters (all time) ──
   // ✅ NEW — applications whose amount request is Licensed → Application Status "Licensed"
   const licensedAppIds = new Set((requests || []).filter((r) => r.status === "Licensed").map((r) => idOf(r.licenseApplicationId)));
-  const progressOf = (a) => applicationStatusOf(a, { licensed: licensedAppIds.has(idOf(a._id)) });
+  // ✅ NEW — other cities: Approved → (demand + amount request sent) counts as Committee completed → Licensed
+  const requestedAppIds = new Set((requests || []).filter((r) => r.status !== "Rejected").map((r) => idOf(r.licenseApplicationId)));
+  const progressOf = (a) => {
+    const p = applicationStatusOf(a, { licensed: licensedAppIds.has(idOf(a._id)) });
+    if (a.cityFlow === "Other" && p === "Approved" && requestedAppIds.has(idOf(a._id))) return "Committee";
+    return p;
+  };
   const userOf = (a) => idOf(a.createdByUserId) || (text(a.createdBy) ? `name:${text(a.createdBy)}` : "");
   const appFiltersOn = !!(f.userId || f.applicationStatus || f.progressStatus || f.applicationType || f.zone);
   const appMatches = (a) =>

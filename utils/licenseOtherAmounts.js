@@ -6,12 +6,16 @@ const { badRequest, round2, readJson, isSent } = H;
 
 /** mandatory persons of every Other Amount request (in this order) */
 const DEFAULT_OTHER_AMOUNT_PERSONS = ["AE", "AEE", "EE", "ZO", "RI", "AC", "DC", "ADDITIONAL"];
+// ✅ NEW — default persons of non-Chennai cities (AE is shared)
+const OTHER_CITY_OTHER_AMOUNT_PERSONS = ["CTPO", "ATPO", "AE", "OTHERS"];
+/** every default person, in display order (Chennai first, then the other-city ones) */
+const ALL_DEFAULT_PERSONS = [...new Set([...DEFAULT_OTHER_AMOUNT_PERSONS, ...OTHER_CITY_OTHER_AMOUNT_PERSONS])];
 const OTHER_AMOUNT_STATUSES = ["Pending", "Approved", "Rejected", "Withdrawn"];
 /** statuses of a request that still belongs to the current license cycle (not withdrawn) */
 const LIVE_OTHER_AMOUNT_STATUSES = ["Pending", "Approved", "Rejected"];
 
 const keyOf = (name) => String(name ?? "").trim().toUpperCase();
-const isDefaultPerson = (name) => DEFAULT_OTHER_AMOUNT_PERSONS.includes(keyOf(name));
+const isDefaultPerson = (name) => ALL_DEFAULT_PERSONS.includes(keyOf(name));
 /** "zo" → "ZO" for default persons; other names kept as typed (trimmed, single spaces) */
 const cleanPersonName = (name) => {
   const n = String(name ?? "").trim().replace(/\s+/g, " ");
@@ -46,14 +50,14 @@ const readOtherAmountPersons = (body, { requireDefaults = true } = {}) => {
   // ✅ additional (extra) request: only the persons that get an extra amount; no mandatory persons
   if (!requireDefaults) {
     const persons = [
-      ...DEFAULT_OTHER_AMOUNT_PERSONS.filter((d) => seen.has(d)).map((d) => seen.get(d)),
+      ...ALL_DEFAULT_PERSONS.filter((d) => seen.has(d)).map((d) => seen.get(d)),
       ...[...seen.values()].filter((p) => !p.isDefault),
     ].filter((p) => p.amount > 0);
     if (!persons.length) throw badRequest("Enter the extra amount of at least one person");
     return persons;
   }
   // ✅ default persons are no longer mandatory — the user can remove them from the form
-  const defaults = DEFAULT_OTHER_AMOUNT_PERSONS.filter((d) => seen.has(d)).map((d) => seen.get(d));
+  const defaults = ALL_DEFAULT_PERSONS.filter((d) => seen.has(d)).map((d) => seen.get(d));
   const added = [...seen.values()].filter((p) => !p.isDefault);
   const persons = [...defaults, ...added];
   if (!(otherAmountTotal(persons) > 0)) throw badRequest("Enter the other amount of at least one person");
@@ -216,6 +220,8 @@ const personAmountOf = (r, column) => {
 
 module.exports = {
   DEFAULT_OTHER_AMOUNT_PERSONS,
+  OTHER_CITY_OTHER_AMOUNT_PERSONS,
+  ALL_DEFAULT_PERSONS,
   OTHER_AMOUNT_STATUSES,
   LIVE_OTHER_AMOUNT_STATUSES,
   keyOf,
