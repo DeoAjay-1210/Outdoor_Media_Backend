@@ -45,10 +45,11 @@ const protect = (req, res, next) => {
         "/admin/profile",
         "/logout",
         "/admin/logout",
+        "/admin/recce/list",
       ];
       const isAllowed = allowedSiteExecPaths.some(
         (allowed) => pathWithoutQuery === allowed || pathWithoutQuery.endsWith(allowed)
-      );
+      ) || pathWithoutQuery.startsWith("/admin/recce");
       if (!isAllowed) {
         return res.status(403).json({
           success: false,

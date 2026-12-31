@@ -25,6 +25,7 @@ const locationRoutes = require("./routes/Admin/LocationRoutes/LocationRoutes"); 
 const ebMasterRoutes = require("./routes/Admin/EbMasterRoutes/EbMasterRoutes"); // ✅ NEW — EB Master
 const tnpdclRoutes = require("./routes/Admin/EbMasterRoutes/TnpdclRoutes"); // ✅ NEW — TNPDCL bill fetch (feature flag)
 const appUpdateRoutes = require("./routes/Admin/AppUpdateRoutes/AppUpdateRoutes");
+const recceRoutes = require("./routes/Admin/RecceRoutes/RecceRoutes"); // ✅ NEW — Site Executive Recce Module
 const gmailRoutes = require("./routes/Admin/GmailRoutes/GmailRoutes"); // Gmail UTR integration (read-only OAuth)
 const Media = require("./models/Admin/MediaOnboardingSchema/MediaOnboardingSchema")
 // SKIP_STARTUP_MAINTENANCE=true skips the five database maintenance routines below
@@ -161,6 +162,7 @@ app.use("/admin/location", locationRoutes);
 app.use("/admin", ebMasterRoutes); // ✅ NEW — EB Master
 app.use("/admin", tnpdclRoutes); // ✅ NEW — TNPDCL bill fetch: /admin/eb/tnpdcl/*
 app.use("/admin", appUpdateRoutes);
+app.use("/admin/recce", recceRoutes); // ✅ NEW — Site Executive Recce Module
 app.use("/gmail", gmailRoutes);
 
 // Automatic Gmail UTR detection — every 10 minutes (GMAIL_UTR_CRON_ENABLED=true). The cron is a DRY RUN unless
