@@ -174,7 +174,12 @@ const otherAmountTimeline = (requests) => {
     const TEXT = isAdditionalRequest(r)
       ? { 1: "Additional other amounts approved by CMD", 2: "Additional other amounts rejected by CMD", 3: "Additional other amount request resubmitted", 4: "Additional other amount request edited" }
       : { 1: "Other amounts approved by CMD", 2: "Other amounts rejected by CMD", 3: "Other amount request resubmitted", 4: "Other amount request edited" };
-    (r.approvalHistory || []).forEach((h) => t.push({ action: TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
+    // ✅ FIX — a Rental Manager (role 2) decision reads "… by Rental Manager", not "by CMD"
+    (r.approvalHistory || []).forEach((h) => {
+      const byManager = Number(h.role) === 2 && [1, 2].includes(Number(h.action));
+      const text = byManager ? TEXT[h.action].replace(/by CMD$/, "by Rental Manager") : TEXT[h.action] || h.actionLabel;
+      t.push({ action: text, by: h.by || "", at: h.at || null, remark: h.remark || "" });
+    });
     (r.workStatusHistory || []).forEach((h) => t.push({ action: `Other amount status: ${h.status}`, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
     if (r.status === "Withdrawn" && r.withdrawnAt) t.push({ action: "Other amount request withdrawn", by: r.updatedBy || "", at: r.withdrawnAt, remark: "" });
   });

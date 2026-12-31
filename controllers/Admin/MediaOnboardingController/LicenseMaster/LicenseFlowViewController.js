@@ -569,7 +569,12 @@ function buildTimeline(appOrApps, requests) {
     }
     const kind = r.requestType === "Renewal" ? "Renewal amount request" : "Amount request";
     t.push({ action: `${kind} sent (${rupee(r.totalAmount)})`, by: r.requestedBy || "", at: r.requestedAt || null, remark: "" });
-    (r.approvalHistory || []).forEach((h) => t.push({ action: REQ_HISTORY_TEXT[h.action] || h.actionLabel, by: h.by || "", at: h.at || null, remark: h.remark || "" }));
+    // ✅ FIX — decisions by the Rental Manager read "… by Rental Manager" (not "by CMD")
+    (r.approvalHistory || []).forEach((h) => {
+      const byManager = Number(h.role) === H.RENTAL_MANAGER_ROLE && [1, 2].includes(Number(h.action));
+      const text = byManager ? `Amount ${Number(h.action) === 1 ? "approved" : "rejected"} by Rental Manager` : REQ_HISTORY_TEXT[h.action] || h.actionLabel;
+      t.push({ action: text, by: h.by || "", at: h.at || null, remark: h.remark || "" });
+    });
     if (r.licensedAt) t.push({ action: `License issued (${r.issuedLicenseNumber || "-"})`, by: r.issuedBy || "", at: r.licensedAt, remark: "" });
   });
   return t.sort((a, b) => new Date(a.at || 0) - new Date(b.at || 0));

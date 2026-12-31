@@ -183,6 +183,8 @@ const toAmountResponse = (doc) => {
           ddPDF: fileOrNull(r.issueDocs.ddPDF),
           gstDdPDF: fileOrNull(r.issueDocs.gstDdPDF),
           appFeeDdPDF: fileOrNull(r.issueDocs.appFeeDdPDF),
+          combinedDdPDF: fileOrNull(r.issueDocs.combinedDdPDF),
+          combinedDds: Array.isArray(r.issueDocs.combinedDds) ? r.issueDocs.combinedDds : [],
           urns: r.issueDocs.urns || {},
           ddSavedAt: r.issueDocs.ddSavedAt || null,
           ddAcknowledgementPDF: fileOrNull(r.issueDocs.ddAcknowledgementPDF),
@@ -385,10 +387,22 @@ const readExistingLicenseFields = (req) => {
   if (validFrom !== undefined) out.validFrom = validFrom;
   const validTill = H.readDate(body, "validTill");
   if (validTill !== undefined) out.licenseValidTill = validTill;
-  ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF"].forEach((k) => { // ✅ + onlineReceiptPDF
+  ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF", "flagDdPDF"].forEach((k) => { // ✅ + onlineReceiptPDF, flagDdPDF
     const f = H.pdfFromReq(req, k);
     if (f !== undefined) out[k] = f;
   });
+  // ✅ NEW — same as a New License: flag amount payment option, DD URN / beneficiary, license date
+  if (body.flagPaymentType !== undefined) {
+    const f = String(body.flagPaymentType ?? "").trim();
+    if (f && !["Online", "DD"].includes(f)) throw badRequest("flagPaymentType must be Online or DD");
+    out.flagPaymentType = f;
+  }
+  ["urnNumber", "beneficiaryName"].forEach((k) => {
+    const v = H.readText(body, k);
+    if (v !== undefined) out[k] = v;
+  });
+  const licenseDate = H.readDate(body, "licenseDate");
+  if (licenseDate !== undefined) out.licenseDate = licenseDate;
   const receipt = {};
   // ✅ NEW — receipt payment type + its PDF (own keys: ddPDF / onlineReceiptPDF are the license's here)
   if (body.receiptPaymentType !== undefined) {
@@ -418,14 +432,62 @@ const readExistingLicenseFields = (req) => {
 };
 
 /** final checks of a type 3 license (after create / edit values are merged) */
-const checkExistingLicense = (lic, flagAmountEnabled) => {
+// ✅ CHANGED — other cities: every PDF is optional (Chennai keeps them required)
+const checkExistingLicense = (lic, flagAmountEnabled, cityFlow = "Chennai") => {
   if (!lic.licenseNumber) throw badRequest("licenseNumber is required (applicationType 3)");
   // ✅ CHANGED — validFrom is optional (not sent → null); checked against validTill only when sent
   if (!lic.licenseValidTill) throw badRequest("validTill is required (applicationType 3)");
   if (lic.validFrom && new Date(lic.licenseValidTill) <= new Date(lic.validFrom)) throw badRequest("validTill must be after validFrom");
+  if (cityFlow === "Other") return;
   if (!H.plainFile(lic.licensePDF)) throw badRequest("licensePDF is required (applicationType 3)");
   if (lic.paymentType === "DD" && !H.plainFile(lic.ddPDF)) throw badRequest("ddPDF is required for DD");
   if (Number(flagAmountEnabled) === 1 && !H.plainFile(lic.flagAmountPDF)) throw badRequest("flagAmountPDF is required when flagAmountEnabled is 1");
+  if (Number(flagAmountEnabled) === 1 && lic.flagPaymentType === "DD" && !H.plainFile(lic.flagDdPDF)) {
+    throw badRequest("flagDdPDF (Flag amount DD) is required");
+  }
+};
+
+/**
+ * ✅ NEW — type 3: beneficiary names read from the uploaded DDs (flag DD; other cities also the
+ * Financial Year + LWF and GST DDs). Read from the PDFs on the app, so never required here.
+ */
+const readExistingBeneficiaries = (body, current = {}, { flagIsDd = false, otherCityDd = false } = {}) => {
+  const sent = H.readJson(body, "ddBeneficiaries");
+  const names = sent && typeof sent === "object" ? sent : current || {};
+  const clean = (k) => String(names?.[k] ?? "").trim();
+  return {
+    applicationFee: "",
+    licenseLwf: otherCityDd ? clean("licenseLwf") : "",
+    gst: otherCityDd ? clean("gst") : "",
+    flag: flagIsDd ? clean("flag") : "",
+  };
+};
+
+/**
+ * ✅ NEW — type 3, other cities, DD (same as the New License final step): Financial Year + LWF DD
+ * (ddPDF) and GST DD — one PDF each or both in one combined PDF — + the DD acknowledgement, all
+ * optional. A DD in the combined PDF points to that file. URNs (ddUrns JSON) are kept for any city.
+ */
+const readExistingDdDocs = (req, lic, cityFlow, current = {}) => {
+  const body = req.body || {};
+  const sentUrns = H.readJson(body, "ddUrns");
+  const urns = { ...(current.urns || {}), ...(sentUrns && typeof sentUrns === "object" ? sentUrns : {}) };
+  Object.keys(urns).forEach((k) => {
+    urns[k] = String(urns[k] ?? "").trim();
+  });
+  if (cityFlow !== "Other" || lic.paymentType !== "DD") {
+    return { urns, gstDdPDF: null, combinedDdPDF: null, combinedDds: [], ddAcknowledgementPDF: null };
+  }
+  const wanted = H.readJson(body, "combinedDds");
+  const combinedDds = wanted !== undefined
+    ? (Array.isArray(wanted) ? wanted : []).map(String).filter((k) => ["licenseLwf", "gst"].includes(k))
+    : current.combinedDds || [];
+  const combinedDdPDF = combinedDds.length ? H.pdfFromReq(req, "combinedDdPDF") || current.combinedDdPDF || null : null;
+  const inCombined = (k) => combinedDds.includes(k);
+  if (inCombined("licenseLwf") && combinedDdPDF) lic.ddPDF = combinedDdPDF;
+  const gstDdPDF = inCombined("gst") ? combinedDdPDF : H.pdfFromReq(req, "gstDdPDF") || current.gstDdPDF || null;
+  const ddAcknowledgementPDF = H.pdfFromReq(req, "ddAcknowledgementPDF") || current.ddAcknowledgementPDF || null;
+  return { urns, gstDdPDF, combinedDdPDF, combinedDds, ddAcknowledgementPDF };
 };
 
 const applicationSnapshot = (a) => ({
@@ -445,8 +507,26 @@ const amountFieldsOf = (r) => ({
   otherAmount: r.otherAmount,
   flagAmountEnabled: r.flagAmountEnabled,
   flagAmount: r.flagAmount,
+  gstEnabled: r.gstEnabled || 0, // ✅ NEW — other cities: GST 18% + LWF
+  gstAmount: r.gstAmount || 0,
+  lwfAmount: r.lwfAmount || 0,
   totalAmount: r.totalAmount,
 });
+
+/**
+ * ✅ NEW — type 3 (existing license): other cities carry GST 18% (always on), LWF and the demand,
+ * the same as their amount requests; Chennai has none. Not sent → [current] values.
+ */
+const readExistingExtras = (req, current, cityFlow) => {
+  if (cityFlow !== "Other") return { extras: { gstEnabled: 0, lwfAmount: 0, gstManualAmount: 0 }, demandPDF: undefined };
+  const body = req.body || {};
+  const extras = { gstEnabled: 1 };
+  ["lwfAmount", "gstManualAmount"].forEach((k) => {
+    const v = H.readAmount(body, k);
+    extras[k] = v !== undefined ? H.round2(v) : Number(current?.[k]) || 0;
+  });
+  return { extras, demandPDF: H.pdfFromReq(req, "demandPDF") };
+};
 const existingResponse = (app, request, license, extra = {}) => ({
   ...extra,
   application: toApplicationResponse(app),
@@ -462,7 +542,17 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
   const otherAmounts = H.readOtherAmounts(body) || [];
   const flag = H.readFlag(body);
   const { license: licFields, receipt } = readExistingLicenseFields(req);
-  checkExistingLicense(licFields, flag.flagAmountEnabled);
+  // ✅ NEW — flag payment option: Chennai default Online, other cities default DD
+  const flagOn = Number(flag.flagAmountEnabled) === 1;
+  licFields.flagPaymentType = flagOn ? licFields.flagPaymentType || (base.cityFlow === "Other" ? "DD" : "Online") : "";
+  if (!(flagOn && licFields.flagPaymentType === "DD")) licFields.flagDdPDF = null;
+  // ✅ NEW — other cities, DD: separate / combined DDs + acknowledgement; names read from the DDs
+  const ddDocs = readExistingDdDocs(req, licFields, base.cityFlow);
+  const otherCityDd = base.cityFlow === "Other" && licFields.paymentType === "DD";
+  const beneficiaries = readExistingBeneficiaries(body, {}, { flagIsDd: flagOn && licFields.flagPaymentType === "DD", otherCityDd });
+  checkExistingLicense(licFields, flag.flagAmountEnabled, base.cityFlow);
+  // ✅ NEW — other cities: GST / LWF + demand (optional for an existing license, like all its PDFs)
+  const { extras: gstLwf, demandPDF } = readExistingExtras(req, {}, base.cityFlow);
 
   const hasReceipt = Object.keys(receipt).length > 0;
   const created = [];
@@ -488,9 +578,11 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
       updatedAt: now,
     });
     created.push(app);
-    const parts = { financialYearAmounts: fya, otherAmounts, ...flag };
+    const parts = { financialYearAmounts: fya, otherAmounts, ...flag, ...gstLwf };
     const request = await LicenseAmountRequest.create({
       requestType: "Existing",
+      demandPDF: demandPDF || null, // ✅ NEW
+      demandExtracted: H.readJson(body, "demandExtracted") ?? null,
       licenseApplicationId: app._id,
       licenseId: null,
       mediaId: base.mediaId,
@@ -500,7 +592,24 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
       city: base.city,
       ...parts,
       ...H.amountTotals(parts),
-      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF : null,
+      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF || null : null,
+      flagPaymentType: licFields.flagPaymentType, // ✅ NEW
+      flagDdPDF: licFields.flagDdPDF || null, // ✅ NEW
+      ddBeneficiaries: beneficiaries, // ✅ NEW
+      // ✅ NEW — other cities, DD: the DDs as on a New License (issueDocs)
+      issueDocs: otherCityDd
+        ? {
+            ddPDF: licFields.ddPDF || null,
+            gstDdPDF: ddDocs.gstDdPDF,
+            appFeeDdPDF: null,
+            combinedDdPDF: ddDocs.combinedDdPDF,
+            combinedDds: ddDocs.combinedDds,
+            urns: { licenseLwf: ddDocs.urns.licenseLwf || licFields.urnNumber || "", gst: ddDocs.urns.gst || "", applicationFee: "" },
+            ddSavedAt: now,
+            ddAcknowledgementPDF: ddDocs.ddAcknowledgementPDF,
+            ackSavedAt: ddDocs.ddAcknowledgementPDF ? now : null,
+          }
+        : null,
       status: "Licensed",
       approvalSteps: [],
       approvalHistory: [],
@@ -534,8 +643,16 @@ const createExistingLicense = async (req, res, { base, fields, documentsFull, us
       licenseStatus: licenseStatusOf(licFields.licenseValidTill),
       licenseStatusUpdatedAt: now,
       ...amountFieldsOf(request),
-      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF : null,
-      licensePDF: licFields.licensePDF,
+      flagAmountPDF: flag.flagAmountEnabled ? licFields.flagAmountPDF || null : null,
+      flagPaymentType: licFields.flagPaymentType, // ✅ NEW
+      flagDdPDF: licFields.flagDdPDF || null, // ✅ NEW
+      urnNumber: licFields.paymentType === "DD" ? licFields.urnNumber || ddDocs.urns.licenseLwf || "" : "", // ✅ NEW
+      beneficiaryName: licFields.paymentType === "DD" ? licFields.beneficiaryName || beneficiaries.licenseLwf || "" : "", // ✅ NEW
+      gstDdPDF: ddDocs.gstDdPDF, // ✅ NEW — other cities
+      ddAcknowledgementPDF: ddDocs.ddAcknowledgementPDF, // ✅ NEW — other cities
+      ddVerification: { urns: ddDocs.urns, beneficiaries, combinedDds: ddDocs.combinedDds }, // ✅ NEW
+      licenseDate: licFields.licenseDate || null, // ✅ NEW
+      licensePDF: licFields.licensePDF || null,
       remark: fields.remark || "",
       issuedBy: user?.userName || "",
       issuedByUserId: userIdOf(user),
@@ -594,12 +711,28 @@ const editExistingLicense = async (req, res, { doc, fields, documents, user, now
   const flag = H.readFlag(body, request);
   if (flag.flagAmountEnabled !== request.flagAmountEnabled) changedFields.push("flagAmountEnabled");
   if (flag.flagAmount !== request.flagAmount) changedFields.push("flagAmount");
+  // ✅ NEW — other cities: GST / LWF + a replaced demand
+  const { extras: gstLwf, demandPDF } = readExistingExtras(req, plain(request), doc.cityFlow === "Other" ? "Other" : "Chennai");
+  Object.entries(gstLwf).forEach(([k, v]) => {
+    if ((Number(request[k]) || 0) !== v) {
+      request[k] = v;
+      changedFields.push(k);
+    }
+  });
+  if (demandPDF) {
+    request.demandPDF = demandPDF;
+    changedFields.push("demandPDF");
+  }
   Object.assign(request, flag, H.amountTotals({ ...plain(request), ...flag, financialYearAmounts: plain({ x: request.financialYearAmounts }).x, otherAmounts: plain({ x: request.otherAmounts }).x }));
 
   // license fields (merged with the current ones for the checks)
-  const LIC_KEYS = { licenseNumber: "licenseNumber", paymentType: "paymentType", validFrom: "validFrom", licenseValidTill: "validTill", ddPDF: "ddPDF", onlineReceiptPDF: "onlineReceiptPDF", licensePDF: "licensePDF", flagAmountPDF: "flagAmountPDF" };
+  const LIC_KEYS = {
+    licenseNumber: "licenseNumber", paymentType: "paymentType", validFrom: "validFrom", licenseValidTill: "validTill",
+    ddPDF: "ddPDF", onlineReceiptPDF: "onlineReceiptPDF", licensePDF: "licensePDF", flagAmountPDF: "flagAmountPDF",
+    flagDdPDF: "flagDdPDF", flagPaymentType: "flagPaymentType", urnNumber: "urnNumber", beneficiaryName: "beneficiaryName", licenseDate: "licenseDate", // ✅ NEW
+  };
   Object.entries(licFields).forEach(([k, v]) => {
-    const isFile = ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF"].includes(k);
+    const isFile = ["ddPDF", "onlineReceiptPDF", "licensePDF", "flagAmountPDF", "flagDdPDF"].includes(k);
     const before = license[k] instanceof Date ? license[k].getTime() : String(license[k] ?? "");
     const after = v instanceof Date ? v.getTime() : String(v ?? "");
     if (isFile || before !== after) {
@@ -610,7 +743,46 @@ const editExistingLicense = async (req, res, { doc, fields, documents, user, now
   if (Number(flag.flagAmountEnabled) !== 1) license.flagAmountPDF = null;
   if (license.paymentType !== "DD") license.ddPDF = null;
   if (license.paymentType !== "Online") license.onlineReceiptPDF = null; // ✅ NEW
-  checkExistingLicense(plain(license), flag.flagAmountEnabled);
+  // ✅ NEW — flag payment option + its DD / beneficiary
+  const existingCityFlow = doc.cityFlow === "Other" ? "Other" : "Chennai";
+  const flagOn = Number(flag.flagAmountEnabled) === 1;
+  if (!flagOn) license.flagPaymentType = "";
+  else if (!license.flagPaymentType) license.flagPaymentType = existingCityFlow === "Other" ? "DD" : "Online";
+  if (!(flagOn && license.flagPaymentType === "DD")) license.flagDdPDF = null;
+  // ✅ NEW — other cities, DD: separate / combined DDs + acknowledgement; names read from the DDs
+  const otherCityDd = existingCityFlow === "Other" && license.paymentType === "DD";
+  const curDocs = plain(request.issueDocs) || {};
+  const ddDocs = readExistingDdDocs(req, license, existingCityFlow, curDocs);
+  const beneficiaries = readExistingBeneficiaries(body, plain(request.ddBeneficiaries) || {}, {
+    flagIsDd: flagOn && license.flagPaymentType === "DD",
+    otherCityDd,
+  });
+  if (JSON.stringify(beneficiaries) !== JSON.stringify({ applicationFee: "", licenseLwf: "", gst: "", flag: "", ...(plain(request.ddBeneficiaries) || {}) })) {
+    changedFields.push("ddBeneficiaries");
+  }
+  const ddFilesSent = (req.files || []).some((f) => ["combinedDdPDF", "gstDdPDF", "ddAcknowledgementPDF"].includes(f.fieldname));
+  if (ddFilesSent || body.combinedDds !== undefined || body.ddUrns !== undefined) changedFields.push("ddDocs");
+  request.ddBeneficiaries = beneficiaries;
+  request.flagPaymentType = license.flagPaymentType || "";
+  request.flagDdPDF = license.flagDdPDF || null;
+  license.gstDdPDF = ddDocs.gstDdPDF;
+  license.ddAcknowledgementPDF = ddDocs.ddAcknowledgementPDF;
+  license.ddVerification = { urns: ddDocs.urns, beneficiaries, combinedDds: ddDocs.combinedDds };
+  request.issueDocs = otherCityDd
+    ? {
+        ...curDocs,
+        ddPDF: license.ddPDF || null,
+        gstDdPDF: ddDocs.gstDdPDF,
+        appFeeDdPDF: null,
+        combinedDdPDF: ddDocs.combinedDdPDF,
+        combinedDds: ddDocs.combinedDds,
+        urns: { licenseLwf: ddDocs.urns.licenseLwf || license.urnNumber || "", gst: ddDocs.urns.gst || "", applicationFee: "" },
+        ddSavedAt: curDocs.ddSavedAt || now,
+        ddAcknowledgementPDF: ddDocs.ddAcknowledgementPDF,
+        ackSavedAt: ddDocs.ddAcknowledgementPDF ? curDocs.ackSavedAt || now : null,
+      }
+    : null;
+  checkExistingLicense(plain(license), flag.flagAmountEnabled, existingCityFlow);
 
   const unique = [...new Set(changedFields)];
   if (!unique.length) {
@@ -1154,7 +1326,8 @@ const saveLicenseAmountRequest = async (req, res) => {
     const cityFlow = await requestCityFlow(base);
     const extras = H.readAmountExtras(body, {}, { cityFlow, isNew: requestType === "First" });
     const demandPDF = H.pdfFromReq(req, "demandPDF") || null;
-    if (cityFlow === "Other" && requestType === "First" && !demandPDF) throw badRequest("Demand (demandPDF) is required");
+    // ✅ CHANGED — other cities: the demand comes with every amount request (renewal too; its amounts are typed)
+    if (cityFlow === "Other" && !demandPDF) throw badRequest("Demand (demandPDF) is required");
     const parts = { financialYearAmounts: fya, otherAmounts: otherAmounts || [], ...flag, ...extras };
     const doc = await LicenseAmountRequest.create({
       requestType,
@@ -1236,6 +1409,8 @@ const approveLicenseAmountRequest = async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 // Step 6a — POST /admin/license-issue-docs (form-data), before the license PDF
 //   stage "dd":  ddPDF (financial year + LWF), gstDdPDF, appFeeDdPDF + urns JSON {licenseLwf, gst, applicationFee}
+//                or combinedDdPDF + combinedDds JSON ["licenseLwf","gst",…]: one PDF for those DDs
+//                (the others still come as their own PDFs)
 //   stage "ack": ddAcknowledgementPDF (after the DDs are saved)
 // ─────────────────────────────────────────────────────────────
 const saveLicenseIssueDocs = async (req, res) => {
@@ -1255,9 +1430,17 @@ const saveLicenseIssueDocs = async (req, res) => {
       const cityFlow = await requestCityFlow(request);
       const needFee = cityFlow === "Other" && request.requestType === "First";
       const needGst = Number(request.gstEnabled) === 1;
-      const ddPDF = H.pdfFromReq(req, "ddPDF") || docs.ddPDF || null;
-      const gstDdPDF = needGst ? H.pdfFromReq(req, "gstDdPDF") || docs.gstDdPDF || null : null;
-      const appFeeDdPDF = needFee ? H.pdfFromReq(req, "appFeeDdPDF") || docs.appFeeDdPDF || null : null;
+      // DDs in one combined PDF: stored once, and each DD in it points to that file
+      const wanted = H.readJson(body, "combinedDds");
+      const combinedDds = (Array.isArray(wanted) ? wanted : [])
+        .map((k) => String(k).trim())
+        .filter((k) => k === "licenseLwf" || (k === "gst" && needGst) || (k === "applicationFee" && needFee));
+      const combinedDdPDF = combinedDds.length ? H.pdfFromReq(req, "combinedDdPDF") || docs.combinedDdPDF || null : null;
+      if (combinedDds.length && !combinedDdPDF) throw badRequest("combinedDdPDF (combined DD PDF) is required");
+      const inCombined = (k) => combinedDds.includes(k);
+      const ddPDF = inCombined("licenseLwf") ? combinedDdPDF : H.pdfFromReq(req, "ddPDF") || docs.ddPDF || null;
+      const gstDdPDF = !needGst ? null : inCombined("gst") ? combinedDdPDF : H.pdfFromReq(req, "gstDdPDF") || docs.gstDdPDF || null;
+      const appFeeDdPDF = !needFee ? null : inCombined("applicationFee") ? combinedDdPDF : H.pdfFromReq(req, "appFeeDdPDF") || docs.appFeeDdPDF || null;
       if (!ddPDF) throw badRequest("ddPDF (Financial Year + LWF DD) is required");
       if (needGst && !gstDdPDF) throw badRequest("gstDdPDF (GST DD) is required");
       if (needFee && !appFeeDdPDF) throw badRequest("appFeeDdPDF (Application fee DD) is required");
@@ -1270,7 +1453,7 @@ const saveLicenseIssueDocs = async (req, res) => {
       if (!urns.licenseLwf) throw badRequest("URN of the Financial Year + LWF DD is required");
       if (needGst && !urns.gst) throw badRequest("URN of the GST DD is required");
       if (needFee && !urns.applicationFee) throw badRequest("URN of the Application fee DD is required");
-      request.issueDocs = { ...docs, ddPDF, gstDdPDF, appFeeDdPDF, urns, ddSavedAt: now };
+      request.issueDocs = { ...docs, ddPDF, gstDdPDF, appFeeDdPDF, combinedDdPDF, combinedDds, urns, ddSavedAt: now };
     } else if (stage === "ack") {
       if (!docs.ddSavedAt) throw badRequest("Save the DD PDFs first");
       const ack = H.pdfFromReq(req, "ddAcknowledgementPDF");
@@ -1332,12 +1515,12 @@ const issueLicense = async (req, res) => {
     const isDd = paymentType === "DD";
     const appFeeDdPDF = otherCityDd ? H.pdfFromReq(req, "appFeeDdPDF") || issueDocs.appFeeDdPDF || null : null;
     const gstDdPDF = isDd ? H.pdfFromReq(req, "gstDdPDF") || issueDocs.gstDdPDF || null : null;
-    // ✅ CHANGED — DD acknowledgement for every city paid by DD
-    const ddAcknowledgementPDF = isDd ? H.pdfFromReq(req, "ddAcknowledgementPDF") || issueDocs.ddAcknowledgementPDF || null : null;
+    // ✅ CHANGED — DD acknowledgement for other cities only (Chennai has none)
+    const ddAcknowledgementPDF = otherCityDd ? H.pdfFromReq(req, "ddAcknowledgementPDF") || issueDocs.ddAcknowledgementPDF || null : null;
     if (isDd) {
       if (otherCityDd && request.requestType === "First" && !appFeeDdPDF) throw badRequest("appFeeDdPDF (Application fee DD) is required");
       if (Number(request.gstEnabled) === 1 && !gstDdPDF) throw badRequest("gstDdPDF (GST DD) is required");
-      if (!ddAcknowledgementPDF) throw badRequest("ddAcknowledgementPDF (DD acknowledgement) is required");
+      if (otherCityDd && !ddAcknowledgementPDF) throw badRequest("ddAcknowledgementPDF (DD acknowledgement) is required");
     }
     const verification = H.readJson(body, "ddVerification");
     const ddVerification = isDd

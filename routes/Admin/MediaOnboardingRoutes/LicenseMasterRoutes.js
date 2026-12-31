@@ -34,6 +34,7 @@ const { upload, processFile } = createUploader(
     ddPDF: "licenseDD",
     flagAmountPDF: "licenseFlag",
     flagDdPDF: "licenseDD", // ✅ NEW — flag amount DD
+    combinedDdPDF: "licenseDD", // ✅ NEW — several DDs in one PDF (final license step)
     licensePDF: "licensePDF",
     onlineReceiptPDF: "licenseOnlineReceipt",
     receiptOnlineReceiptPDF: "licenseOnlineReceipt",

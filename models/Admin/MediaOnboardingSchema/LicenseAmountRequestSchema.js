@@ -54,6 +54,10 @@ const LicenseAmountRequestSchema = new mongoose.Schema(
           ddPDF: { type: licenseFileSchema, default: null }, // financial year + LWF
           gstDdPDF: { type: licenseFileSchema, default: null },
           appFeeDdPDF: { type: licenseFileSchema, default: null },
+          // ✅ NEW — DDs uploaded as one PDF: the file (stored once) + which DDs it holds
+          // (licenseLwf / gst / applicationFee); those DDs' own fields point to the same file
+          combinedDdPDF: { type: licenseFileSchema, default: null },
+          combinedDds: { type: [String], default: [] },
           urns: {
             type: new mongoose.Schema(
               {

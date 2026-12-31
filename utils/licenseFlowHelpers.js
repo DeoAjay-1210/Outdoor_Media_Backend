@@ -388,6 +388,7 @@ const readAmountExtras = (body, current = {}, { cityFlow = "Chennai", isNew = tr
     out[k] = v !== undefined ? round2(v) : Number(current[k]) || 0;
   });
   if (cityFlow !== "Other") out.applicationFeeAmount = 0; // Chennai: the application fee is paid at the receipt step
+  if (!isNew) out.applicationFeeAmount = 0; // ✅ NEW — a renewal has no application fee
   if (body?.paymentType !== undefined) {
     const p = String(body.paymentType ?? "").trim();
     if (p && !["Online", "DD"].includes(p)) throw badRequest("paymentType must be Online or DD");
