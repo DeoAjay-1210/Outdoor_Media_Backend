@@ -6,7 +6,7 @@ const A = require("../../../utils/recceAgreement");
 
 const { round2, badRequest, forbidden, notFound, isId, userIdOf } = H;
 
-// SAVE STEP 01: SITE CAPTURE
+// SAVE STEP 01: SITE CAPTURE. isDraft true: saved as it is; else every site must be complete.
 const saveStep1 = async (req, res) => {
   try {
     let sitesData = [];
@@ -29,21 +29,18 @@ const saveStep1 = async (req, res) => {
     const processFileFn = req.processFile;
     const files = req.files || [];
 
+    const isUrl = (v) => /^https?:\/\//.test(v || ""); // not a path on the phone
+
     // Process files for each site index if uploaded via multipart
     for (let i = 0; i < sitesData.length; i++) {
       const site = sitesData[i];
+      if (!isUrl(site.frontViewUrl)) site.frontViewUrl = "";
+      site.additionalImageUrls = (site.additionalImageUrls || []).filter(isUrl);
 
       // Check for frontView file for index i
       const frontFile = files.find((f) => f.fieldname === `frontView_${i}` || f.fieldname === `frontView[${i}]`);
       if (frontFile && processFileFn) {
-        try {
-          const processed = await processFileFn(frontFile);
-          if (processed && processed.url) {
-            site.frontViewUrl = processed.url;
-          }
-        } catch (err) {
-          console.error(`Failed to process frontView for site ${i}:`, err);
-        }
+        site.frontViewUrl = processFileFn(frontFile).filePath;
       }
 
       // Check for additional images for index i
@@ -56,31 +53,7 @@ const saveStep1 = async (req, res) => {
       );
 
       if (addFiles.length > 0 && processFileFn) {
-        site.additionalImageUrls = site.additionalImageUrls || [];
-        for (const af of addFiles) {
-          try {
-            const processed = await processFileFn(af);
-            if (processed && processed.url) {
-              site.additionalImageUrls.push(processed.url);
-            }
-          } catch (err) {
-            console.error(`Failed to process additional image for site ${i}:`, err);
-          }
-        }
-      }
-
-      // Validate mandatory fields for each site
-      if (!site.siteName) return errorResponse(res, `Site Name is required for Site ${i + 1}`, null, 400);
-      if (!site.state) return errorResponse(res, `State is required for Site ${i + 1}`, null, 400);
-      if (!site.city) return errorResponse(res, `City is required for Site ${i + 1}`, null, 400);
-      if (!site.address) return errorResponse(res, `Address is required for Site ${i + 1}`, null, 400);
-      if (!site.boardType) return errorResponse(res, `Board Type is required for Site ${i + 1}`, null, 400);
-      if (!site.light) return errorResponse(res, `Light is required for Site ${i + 1}`, null, 400);
-      if (Number(site.widthFt) <= 0 || Number(site.heightFt) <= 0) {
-        return errorResponse(res, `Valid dimensions (width and height) are required for Site ${i + 1}`, null, 400);
-      }
-      if (!site.frontViewUrl) {
-        return errorResponse(res, `Front View photo is mandatory for Site ${i + 1}`, null, 400);
+        site.additionalImageUrls.push(...addFiles.map((f) => processFileFn(f).filePath));
       }
 
       // Calculate area
@@ -97,33 +70,19 @@ const saveStep1 = async (req, res) => {
     }
 
     if (recceDoc) {
+      if (isLocked(recceDoc)) return errorResponse(res, "This recce is already submitted and cannot be changed", null, 400);
       recceDoc.sites = sitesData;
-      recceDoc.currentStepNumber = 1;
-      recceDoc.currentStep = "Site Capture";
-      recceDoc.recceStatus = "Draft";
-      recceDoc.status = "Draft";
-      recceDoc.isDraft = true;
-      recceDoc.lastUpdated = nowIST();
-      await recceDoc.save();
     } else {
-      recceDoc = new Recce({
-        sites: sitesData,
-        currentStepNumber: 1,
-        currentStep: "Site Capture",
-        recceStatus: "Draft",
-        status: "Draft",
-        isDraft: true,
-        createdUser: req.user?.userId || null,
-        lastUpdated: nowIST(),
-      });
-      await recceDoc.save();
+      recceDoc = new Recce({ sites: sitesData, createdUser: req.user?.userId || null });
     }
+    await saveStep(recceDoc, 1, isDraftOf(req.body)); // steps 2–5 already filled stay as they are
 
-    return successResponse(res, "Step 01 Site Capture saved successfully as draft", {
+    return successResponse(res, isDraftOf(req.body) ? "Site Capture saved as draft" : "Site Capture saved", {
       recceId: recceDoc._id,
       recce: recceDoc,
     }, 200);
   } catch (err) {
+    if (err.statusCode || err.name === "ValidationError") return errorResponse(res, err.message, null, 400);
     console.error("Save Step 1 Error:", err);
     return errorResponse(res, "Server error while saving Step 01", null, 500);
   }
@@ -173,7 +132,19 @@ const isDraftOf = (body) => body.isDraft === true || body.isDraft === "true";
 const listOf = (body, key) => { const v = H.readJson(body, key); if (!Array.isArray(v)) throw badRequest(`${key} is required`); return v; };
 
 // ── what is missing in a step (null = complete) ──────────────
-const missing1 = (r) => (r.sites?.length ? null : "Complete Site Capture first");
+const missingOfSite = (s, no) => {
+  if (!s.siteName) return `Site Name is required for Site ${no}`;
+  if (!s.state) return `State is required for Site ${no}`;
+  if (!s.city) return `City is required for Site ${no}`;
+  if (!s.address) return `Address is required for Site ${no}`;
+  if (!(s.widthFt > 0) || !(s.heightFt > 0)) return `Valid dimensions (width and height) are required for Site ${no}`;
+  if (!s.frontViewUrl) return `Front View photo is mandatory for Site ${no}`;
+  return null;
+};
+const missing1 = (r) => {
+  if (!r.sites?.length) return "Complete Site Capture first";
+  return r.sites.map((s, i) => missingOfSite(s, i + 1)).find(Boolean) || null;
+};
 
 const missing2 = (r) => {
   if (!r.landlords?.length) return "Add a landlord";
@@ -281,7 +252,7 @@ const setStatus = (doc, status) => {
 /** saves [doc] after [step]: a draft stays at the step, a complete step moves to the first one still open */
 const saveStep = async (doc, step, isDraft) => {
   const r = plain(doc);
-  if (!isDraft) assertSteps(r, 2, step);
+  if (!isDraft) assertSteps(r, 1, step);
   const open = [2, 3, 4, 5].find((n) => MISSING[n](r)) || 5;
   doc.currentStepNumber = isDraft ? step : open;
   doc.currentStep = STEPS[doc.currentStepNumber];

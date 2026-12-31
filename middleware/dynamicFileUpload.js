@@ -2,6 +2,7 @@ const multer = require("multer");
 const multerS3 = require("multer-s3");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const { GetObjectCommand } = require("@aws-sdk/client-s3");
 const spacesClient = require("../config/spaces");
 
@@ -61,8 +62,11 @@ const nowIST = () => new Date(Date.now() + IST_OFFSET_MS);
 // FACTORY — createUploader("folderName")
 // ─────────────────────────────────────────────────────────────
 // ✅ NEW — options.maxFileSizeMB: per-uploader file size limit (default 3 MB, as before)
+// options.uniqueNames: two files of one request with the same name never overwrite each other
 const createUploader = (folderName, fieldFolderMap = {}, options = {}) => {  // ✅ added fieldFolderMap
   const maxFileSizeMB = Number(options.maxFileSizeMB) > 0 ? Number(options.maxFileSizeMB) : 3;
+
+  const stamp = () => (options.uniqueNames ? `${Date.now()}-${crypto.randomBytes(4).toString("hex")}` : Date.now());
 
   const SPACES_KEY_PREFIX = `${OUTDOORMEDIA_FOLDER}/${folderName}`;
   const LOCAL_FOLDER_PATH = path.join(process.cwd(), LOCAL_UPLOAD_PATH, folderName);
@@ -121,7 +125,7 @@ const createUploader = (folderName, fieldFolderMap = {}, options = {}) => {  // 
     },
     filename: (req, file, cb) => {
       const sanitized = file.originalname.replace(/[^a-zA-Z0-9.-]/g, "_");
-      cb(null, `${Date.now()}-${sanitized}`);
+      cb(null, `${stamp()}-${sanitized}`);
     },
   });
 
@@ -151,7 +155,7 @@ const createUploader = (folderName, fieldFolderMap = {}, options = {}) => {  // 
       const resolvedPrefix = `${OUTDOORMEDIA_FOLDER}/${resolvedFolder}`;
 
       const sanitized = file.originalname.replace(/[^a-zA-Z0-9.-]/g, "_");
-      cb(null, `${resolvedPrefix}/${Date.now()}-${sanitized}`);
+      cb(null, `${resolvedPrefix}/${stamp()}-${sanitized}`);
     },
   });
 

@@ -1,4 +1,4 @@
-// Recce steps 2–5: landlords → negotiation → agreement (PDF) → advance → submit. No DB; files go to a temp folder.
+// Recce steps 1–5: site capture → landlords → negotiation → agreement (PDF) → advance → submit. No DB; files go to a temp folder.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -16,7 +16,7 @@ const { processFile } = require("../middleware/dynamicFileUpload").createUploade
 test.after(() => { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const EXEC = { userType: 7, userName: "Harish" };
-const site = (o) => ({ siteName: "Anna Salai", state: "Tamil Nadu", city: "Chennai", address: "24, Anna Salai", boardType: "Hoarding", light: "Front Light", widthFt: 20, heightFt: 40, areaSqFt: 800, frontViewUrl: "x.jpg", ...o });
+const site = (o) => ({ siteName: "Anna Salai", state: "Tamil Nadu", city: "Chennai", address: "24, Anna Salai", boardType: "Hoarding", light: "Front Light", widthFt: 20, heightFt: 40, areaSqFt: 800, frontViewUrl: "https://cdn/x.jpg", ...o });
 let doc;
 const newRecce = (sites = [site(), site({ siteName: "RK Nagar", boardType: "Wall Hoarding" })]) => {
   doc = new Recce({ sites });
@@ -25,7 +25,7 @@ const newRecce = (sites = [site(), site({ siteName: "RK Nagar", boardType: "Wall
 Recce.findById = async () => doc;
 const call = async (fn, body, { user = EXEC, files = [] } = {}) => {
   const res = { status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
-  await fn({ body: { recceId: String(doc._id), ...body }, query: { id: String(doc._id) }, user, files, fileOf: processFile }, res);
+  await fn({ body: { recceId: String(doc._id), ...body }, query: { id: String(doc._id) }, user, files, fileOf: processFile, processFile }, res);
   return res;
 };
 const ok = (r) => { assert.strictEqual(r.code, 200, JSON.stringify(r.body)); return r.body.data; };
@@ -141,4 +141,33 @@ test("R5 amounts in words and whole-month periods", () => {
   assert.deepStrictEqual([60000, 101500, 3000, 21000, 12500000].map(A.tamilWords), ["அறுபதாயிரம்", "ஒரு லட்சத்து ஆயிரத்து ஐந்நூறு", "மூவாயிரம்", "இருபத்து ஓராயிரம்", "ஒரு கோடியே இருபத்து ஐந்து லட்சம்"]);
   assert.strictEqual(A.englishWords(140500), "One Lakh Forty Thousand Five Hundred");
   assert.deepStrictEqual([A.monthsBetween("2027-01-01", "2027-12-31"), A.monthsBetween("2027-01-15", "2028-01-14"), A.monthsBetween("2027-01-01", "2027-12-30")], [12, 12, null]);
+});
+
+test("R6 site capture: photo links are stored, never a path of the phone; half filled only as a draft; later steps are kept; locked after submit", async () => {
+  const photo = (fieldname, name) => ({ fieldname, originalname: name, filename: name, mimetype: "image/jpeg", size: 9 });
+  const link = /^https?:\/\/.*\/recceDocuments\/front\.jpg$/;
+  newRecce([]);
+  const sites = [site({ frontViewUrl: "/data/user/0/cache/front.jpg" })];
+  bad(await call(F.saveStep1, { sites: JSON.stringify(sites) }), 400, /Front View photo is mandatory for Site 1/);
+  let d = ok(await call(F.saveStep1, { sites: JSON.stringify(sites) }, { files: [photo("frontView_0", "front.jpg"), photo("additionalImages_0_0", "a.jpg")] }));
+  assert.match(d.recce.sites[0].frontViewUrl, link);
+  assert.strictEqual(d.recce.sites[0].additionalImageUrls.length, 1);
+  assert.deepStrictEqual([d.recce.status, d.recce.currentStep], ["In Progress", "Landlord"]);
+
+  // saved again without new photos: the links stay, nothing is added twice
+  d = ok(await call(F.saveStep1, { sites: JSON.stringify(d.recce.sites) }));
+  assert.match(d.recce.sites[0].frontViewUrl, link);
+  assert.strictEqual(d.recce.sites[0].additionalImageUrls.length, 1);
+
+  // a draft may be half filled, but the next step does not open
+  d = ok(await call(F.saveStep1, { isDraft: "true", sites: JSON.stringify([{ siteName: "Only a name", widthFt: 0, heightFt: 0 }]) }));
+  assert.deepStrictEqual([d.recce.status, d.recce.currentStep, d.recce.sites[0].siteName], ["Draft", "Site Capture", "Only a name"]);
+  bad(await call(F.saveStep2, { landlords: [ramesh()] }), 400, /State is required for Site 1/);
+
+  // step 1 opened again later: landlords and negotiation stay, the recce goes on where it was
+  await toStep4();
+  d = ok(await call(F.saveStep1, { sites: JSON.stringify([site({ widthFt: 30 })]) }));
+  assert.deepStrictEqual([d.recce.currentStep, d.recce.status, d.recce.landlords.length, d.recce.negotiation.finalRent, d.recce.sites[0].areaSqFt], ["Agreement", "In Progress", 2, 200000, 1200]);
+  doc.status = "Pending Approval";
+  bad(await call(F.saveStep1, { sites: JSON.stringify([site()]) }), 400, /already submitted/);
 });

@@ -10,7 +10,7 @@ const { createUploader } = require("../../../middleware/dynamicFileUpload");
 const { upload, processFile } = createUploader("recceImages", {
   frontView: "recceImages",
   additionalImages: "recceImages",
-}, { maxFileSizeMB: 10 });
+}, { maxFileSizeMB: 10, uniqueNames: true });
 
 // Recce list & drafts endpoint
 router.post("/list", protect, getRecceList);
@@ -30,7 +30,7 @@ router.post(
 router.get("/details", protect, getRecceDetails);
 
 // Steps 2–5: Landlord, Negotiation, Agreement, Advance
-const docs = createUploader("recceDocuments", {}, { maxFileSizeMB: 5 });
+const docs = createUploader("recceDocuments", {}, { maxFileSizeMB: 5, uniqueNames: true });
 const withFiles = [docs.upload.any(), (req, res, next) => { req.fileOf = docs.processFile; next(); }];
 router.get("/flow", protect, getFlow);
 router.post("/save-step2", protect, saveStep2);

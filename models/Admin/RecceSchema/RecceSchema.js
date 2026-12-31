@@ -12,39 +12,41 @@ const gpsSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// where the board stands on the front view photo, for a photo drawn 400 wide and 280 high
 const overlaySchema = new mongoose.Schema(
   {
-    x: { type: Number, default: 20 },
-    y: { type: Number, default: 20 },
+    x: { type: Number, default: 40 },
+    y: { type: Number, default: 40 },
     width: { type: Number, default: 200 },
-    height: { type: Number, default: 300 },
+    height: { type: Number, default: 160 },
   },
   { _id: false }
 );
 
+// nothing is required here: a draft is saved half filled. missingOfSite (controller) checks a complete site.
 const recceSiteSchema = new mongoose.Schema(
   {
-    siteName: { type: String, required: true },
-    state: { type: String, required: true },
-    city: { type: String, required: true },
+    siteName: { type: String, default: "" },
+    state: { type: String, default: "" },
+    city: { type: String, default: "" },
     taluk: { type: String, default: "" },
-    address: { type: String, required: true },
+    address: { type: String, default: "" },
     landmark: { type: String, default: "" },
     gps: { type: gpsSchema, default: () => ({}) },
     boardType: {
       type: String,
       enum: ["Unipole", "Hoarding", "Wall Hoarding", "Wall Graphic", "Digital Hoarding", "Pole Kiosk"],
-      required: true,
+      default: "Hoarding",
     },
     light: {
       type: String,
       enum: ["Front Light", "Non Light", "Back Light"],
-      required: true,
+      default: "Front Light",
     },
-    widthFt: { type: Number, required: true, min: 0 },
-    heightFt: { type: Number, required: true, min: 0 },
-    areaSqFt: { type: Number, required: true, min: 0 },
-    frontViewUrl: { type: String, required: true },
+    widthFt: { type: Number, default: 0, min: 0 },
+    heightFt: { type: Number, default: 0, min: 0 },
+    areaSqFt: { type: Number, default: 0, min: 0 },
+    frontViewUrl: { type: String, default: "" },
     additionalImageUrls: [{ type: String }],
     overlayConfig: { type: overlaySchema, default: () => ({}) },
     remarks: { type: String, default: "" },
