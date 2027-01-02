@@ -1,9 +1,9 @@
 const express = require("express");
 const router = express.Router();
 const protect = require("../../../middleware/authMiddleware");
-const { getRecceList } = require("../../../controllers/Admin/RecceController/RecceController");
+const { getRecceList, getRecceMaster } = require("../../../controllers/Admin/RecceController/RecceController");
 const {
-  saveStep1, getRecceDetails, getFlow, saveStep2, saveStep3, saveStep4, previewAgreement, saveAgreement, uploadAgreement, saveStep5,
+  saveStep1, getRecceDetails, getFlow, saveStep2, saveStep3, saveStep4, previewAgreement, saveAgreement, uploadAgreement, saveStep5, approveRecce,
 } = require("../../../controllers/Admin/RecceController/RecceCaptureController");
 const { createUploader } = require("../../../middleware/dynamicFileUpload");
 
@@ -14,6 +14,10 @@ const { upload, processFile } = createUploader("recceImages", {
 
 // Recce list & drafts endpoint
 router.post("/list", protect, getRecceList);
+
+// Recce Master: Rental Manager (2) and CMD (3)
+router.post("/master", protect, getRecceMaster);
+router.post("/approve", protect, approveRecce);
 
 // Step 01: Site Capture save & details
 router.post(

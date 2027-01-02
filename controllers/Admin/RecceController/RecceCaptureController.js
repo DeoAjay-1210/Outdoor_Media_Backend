@@ -8,6 +8,8 @@ const { round2, badRequest, forbidden, notFound, isId, userIdOf } = H;
 
 /** the recce, when this user may open it (Site Executive: only their own) */
 const findRecce = (req, id) => Recce.findOne({ _id: id, ...Recce.ownedBy(req.user) });
+/** + who made it */
+const findWithUser = (req, id) => findRecce(req, id).populate("createdUser", "userName userPhone");
 
 // SAVE STEP 01: SITE CAPTURE. isDraft true: saved as it is; else every site must be complete.
 const saveStep1 = async (req, res) => {
@@ -74,19 +76,20 @@ const saveStep1 = async (req, res) => {
     }
 
     if (recceDoc) {
-      if (isLocked(recceDoc)) return errorResponse(res, "This recce is already submitted and cannot be changed", null, 400);
+      takeBack(recceDoc);
       recceDoc.sites = sitesData;
     } else {
       recceDoc = new Recce({ sites: sitesData, createdUser: req.user?.userId || null });
     }
-    await saveStep(recceDoc, 1, isDraftOf(req.body)); // steps 2–5 already filled stay as they are
+    await saveStep(recceDoc, 1, isDraftOf(req.body), req.user); // steps 2–5 already filled stay as they are
 
     return successResponse(res, isDraftOf(req.body) ? "Site Capture saved as draft" : "Site Capture saved", {
       recceId: recceDoc._id,
-      recce: recceDoc,
+      ...flowView(recceDoc),
     }, 200);
   } catch (err) {
     if (err.statusCode || err.name === "ValidationError") return errorResponse(res, err.message, null, 400);
+    if (err.name === "VersionError") return errorResponse(res, CHANGED, null, 409);
     console.error("Save Step 1 Error:", err);
     return errorResponse(res, "Server error while saving Step 01", null, 500);
   }
@@ -105,7 +108,7 @@ const getRecceDetails = async (req, res) => {
       return errorResponse(res, "Recce application not found", null, 404);
     }
 
-    return successResponse(res, "Recce details retrieved successfully", { recce });
+    return successResponse(res, "Recce details retrieved successfully", flowView(recce));
   } catch (err) {
     console.error("Get Recce Details Error:", err);
     return errorResponse(res, "Server error while retrieving Recce details", null, 500);
@@ -122,11 +125,15 @@ const getRecceDetails = async (req, res) => {
 //   POST /admin/recce/agreement/save      stores the generated PDF
 //   POST /admin/recce/agreement/upload    stores another agreement (PDF) instead
 //   POST /admin/recce/save-step5          advance of every landlord → submit
+//   POST /admin/recce/approve             Rental Manager (2), then CMD (3)
 // isDraft true: saved as it is. false: the step must be complete.
+// A submitted recce can be saved again until the CMD approves (update): complete = it goes for approval again.
 // ─────────────────────────────────────────────────────────────
 const SITE_EXECUTIVE_ROLE = 7;
 const STEPS = ["", "Site Capture", "Landlord", "Negotiation", "Agreement", "Advance Request"];
 const KYC_FILES = ["aadhaar", "pan", "bank"];
+
+const CHANGED = "This recce was changed just now. Reload and try again.";
 
 const str = (v) => String(v ?? "").trim();
 const num = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
@@ -236,13 +243,22 @@ const flowView = (doc) => {
   };
 };
 
+/** a submitted recce leaves the approval when it is changed; saveStep puts it back when it is complete */
+const takeBack = (doc) => {
+  if (doc.status === "Approved") throw badRequest("The CMD has approved this recce. It cannot be changed.");
+  if (doc.status !== "Pending Approval") return;
+  setStatus(doc, "In Progress");
+  doc.approvalSteps = [];
+  doc.resubmitCount += 1;
+};
+
 const openRecce = async (req) => {
   if (Number(req.user?.userType) !== SITE_EXECUTIVE_ROLE) throw forbidden("Only Site Executive can do this");
   const id = req.body?.recceId;
   if (!isId(id)) throw badRequest("recceId is required");
   const doc = await findRecce(req, id);
   if (!doc) throw notFound("Recce not found");
-  if (isLocked(doc)) throw badRequest("This recce is already submitted and cannot be changed");
+  takeBack(doc);
   assertSteps(plain(doc), 1, 1);
   return doc;
 };
@@ -253,18 +269,25 @@ const setStatus = (doc, status) => {
   doc.isDraft = status === "Draft";
 };
 
-/** saves [doc] after [step]: a draft stays at the step, a complete step moves to the first one still open */
-const saveStep = async (doc, step, isDraft) => {
+/** saves [doc] after [step]: a draft stays at the step, a complete step moves to the first one still open; the last one submits */
+const saveStep = async (doc, step, isDraft, user) => {
   const r = plain(doc);
-  if (!isDraft) assertSteps(r, 1, step);
+  const again = doc.resubmitCount > 0; // an update: it was submitted before
+  // nobody agreed yet: the list shows whom to go back to
+  const statuses = r.landlords.map((l) => l.status);
+  const followUp = statuses.length > 0 && !statuses.includes("Interested") && !statuses.includes("");
+  if (!isDraft && !(again && step === 2 && followUp)) assertSteps(r, 1, step);
   const open = [2, 3, 4, 5].find((n) => MISSING[n](r)) || 5;
   doc.currentStepNumber = isDraft ? step : open;
   doc.currentStep = STEPS[doc.currentStepNumber];
-  setStatus(doc, isDraft ? "Draft" : "In Progress");
-  // nobody agreed yet: the list shows whom to go back to
-  const statuses = r.landlords.map((l) => l.status);
-  if (statuses.length && !statuses.includes("Interested") && !statuses.includes("")) {
-    setStatus(doc, statuses.every((s) => s === "Not Interested") ? "Rejected" : "Follow-up");
+  setStatus(doc, isDraft && !again ? "Draft" : "In Progress");
+  if (followUp) setStatus(doc, statuses.every((s) => s === "Not Interested") ? "Rejected" : "Follow-up");
+  // submitted with step 5; an update goes back from any step
+  if (!isDraft && (step === 5 || again) && [1, 2, 3, 4, 5].every((n) => !MISSING[n](r))) {
+    const at = nowIST();
+    Object.assign(doc.advance, { submittedBy: user.userName || "", submittedAt: at });
+    doc.approvalSteps = newApprovalSteps(user, at);
+    setStatus(doc, "Pending Approval");
   }
   await doc.save();
 };
@@ -274,6 +297,7 @@ const handle = (fn) => async (req, res) => {
     const { message, data } = await fn(req);
     return successResponse(res, message, data, 200);
   } catch (error) {
+    if (error.name === "VersionError") return errorResponse(res, CHANGED, null, 409);
     const code = error.statusCode || (error.name === "ValidationError" ? 400 : 500);
     if (code === 500) console.error("Recce flow error:", error);
     return errorResponse(res, code === 500 ? "Server error while saving the recce" : error.message, null, code);
@@ -283,7 +307,7 @@ const handle = (fn) => async (req, res) => {
 // ── view ─────────────────────────────────────────────────────
 const getFlow = handle(async (req) => {
   if (!isId(req.query.id)) throw badRequest("id is required");
-  const doc = await findRecce(req, req.query.id);
+  const doc = await findWithUser(req, req.query.id);
   if (!doc) throw notFound("Recce not found");
   return { message: "Recce details", data: flowView(doc) };
 });
@@ -318,7 +342,7 @@ const saveStep2 = handle(async (req) => {
     };
   });
   applyShares(doc); // one landlord left = 100%
-  await saveStep(doc, 2, isDraftOf(body));
+  await saveStep(doc, 2, isDraftOf(body), req.user);
   return { message: isDraftOf(body) ? "Landlord details saved" : "Landlord step completed", data: flowView(doc) };
 });
 
@@ -347,7 +371,7 @@ const saveStep3 = handle(async (req) => {
     remark: str(n.remark),
   };
   applyShares(doc);
-  await saveStep(doc, 3, isDraftOf(req.body));
+  await saveStep(doc, 3, isDraftOf(req.body), req.user);
   return { message: isDraftOf(req.body) ? "Negotiation saved" : "Negotiation completed", data: flowView(doc) };
 });
 
@@ -405,7 +429,7 @@ const saveStep4 = handle(async (req) => {
     }
   }
   applyShares(doc);
-  await saveStep(doc, 4, isDraftOf(body));
+  await saveStep(doc, 4, isDraftOf(body), req.user);
   return { message: isDraftOf(body) ? "Agreement details saved" : "Agreement step completed", data: flowView(doc) };
 });
 
@@ -471,16 +495,44 @@ const saveStep5 = handle(async (req) => {
     if (!ids.has(String(i.landlordId))) throw badRequest("Landlord not found in this recce");
     return { landlordId: i.landlordId, amount: num(i.amount) };
   });
-  doc.advance = { items, remark: str(req.body.remark), ...(isDraft ? {} : { submittedBy: req.user.userName || "", submittedAt: nowIST() }) };
-  if (isDraft) await saveStep(doc, 5, true);
-  else {
-    assertSteps(plain(doc), 5, 5);
-    doc.currentStepNumber = 5;
-    doc.currentStep = STEPS[5];
-    setStatus(doc, "Pending Approval");
-    await doc.save();
-  }
+  doc.advance = { items, remark: str(req.body.remark) };
+  await saveStep(doc, 5, isDraft, req.user);
   return { message: isDraft ? "Advance request saved" : "Recce submitted for approval", data: flowView(doc) };
+});
+
+// ── approval — Rental Manager, then CMD; the CMD can also approve first. No reject. ──
+const newApprovalSteps = (user, at) => [
+  { role: SITE_EXECUTIVE_ROLE, roleName: "Site Executive", status: "Approved", by: user.userName || "", byUserId: userIdOf(user), at },
+  { role: 2, roleName: "Rental Manager" },
+  { role: 3, roleName: "CMD" },
+];
+
+const approveRecce = handle(async (req) => {
+  const role = Number(req.user?.userType);
+  if (![2, 3].includes(role)) throw forbidden("Only Rental Manager or CMD can approve");
+  const { recceId, action } = req.body || {};
+  if (!isId(recceId)) throw badRequest("recceId is required");
+  if (Number(action) !== 1) throw badRequest("action must be 1 (Approve)");
+  const doc = await findWithUser(req, recceId);
+  if (!doc) throw notFound("Recce not found");
+  if (doc.status !== "Pending Approval") throw badRequest(`This recce is not waiting for approval. Status: ${doc.status}`);
+  // updated after this page was opened: nobody approves what they have not seen
+  if (Number(req.body.resubmitCount ?? doc.resubmitCount) !== doc.resubmitCount) throw Object.assign(new Error(CHANGED), { statusCode: 409 });
+  // submitted before this approval was added
+  if (!doc.approvalSteps.length) doc.approvalSteps = newApprovalSteps({ userName: doc.advance.submittedBy }, doc.advance.submittedAt);
+
+  const at = nowIST();
+  const stepOf = (r) => doc.approvalSteps.find((s) => s.role === r);
+  const mine = stepOf(role);
+  if (mine.status !== "Pending") throw badRequest("You have already approved this recce");
+  Object.assign(mine, { status: "Approved", by: req.user.userName || "", byUserId: userIdOf(req.user), at, remark: str(req.body.remark) });
+  if (role === 3) {
+    const manager = stepOf(2);
+    if (manager.status === "Pending") Object.assign(manager, { status: "Skipped", at });
+    setStatus(doc, "Approved");
+  }
+  await doc.save();
+  return { message: "Recce approved", data: flowView(doc) };
 });
 
 module.exports = {
@@ -494,4 +546,5 @@ module.exports = {
   saveAgreement,
   uploadAgreement,
   saveStep5,
+  approveRecce,
 };

@@ -137,6 +137,18 @@ const advanceSchema = sub({
   submittedAt: { type: Date, default: null },
 });
 
+// Site Executive (7) submits → Rental Manager (2) → CMD (3); they only approve, there is no reject.
+// The CMD can also approve first: the Manager step is then Skipped.
+const approvalStepSchema = sub({
+  role: Number,
+  roleName: text,
+  status: { type: String, enum: ["Pending", "Approved", "Skipped"], default: "Pending" },
+  by: text,
+  byUserId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  at: { type: Date, default: null },
+  remark: text,
+});
+
 const recceSchema = new mongoose.Schema(
   {
     siteName: { type: String, default: "" }, // Primary/first site name for list display
@@ -164,6 +176,8 @@ const recceSchema = new mongoose.Schema(
     negotiation: { type: negotiationSchema, default: () => ({}) }, // step 3
     agreement: { type: agreementSchema, default: () => ({}) }, // step 4
     advance: { type: advanceSchema, default: () => ({}) }, // step 5
+    approvalSteps: { type: [approvalStepSchema], default: [] }, // filled on submit
+    resubmitCount: { type: Number, default: 0 }, // how often it was changed after a submit
     lastUpdated: { type: Date, default: nowIST },
     createdUser: {
       type: mongoose.Schema.Types.ObjectId,
@@ -174,6 +188,7 @@ const recceSchema = new mongoose.Schema(
   },
   {
     timestamps: false,
+    optimisticConcurrency: true, // Rental Manager and CMD approving at the same moment: the second one is refused
   }
 );
 
