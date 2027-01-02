@@ -191,6 +191,9 @@ recceSchema.pre("save", function () {
   }
 });
 
-Object.assign(recceSchema.statics, { LANDLORD_STATUSES, RENT_PERIODS });
+/** query part: a Site Executive (7) sees and edits only the recces they created; the other roles see all */
+const ownedBy = (user) => (Number(user?.userType) === 7 ? { createdUser: user.userId } : {});
+
+Object.assign(recceSchema.statics, { LANDLORD_STATUSES, RENT_PERIODS, ownedBy });
 
 module.exports = mongoose.model("Recce", recceSchema);

@@ -6,6 +6,9 @@ const A = require("../../../utils/recceAgreement");
 
 const { round2, badRequest, forbidden, notFound, isId, userIdOf } = H;
 
+/** the recce, when this user may open it (Site Executive: only their own) */
+const findRecce = (req, id) => Recce.findOne({ _id: id, ...Recce.ownedBy(req.user) });
+
 // SAVE STEP 01: SITE CAPTURE. isDraft true: saved as it is; else every site must be complete.
 const saveStep1 = async (req, res) => {
   try {
@@ -66,7 +69,8 @@ const saveStep1 = async (req, res) => {
     let recceDoc = null;
 
     if (recceId && recceId !== "new" && recceId.length === 24) {
-      recceDoc = await Recce.findById(recceId);
+      recceDoc = await findRecce(req, recceId);
+      if (!recceDoc) return errorResponse(res, "Recce not found", null, 404);
     }
 
     if (recceDoc) {
@@ -96,7 +100,7 @@ const getRecceDetails = async (req, res) => {
       return successResponse(res, "New Recce session", { recce: null });
     }
 
-    const recce = await Recce.findById(recceId).lean();
+    const recce = await findRecce(req, recceId).lean();
     if (!recce) {
       return errorResponse(res, "Recce application not found", null, 404);
     }
@@ -236,7 +240,7 @@ const openRecce = async (req) => {
   if (Number(req.user?.userType) !== SITE_EXECUTIVE_ROLE) throw forbidden("Only Site Executive can do this");
   const id = req.body?.recceId;
   if (!isId(id)) throw badRequest("recceId is required");
-  const doc = await Recce.findById(id);
+  const doc = await findRecce(req, id);
   if (!doc) throw notFound("Recce not found");
   if (isLocked(doc)) throw badRequest("This recce is already submitted and cannot be changed");
   assertSteps(plain(doc), 1, 1);
@@ -279,7 +283,7 @@ const handle = (fn) => async (req, res) => {
 // ── view ─────────────────────────────────────────────────────
 const getFlow = handle(async (req) => {
   if (!isId(req.query.id)) throw badRequest("id is required");
-  const doc = await Recce.findById(req.query.id);
+  const doc = await findRecce(req, req.query.id);
   if (!doc) throw notFound("Recce not found");
   return { message: "Recce details", data: flowView(doc) };
 });

@@ -15,14 +15,17 @@ const A = require("../utils/recceAgreement");
 const { processFile } = require("../middleware/dynamicFileUpload").createUploader("recceDocuments");
 test.after(() => { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); });
 
-const EXEC = { userType: 7, userName: "Harish" };
+const EXEC = { userType: 7, userName: "Harish", userId: "6b31ecbf9531f4760c461f25" };
 const site = (o) => ({ siteName: "Anna Salai", state: "Tamil Nadu", city: "Chennai", address: "24, Anna Salai", boardType: "Hoarding", light: "Front Light", widthFt: 20, heightFt: 40, areaSqFt: 800, frontViewUrl: "https://cdn/x.jpg", ...o });
 let doc;
 const newRecce = (sites = [site(), site({ siteName: "RK Nagar", boardType: "Wall Hoarding" })]) => {
-  doc = new Recce({ sites });
+  doc = new Recce({ sites, createdUser: EXEC.userId });
   doc.save = async () => { await doc.validate(); return doc; };
 };
-Recce.findById = async () => doc;
+Recce.findOne = (q) => {
+  const hit = String(q._id) === String(doc._id) && (!("createdUser" in q) || String(q.createdUser) === String(doc.createdUser)) ? doc : null;
+  return Object.assign(Promise.resolve(hit), { lean: async () => hit && hit.toObject() });
+};
 const call = async (fn, body, { user = EXEC, files = [] } = {}) => {
   const res = { status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
   await fn({ body: { recceId: String(doc._id), ...body }, query: { id: String(doc._id) }, user, files, fileOf: processFile, processFile }, res);
@@ -170,4 +173,55 @@ test("R6 site capture: photo links are stored, never a path of the phone; half f
   assert.deepStrictEqual([d.recce.currentStep, d.recce.status, d.recce.landlords.length, d.recce.negotiation.finalRent, d.recce.sites[0].areaSqFt], ["Agreement", "In Progress", 2, 200000, 1200]);
   doc.status = "Pending Approval";
   bad(await call(F.saveStep1, { sites: JSON.stringify([site()]) }), 400, /already submitted/);
+});
+
+test("R7 a Site Executive sees and edits only their own recces; the other roles see all", async () => {
+  const { getRecceList } = require("../controllers/Admin/RecceController/RecceController");
+  const SHIVA = { userType: 7, userName: "Shiva", userId: "6b38b2eeaf91d2cfb489521e" };
+  const queries = [];
+  const chain = { sort: () => chain, skip: () => chain, limit: () => chain, lean: async () => [] };
+  Recce.countDocuments = async (q) => { queries.push(q); return 0; };
+  Recce.find = (q) => { queries.push(q); return chain; };
+  newRecce();
+  for (const tab of ["recce_list", "my_drafts"]) {
+    queries.length = 0;
+    ok(await call(getRecceList, { tab, search: "a" }, { user: SHIVA }));
+    assert.deepStrictEqual(queries.map((q) => q.createdUser), [SHIVA.userId, SHIVA.userId, SHIVA.userId]); // rows, total and draft count
+  }
+  queries.length = 0;
+  ok(await call(getRecceList, {}, { user: { userType: 2, userId: SHIVA.userId } }));
+  assert.ok(queries.every((q) => !("createdUser" in q)));
+
+  // another executive's recce: as if it does not exist, and nothing is changed
+  const before = JSON.stringify(doc);
+  for (const fn of [F.getRecceDetails, F.getFlow, F.saveStep1, F.saveStep2, F.saveStep3, F.saveStep4, F.previewAgreement, F.saveAgreement, F.uploadAgreement, F.saveStep5]) {
+    bad(await call(fn, { isDraft: true, sites: JSON.stringify([site({ siteName: "Changed" })]), landlords: [ramesh()] }, { user: SHIVA }), 404, /not found/);
+  }
+  assert.strictEqual(JSON.stringify(doc), before);
+  ok(await call(F.getRecceDetails, {}));
+  ok(await call(F.getFlow, {}, { user: { userType: 3, userId: SHIVA.userId } }));
+});
+
+test("R8 current / previous month and the custom dates go by the Indian time, whatever the time zone of the server", async (t) => {
+  const { getRecceList } = require("../controllers/Admin/RecceController/RecceController");
+  let query;
+  const chain = { sort: () => chain, skip: () => chain, limit: () => chain, lean: async () => [] };
+  Recce.countDocuments = async () => 0;
+  Recce.find = (q) => { query = q; return chain; };
+  newRecce();
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-31T18:40:00Z") }); // 01 Jan 2027, 12:10 AM in India
+  const inMonth = async (datePeriod, saved, dates) => {
+    ok(await call(getRecceList, { datePeriod, ...dates }));
+    const at = new Date(saved);
+    return at >= query.lastUpdated.$gte && at < query.lastUpdated.$lt;
+  };
+  const LATE = "2026-12-31T18:39:07.092Z", LAST = "2026-12-31T23:59:59.900Z", FIRST = "2027-01-01T00:00:00Z"; // as stored
+  for (const [period, want] of [["Current Month", [false, false, true]], ["Previous Month", [true, true, false]]]) {
+    assert.deepStrictEqual([await inMonth(period, LATE), await inMonth(period, LAST), await inMonth(period, FIRST)], want, period);
+  }
+  const custom = (saved, fromDate, toDate) => inMonth("Custom Date Range", saved, { fromDate, toDate });
+  assert.deepStrictEqual([await custom(LATE, "2026-12-31", "2026-12-31"), await custom(LAST, "2026-12-01", "2026-12-31"), await custom(FIRST, "2026-12-01", "2026-12-31"), await custom(FIRST, "2026-12-31", "2027-01-01")], [true, true, false, true]);
+  for (const dates of [{}, { fromDate: "2027-01-02" }, { fromDate: "2027-01-02", toDate: "2027-01-01" }]) {
+    bad(await call(getRecceList, { datePeriod: "Custom Date Range", ...dates }), 400, /from and to date/);
+  }
 });

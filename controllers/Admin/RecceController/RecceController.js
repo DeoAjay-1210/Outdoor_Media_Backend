@@ -1,5 +1,6 @@
 const Recce = require("../../../models/Admin/RecceSchema/RecceSchema");
 const { successResponse, errorResponse } = require("../../../utils/response");
+const { nowIST } = require("../../../utils/updatedAt");
 
 // GET /admin/recce/list
 const getRecceList = async (req, res) => {
@@ -7,6 +8,8 @@ const getRecceList = async (req, res) => {
     const {
       tab = "recce_list", // 'recce_list' | 'my_drafts'
       datePeriod = "Current Month",
+      fromDate, // "YYYY-MM-DD", both days included — only for "Custom Date Range"
+      toDate,
       status = "All",
       currentStep = "All",
       search = "",
@@ -14,7 +17,8 @@ const getRecceList = async (req, res) => {
       limit = 8,
     } = req.body || {};
 
-    const query = {};
+    const own = Recce.ownedBy(req.user);
+    const query = { ...own };
 
     // Tab filter & Date Period filter rule:
     // If viewing 'my_drafts', show all drafts regardless of date period.
@@ -33,15 +37,18 @@ const getRecceList = async (req, res) => {
       }
 
       // Date Period filter
-      const now = new Date();
+      const now = nowIST(); // lastUpdated is stored the same way: the Indian time, in the UTC fields
+      const monthStart = (add) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + add, 1));
       if (datePeriod === "Current Month") {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-        const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-        query.lastUpdated = { $gte: startOfMonth, $lte: endOfMonth };
+        query.lastUpdated = { $gte: monthStart(0), $lt: monthStart(1) };
       } else if (datePeriod === "Previous Month") {
-        const startOfPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        const endOfPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59);
-        query.lastUpdated = { $gte: startOfPrevMonth, $lte: endOfPrevMonth };
+        query.lastUpdated = { $gte: monthStart(-1), $lt: monthStart(0) };
+      } else if (datePeriod === "Custom Date Range") {
+        const from = new Date(`${fromDate}T00:00:00Z`);
+        const to = new Date(`${toDate}T00:00:00Z`);
+        if (!(to >= from)) return errorResponse(res, "Select the from and to date", null, 400);
+        to.setUTCDate(to.getUTCDate() + 1);
+        query.lastUpdated = { $gte: from, $lt: to };
       }
     }
 
@@ -65,7 +72,7 @@ const getRecceList = async (req, res) => {
         .skip(skip)
         .limit(limitNum)
         .lean(),
-      Recce.countDocuments({ $or: [{ isDraft: true }, { status: "Draft" }] }),
+      Recce.countDocuments({ ...own, $or: [{ isDraft: true }, { status: "Draft" }] }),
     ]);
 
     const totalPages = Math.ceil(totalRecords / limitNum) || 1;
