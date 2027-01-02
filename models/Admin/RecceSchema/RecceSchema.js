@@ -40,8 +40,8 @@ const recceSiteSchema = new mongoose.Schema(
     },
     light: {
       type: String,
-      enum: ["Front Light", "Non Light", "Back Light"],
-      default: "Front Light",
+      enum: ["Normal", "Frontlit", "Backlit", "Neon Lighting", "LED/LCD Variable Message"],
+      default: "Normal",
     },
     widthFt: { type: Number, default: 0, min: 0 },
     heightFt: { type: Number, default: 0, min: 0 },
